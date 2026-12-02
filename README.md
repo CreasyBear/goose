@@ -122,6 +122,13 @@ A write-through cache (`GooseScreenSnapshotCache`) lets page switches display th
 
 The BLE send policy blocks opcodes `29`, `32`, `33`, and `155–159`, along with firmware update (DFU), erase, and reset commands. The block applies even when you enable experimental features. [BLE send policy](noop-android/android/app/src/main/java/com/noop/protocol/CommandSendPolicy.kt)
 
+### Firmware: read this before you cancel
+
+Goose was validated end to end on a WHOOP MG running firmware **50.38.1.0**. Community captures on firmware **50.43.x** report that the strap stops releasing history and live heart rate unless a WHOOP-signed membership token is on the band. The token is reportedly valid for about 45 days after your membership lapses. Goose has not been verified on 50.43.x. [OpenStrap edge #673](https://github.com/OpenStrap/edge/issues/673) · [NOOP #2890](https://github.com/ryanbr/noop/issues/2890)
+
+- If you are still on 50.38.x or earlier, don't open the official WHOOP app again. It can push a firmware update silently.
+- Goose never sends firmware, DFU, erase, or reset commands. It can't update your strap or roll it back.
+
 Persistent strap setting writes, history acknowledgement (ACK `23`), Clasp ECG, and Raw IMU capture are **off by default** and each requires an explicit opt-in. With history ACK off, Goose can peek at history without draining it from the strap.
 
 ## Privacy
