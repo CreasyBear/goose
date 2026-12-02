@@ -84,7 +84,7 @@ Rotate the Daily Profile into landscape for a full-screen 24-hour chart. It hide
 
 ### Dose logging and pharmacokinetics
 
-An 8 dp luminance strip on horizontal Day and Sleep views shows estimated exposure at a glance. Open it for a vertical waterfall from **06:00 to 02:00 the next day**. Arm the bedtime clearance preview, then drag bedtime to see the estimated exposure at the new time. Check off a stack in one tap and track inventory and reconstitution.
+An 8 dp luminance strip on horizontal Day and Sleep views shows estimated exposure at a glance. Open it for a vertical waterfall from **06:00 to 02:00 the next day**. Arm a logged dose, then drag its time to see how much is still estimated to be active at bedtime. Nothing changes until you tap **Save time**. Check off a stack in one tap and track inventory and reconstitution.
 
 The **443-compound offline catalog** includes 20 modeled clinical profiles that draw on sources such as FDA DailyMed and PubChem, plus 423 CC0 1.0 dose.wiki reference entries. Model outputs are estimates for your journal. Piru inspired the vertical timeline. Goose implemented it independently through a clean-room process and includes zero Piru GPL code. [Body Load screenshot](docs/screenshots/03-pk-waterfall.png) · [PK models](docs/architecture/PK_MODELS.md)
 
