@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/goose-logo.png" width="84" alt="Goose Skunk Works emblem">
+  <img src="docs/screenshots/goose-logo.png" width="84" alt="goose: a goose under a crescent moon">
 </p>
 
 <h1 align="center">goose</h1>
