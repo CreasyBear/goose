@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      App theme. Compose owns all in-app styling via GooseTheme; this base theme sets the
+      window/system-bar chrome to Nordic Slate (#131820) so there is zero flash before the
+      first Compose frame.
+    -->
+    <style name="Theme.NOOP" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/surface_base</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

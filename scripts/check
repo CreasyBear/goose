@@ -1,0 +1,621 @@
+#!/usr/bin/env bash
+# The repository's one check command. `scripts/check` runs every step; `scripts/check <step>` runs one.
+# A step is a function named step_<name>. No step reads
+# personal data, talks to a strap or phone, or needs the network.
+# May also be sourced by `scripts/release_rc.sh` for shared helpers (`source_toolchain_env`, `newest_apk`, `identity_check_apk`).
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  set -u
+  cd "$(dirname "$0")/.."
+fi
+
+# Authoritative 11-module Gradle unit test targets shared across step_unit, step_fast, and step_strap.
+GRADLE_BLE_TEST_TASKS=(
+  :ble-clock:test
+  :ble-gatt:testDebugUnitTest
+  :ble-os:testDebugUnitTest
+  :ble-link:testDebugUnitTest
+  :ble-native:testDebugUnitTest
+  :ble-offload:testDebugUnitTest
+  :ble-control:testDebugUnitTest
+)
+GRADLE_UNIT_TEST_TASKS=(
+  :protocol-oura:test
+  :biohack-core:test
+  :mg-core:test
+  "${GRADLE_BLE_TEST_TASKS[@]}"
+  :app:testDemoDebugUnitTest
+)
+
+# Source the private offline toolchain env. Pass `optional` to return 0 when the env file is absent.
+source_toolchain_env() {
+  local mode=${1:-required} env=${WVT_ENV:-$HOME/.local/share/whoop-viewer-tools/env.sh}
+  if [ -f "$env" ]; then
+    # shellcheck disable=SC1090
+    source "$env" || return 1
+    return 0
+  fi
+  if [ "$mode" = optional ]; then
+    return 0
+  fi
+  echo "missing toolchain env: $env" >&2
+  return 1
+}
+
+# Print the newest debug APK path matching flavor $1 (e.g. `demo` or `full`), or nothing if absent.
+newest_apk() {
+  local flavor=$1 apk newest="" newest_mtime=-1 mtime
+  while IFS= read -r -d '' apk; do
+    mtime=$(stat -f '%m' "$apk" 2>/dev/null || stat -c '%Y' "$apk" 2>/dev/null || echo 0)
+    if [ "$mtime" -gt "$newest_mtime" ]; then
+      newest_mtime=$mtime
+      newest=$apk
+    fi
+  done < <(find noop-android -path '*/build/outputs/apk/*' -name '*.apk' -ipath "*${flavor}*debug*" -print0 2>/dev/null)
+  [ -n "$newest" ] && printf '%s\n' "$newest" || true
+}
+
+# Run Gradle unit tests offline with a single Robolectric init script and pinned en/US locale.
+# Usage: run_gradle_unit_tests [--exclusions FILE] [--no-ndk] <gradlew args...>
+run_gradle_unit_tests() {
+  local list="" use_ndk=1 rob init cls rc
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --exclusions)
+        [ $# -ge 2 ] || { echo "run_gradle_unit_tests: --exclusions requires a file" >&2; return 2; }
+        list=$2; shift 2 ;;
+      --no-ndk)
+        use_ndk=0; shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  rob=${WVT_ROBOLECTRIC_DIR:-${WVT:-}/robolectric}
+  ls "$rob"/android-all-instrumented-*.jar >/dev/null 2>&1 || { echo "no Robolectric jars in $rob: prime it once (see the comment above step_unit)"; return 1; }
+  init=$(mktemp)
+  if [ -n "$list" ]; then
+    [ -f "$list" ] || { rm -f "$init"; echo "missing $list"; return 1; }
+    echo "excluded unit tests ($list):"; grep -v '^[[:space:]]*\(#\|$\)' "$list" | sed 's/^/  /'
+    {
+      echo "allprojects { tasks.withType(Test).configureEach { systemProperty 'robolectric.offline', 'true'; systemProperty 'robolectric.dependency.dir', '$rob'; systemProperty 'user.language', 'en'; systemProperty 'user.country', 'US'; filter {"
+      grep -v '^[[:space:]]*\(#\|$\)' "$list" | while IFS='|' read -r cls _; do
+        cls=$(echo "$cls" | tr -d '[:space:]'); echo "  excludeTestsMatching \"$cls\""
+      done
+      echo '} } }'
+    } >"$init"
+  else
+    echo "allprojects { tasks.withType(Test).configureEach { systemProperty 'robolectric.offline', 'true'; systemProperty 'robolectric.dependency.dir', '$rob'; systemProperty 'user.language', 'en'; systemProperty 'user.country', 'US' } }" >"$init"
+  fi
+  if [ "$use_ndk" -eq 1 ] && [ -n "${NOOP_NDK_HOME:-}" ]; then
+    (cd noop-android/android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew --offline -I "$init" "$@"); rc=$?
+  else
+    (cd noop-android/android && ./gradlew --offline -I "$init" "$@"); rc=$?
+  fi
+  rm -f "$init"; return $rc
+}
+
+# Architecture feature register, markdown relative links, state-machine bijection, and scripts/ orphan check.
+step_register() {
+  python3 tools/architecture/verify_register.py
+}
+
+# W6.2 P07 main-thread blocking-sink & RC-H4 BLE module/visibility/facade/actor static guard.
+step_source-guard() {
+  python3 tools/perf/source_guard.py
+}
+
+# Offline stdlib Python test suites across tools/architecture, tools/bio-profile/tests, and tools/perf (non-benchmark).
+step_python-tools() {
+  python3 -m unittest discover -s tools/architecture -p 'test_*.py' || return 1
+  python3 -m unittest discover -s tools/bio-profile/tests -p 'test_*.py' || return 1
+  python3 -m unittest tools/perf/test_kotlin_lex.py || return 1
+  python3 -m unittest tools/perf/test_source_guard.py || return 1
+  python3 -m unittest tools/perf/test_query_plans.py || return 1
+}
+
+# No tracked file matches an ignore rule: the rules keep personal data out, so a tracked match is a leak or a missing exception.
+step_ignored() {
+  local tracked; tracked=$(git ls-files -ci --exclude-standard) || return 1
+  [ -z "$tracked" ] || { echo "tracked files match .gitignore:"; echo "$tracked"; return 1; }
+}
+
+# Print the fenced block named $2 from the provenance file $1.
+fenced() { awk -v n="$2" '$0=="```"n{on=1;next} on&&$0=="```"{exit} on' "$1"; }
+
+# Every file under $1/ (tracked or untracked, not ignored build output) except PROVENANCE.md hashes to its manifest entry; none extra, none missing.
+provenance_of() {
+  python3 scripts/sync_provenance.py --check --dir "$1"
+}
+
+# The vendored trees (noop-android/, noop-relay/, third_party/whoop-rs-sim/) match their manifests.
+step_provenance() {
+  local failed=0 d
+  for d in noop-android noop-relay third_party/whoop-rs-sim; do provenance_of "$d" || failed=1; done
+  return $failed
+}
+
+# The four notice files exist (plus LICENSE and NOTICE for third_party/whoop-rs-sim/) and both Required Notice lines match the copies recorded in PROVENANCE.md.
+step_licence() {
+  local prov=noop-android/PROVENANCE.md bad=0 f rec
+  rec=$(fenced "$prov" required-notice) && [ -n "$rec" ] || { echo "$prov records no Required Notice lines"; return 1; }
+  for f in LICENSE NOTICE ATTRIBUTION.md DISCLAIMER.md; do
+    [ -f "noop-android/$f" ] || { echo "missing: noop-android/$f"; bad=1; }
+  done
+  [ "$(grep -c . <<<"$rec")" -eq 2 ] || { echo "expected two recorded Required Notice lines"; bad=1; }
+  while IFS= read -r line; do
+    # NOTICE carries the line bare; LICENSE carries it as a list item.
+    grep -qxF -- "$line" noop-android/NOTICE 2>/dev/null || { echo "noop-android/NOTICE lacks line: $line"; bad=1; }
+    grep -qxF -- "- $line" noop-android/LICENSE 2>/dev/null || { echo "noop-android/LICENSE lacks line: - $line"; bad=1; }
+  done <<<"$rec"
+  local sim=third_party/whoop-rs-sim
+  for f in LICENSE NOTICE; do [ -f "$sim/$f" ] || { echo "missing: $sim/$f"; bad=1; }; done
+  grep -q 'Apache License' "$sim/LICENSE" 2>/dev/null || { echo "$sim/LICENSE is not the Apache licence"; bad=1; }
+  donor_facts_ok || bad=1
+  [ "$bad" = 0 ] || return 1
+}
+
+# docs/donor-facts.md: every fact row (`| F..`) names a source path, a 40-hex commit and a licence; a row from an AGPL or
+# licence-less donor is marked pattern only and holds one short plain fact, no code span.
+donor_facts_ok() {
+  local f=docs/donor-facts.md n=0 bad=0 id fact path commit lic treat donor
+  local dl="" dlic
+  [ -f "$f" ] || { echo "missing $f"; return 1; }
+  # Donors table: commit -> licence. A fact row's licence comes from here, not from itself.
+  while IFS='|' read -r _ donor commit lic _; do
+    donor=$(echo $donor); commit=$(echo $commit); lic=$(echo $lic)
+    if [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
+      dl="$dl$commit $lic"$'\n'
+    elif [[ $donor == */* ]] && [[ $commit != "Commit" ]] && [[ $commit != ---* ]]; then
+      echo "$f: donor '$donor' commit '$commit' is not a full 40-hex SHA"; bad=1
+    fi
+  done < "$f"
+  while IFS='|' read -r _ id fact path commit lic treat _; do
+    id=$(echo $id); path=$(echo $path); commit=$(echo $commit); lic=$(echo $lic); treat=$(echo $treat)
+    case $id in F[0-9]*) ;; *) continue ;; esac
+    n=$((n+1))
+    [ -n "$path" ] || { echo "$f $id: no source path"; bad=1; }
+    [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "$f $id: commit is not 40 hex"; bad=1; continue; }
+    dlic=$(grep -F -- "$commit " <<<"$dl" | head -n 1); dlic=${dlic#"$commit "}
+    [ -n "$dlic" ] || { echo "$f $id: commit $commit is not in the Donors table"; bad=1; continue; }
+    [ -n "$lic" ] && [ "$lic" = "$dlic" ] || { echo "$f $id: licence '$lic' is not the Donors table's '$dlic'"; bad=1; continue; }
+    # Only a known permissive licence may carry more than pattern only; anything else (AGPL, GPL, LGPL, none, unknown) may not.
+    if ! [[ $lic =~ ^(Apache-2\.0|MIT|ISC|BSD-[0-9]-Clause)$ ]]; then
+      [[ $treat == "pattern only"* ]] || { echo "$f $id: $lic donor row is not pattern only"; bad=1; }
+      { [ "${#fact}" -le 161 ] && [[ $fact != *'`'* ]]; } || { echo "$f $id: pattern-only row quotes more than the fact"; bad=1; }
+    fi
+  done < "$f"
+  [ "$n" -gt 0 ] || { echo "$f has no fact rows"; bad=1; }
+  # Reject short 7-10-char GitHub commit hashes and banned AGPL/WTFPL references in donor-facts and Android Java/Kotlin sources.
+  local hits
+  hits=$(grep -nE '@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' "$f" 2>/dev/null || true)
+  [ -z "$hits" ] || { echo "short commit hash or disallowed donor ref in $f:"; echo "$hits"; bad=1; }
+  hits=$(grep -rnE '[A-Za-z0-9._-]+@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' noop-android/android/app/src/main/java/ noop-android/android/protocol-oura/src/main/ noop-android/android/biohack-core/src/main/ 2>/dev/null || true)
+  [ -z "$hits" ] || { echo "short commit hash or disallowed donor ref in the Android main sources:"; echo "$hits"; bad=1; }
+  [ "$bad" = 0 ]
+}
+
+# Assemble the demo debug APK without the Swift core, from the private toolchain env (JDK 21 running, JDK 17 target).
+step_build() {
+  local apk
+  source_toolchain_env || return 1
+  (cd noop-android/android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleDemoDebug) || return 1
+  apk=$(newest_apk demo)
+  [ -n "$apk" ] || { echo "no demo debug APK under noop-android/**/build/outputs/apk"; return 1; }
+  echo "built: $apk"
+}
+
+# The demo debug APK of the last build-core, newest first.
+demo_apk() { newest_apk demo; }
+
+# Fail unless the newest demo debug APK is a core-on build: it holds lib/arm64-v8a/libNoopCore.so. The core-dependent steps run against it.
+core_apk_ready() {
+  local apk; apk=$(demo_apk)
+  [ -n "$apk" ] && unzip -l "$apk" | grep -q 'lib/arm64-v8a/libNoopCore\.so$' || { echo "no core-on demo APK: run scripts/check build-core first"; return 1; }
+}
+
+# Assemble the demo debug APK with the Swift core on (the donor's default; its Gradle build runs swift-core/build-swift-core.sh)
+# and require libNoopCore.so in it. First run fetches SwiftPM dependencies, so no --offline.
+step_build-core() {
+  local apk
+  source_toolchain_env || return 1
+  [ -n "${NOOP_NDK_HOME:-}" ] && [ -n "${NOOP_SWIFT:-}" ] || { echo "env lacks NOOP_NDK_HOME/NOOP_SWIFT"; return 1; }
+  (cd noop-android/android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew :app:assembleDemoDebug) || return 1
+  apk=$(demo_apk)
+  [ -n "$apk" ] || { echo "no demo debug APK under noop-android/**/build/outputs/apk"; return 1; }
+  unzip -l "$apk" | grep -q 'lib/arm64-v8a/libNoopCore\.so$' || { echo "$apk lacks lib/arm64-v8a/libNoopCore.so"; return 1; }
+  identity_check_apk "demo (core)" "$apk" io.github.creasybear.goose.demo.debug || return 1
+  echo "built: $apk"
+}
+
+# Run the native host SwiftCore verification harness (NoopCoreCheck) offline using the pinned Package.resolved and an ignored scratch dir.
+step_swift-core() {
+  local swift_bin scratch=noop-android/android/app/build/swift-core-host
+  source_toolchain_env optional || return 1
+  swift_bin=${NOOP_SWIFT:-$(command -v swift 2>/dev/null || true)}
+  [ -n "$swift_bin" ] && [ -x "$swift_bin" ] || { echo "missing swift toolchain (NOOP_SWIFT or swift on PATH)"; return 1; }
+  mkdir -p "$scratch"
+  "$swift_bin" run --package-path noop-android/Packages/NoopCoreJNI --scratch-path "$scratch" --disable-automatic-resolution NoopCoreCheck
+}
+
+# Run the offline Python calibration harness self-tests (effort_compare, charge_replay, sleep_bench; 100% synthetic, stdlib only)
+# plus the W5.3 synthetic sleep benchmark regression check when epochs.jsonl is present (required when SLEEP_BENCH_REQUIRED=1).
+step_calibration() {
+  python3 -m unittest discover -s tools/calibration -p 'test_*.py' || return 1
+  local epochs=noop-android/android/app/build/swift-core-host/sleep-bench/epochs.jsonl
+  local baseline=tools/calibration/sleep_baseline.json
+  if [ -f "$epochs" ] || [ "${SLEEP_BENCH_REQUIRED:-0}" = "1" ]; then
+    python3 tools/calibration/sleep_bench.py synthetic --epochs "$epochs" --baseline "$baseline" || return 1
+  fi
+}
+
+# Phone-to-Mac bridge (W6.4, #1): synthetic .noopbak and acquisition-export archives built in a temp dir; stdlib only, no network.
+step_mac-bridge() {
+  python3 -m unittest discover -s tools/mac_bridge -p 'test_*.py' || return 1
+  python3 tools/mac_bridge/goose_bridge.py selftest >/dev/null
+}
+
+# Reads the uiautomator dump $UI_XML: `boxes` prints checkbox centres, `primary` the lowest rightmost clickable's centre,
+# `tap TEXT` the centre of the node with that text or content-desc, `has REGEX` exits 0 when a text/content-desc matches.
+UI_PY='
+import re, sys, html, os
+x = open(os.environ["UI_XML"]).read()
+ns = [{k: html.unescape(v) for k, v in re.findall(r"([\w-]+)=\"([^\"]*)\"", n)} for n in re.findall(r"<node[^>]*>", x)]
+def c(b):
+    l, t, r, bt = map(int, re.findall(r"\d+", b)); return (l + r) // 2, (t + bt) // 2
+m = sys.argv[1]
+if m == "boxes":
+    for g in ns:
+        if g.get("checkable") == "true" and g.get("checked") != "true": print(*c(g["bounds"]))
+elif m == "primary":
+    cl = [g for g in ns if g.get("clickable") == "true" and not g.get("class", "").endswith("CheckBox")]
+    if cl:
+        g = max(cl, key=lambda g: c(g["bounds"])[::-1]); print(*c(g["bounds"]))
+elif m == "tap":
+    for g in ns:
+        if sys.argv[2] in (g.get("text"), g.get("content-desc")): print(*c(g["bounds"])); break
+elif m == "has":
+    sys.exit(0 if any(re.fullmatch(sys.argv[2], g.get(k, "")) for g in ns for k in ("text", "content-desc")) else 1)
+'
+
+# Source the toolchain, pick the demo APK and bring the second private emulator up (started if absent). Sets EMU_PKG, EMU_APK and
+# EMU_TMP; defines adb (only $GOOSE_SERIAL), dump and ui. The viewer emulator and any device are never addressed.
+emu_setup() {
+  local env=${WVT_ENV:-$HOME/.local/share/whoop-viewer-tools/env.sh} i boot=""
+  source_toolchain_env || return 1
+  EMU_APK=$(demo_apk); [ -n "$EMU_APK" ] || { echo "no demo APK: run scripts/check build-core first"; return 1; }
+  EMU_TMP=$(mktemp -d); export UI_XML=$EMU_TMP/ui.xml
+  adb() { wvt_adb -s "$GOOSE_SERIAL" "$@"; }
+  dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$UI_XML" >/dev/null 2>&1; }
+  ui() { python3 -c "$UI_PY" "$@"; }
+  wvt_adb start-server >/dev/null 2>&1
+  if ! wvt_adb devices | grep -q "^$GOOSE_SERIAL[[:space:]]*device"; then
+    echo "starting $GOOSE_AVD"
+    nohup bash -c "source '$env'; goose_emulator" >"$EMU_TMP/emulator.out" 2>&1 &
+    for i in $(seq 1 90); do
+      boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+      [ "$boot" = 1 ] && break; sleep 5
+    done
+    [ "$boot" = 1 ] || { echo "$GOOSE_SERIAL did not boot"; return 1; }
+  fi
+  EMU_PKG=$("$ANDROID_HOME"/build-tools/35.0.0/aapt2 dump badging "$EMU_APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+  [ -n "$EMU_PKG" ] || { echo "cannot read package name of $EMU_APK"; return 1; }
+}
+
+# First run of the launched app: the acknowledgement screen (tick every box, continue) and the onboarding pages, until Today shows.
+emu_first_run() {
+  local i xy
+  for i in $(seq 1 30); do
+    dump; ui has Today && ui has 'CHARGE.*' && break
+    if ui has 'Accept & Continue' || ui has 'Enter Without Strap'; then
+      for xy in $(ui boxes | tr ' ' ,); do
+        adb shell input tap "${xy%,*}" "${xy#*,}"; sleep 1
+        dump; [ -n "$(ui boxes)" ] || break
+      done
+      dump
+    fi
+    xy=$(ui tap 'Enter Without Strap')
+    [ -n "$xy" ] || xy=$(ui primary)
+    [ -z "$xy" ] || adb shell input tap $xy
+    sleep 3
+  done
+}
+
+# Visit Today, Trends and Sleep (already on Today after emu_first_run). With $1=check, require the demo-data text on each and
+# return 1 when one is missing.
+emu_screens() {
+  local name pat tmpl xy bad=0
+  for name in "Today|CHARGE.*|[0-9]+\sms" "Trends|This week|CHARGE" "Sleep|LAST NIGHT|Sleep performance"; do
+    IFS="|" read -r name pat tmpl <<<"$name"
+    if [ "$name" != Today ]; then
+      dump; xy=$(ui tap "$name"); [ -n "$xy" ] || { echo "no $name tab"; bad=1; continue; }
+      adb shell input tap $xy; sleep 4
+    fi
+    [ "$name" != Today ] || sleep 5
+    dump
+    if [ "${1:-}" != check ]; then continue; fi
+    if ui has "$pat" && ui has "$tmpl"; then echo "ok: $name screen shows demo data ($pat, $tmpl)"
+    else echo "missing on $name screen: $pat / $tmpl"; bad=1; fi
+  done
+  return $bad
+}
+
+# Install the build-core APK on the second private emulator (started if absent), clear its data, launch it, accept the
+# first-run screens, then require demo-data text on Today, Trends and Sleep and no FATAL EXCEPTION of the app in logcat.
+step_emulator-demo() {
+  local pkg airplane bad=0 crashes
+  emu_setup || return 1
+  pkg=$EMU_PKG
+  # Uninstall then install with runtime permissions granted, so no system dialog blocks the first-run flow (emulator only).
+  adb uninstall "$pkg" >/dev/null 2>&1
+  adb install -g -t "$EMU_APK" || return 1
+  # No runtime network traffic: the donor's update check (default on) would GET api.github.com once onboarding is accepted.
+  # Cut the emulator's network for the run (restored on exit) and seed updates.autoCheck=false before the first launch.
+  airplane=$(adb shell settings get global airplane_mode_on | tr -d '\r')
+  adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1
+  printf '%s' '<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><boolean name="updates.autoCheck" value="false" /></map>' >"$EMU_TMP/noop_prefs.xml"
+  adb push "$EMU_TMP/noop_prefs.xml" /data/local/tmp/noop_prefs.xml >/dev/null \
+    && adb shell run-as "$pkg" mkdir -p shared_prefs \
+    && adb shell run-as "$pkg" cp /data/local/tmp/noop_prefs.xml shared_prefs/noop_prefs.xml \
+    && adb shell rm -f /data/local/tmp/noop_prefs.xml || { echo "cannot seed updates.autoCheck=false"; bad=1; }
+  sleep 3
+  adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && { echo "emulator network still reachable; refusing to launch"; adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1; return 1; }
+  adb logcat -c
+  adb shell am start -W -n "$pkg/com.noop.ui.MainActivity" >/dev/null || return 1
+  sleep 15
+  emu_first_run
+  emu_screens check || bad=1
+  crashes=$(adb logcat -d | grep -A3 'FATAL EXCEPTION' | grep -c "Process: $pkg" )
+  [ "$crashes" = 0 ] || { echo "logcat: $crashes FATAL EXCEPTION for $pkg"; bad=1; }
+  if adb shell run-as "$pkg" cat shared_prefs/noop_prefs.xml | grep -q 'updates.lastCheckedAt'; then
+    echo "app stamped updates.lastCheckedAt: an update check was attempted"; bad=1
+  fi
+  [ "$airplane" = 1 ] || adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1
+  rm -rf "$EMU_TMP"
+  [ "$bad" = 0 ]
+}
+
+# Run the pure-JVM module tests (:protocol-oura, :biohack-core, :mg-core) and the donor JVM unit tests (demo debug, Swift core on, against the APK build-core built) except the classes listed with a reason in noop-android/unit-test-exclusions.txt.
+# Offline: Gradle runs --offline and Robolectric reads its android-all jars from $WVT_ROBOLECTRIC_DIR (default $WVT/robolectric), flat
+# files named android-all-instrumented-<version>.jar; a missing jar fails the test loudly, nothing is downloaded or written to ~/.m2.
+# One-time priming by the owner (needs the network once): fetch each jar named in a failure into that directory.
+step_unit() {
+  source_toolchain_env || return 1
+  core_apk_ready || return 1
+  run_gradle_unit_tests --exclusions noop-android/unit-test-exclusions.txt "${GRADLE_UNIT_TEST_TASKS[@]}"
+}
+
+# Strap-write rules (persistent setting writes 77, 119, 120, 140 off by default and never sent on connect; history ack 23 off by default, one per chunk once the owner enables it): the sendable set holds no forbidden opcode (reboot 29, power-cycle 32, firmware, DFU, erase, reset), and a fake
+# GATT transport capturing writes sees none of them on either device family, and a write whose ATT response never arrives (63, 11, 98) is released by a bounded watchdog so the queue continues in order without a duplicate. Synthetic frames only; no strap, no network.
+# Acquisition identity rides the same step: one hello decoder with no identity bytes in any sink, the DIS walk and its refusal latch, callbacks fenced to the current link, and the link ledger with its capability rows.
+# So does the per-link packet inventory: one count per verified frame by raw type byte, unknown types bounded, receipt times on a monotonic-anchored clock, passive R16/R17 shape streams, and no BLE write of its own.
+# Structured 65-byte GET_DATA_RANGE backlog parsing (W3.2) rides alongside its legacy scan parity and Goose sync-strip formatter tests.
+# Clock offset readback (#95) and tumbling 300 s R-R unit ratio verification (#96) ride here too: accepted-write monotonic RTT, resp_seq correlation, zero-clock invalid status, missing-beat / wear-boundary invalidation, and report-only Strap Hub TIME BASE formatting with zero extra BLE writes.
+# Selective stream re-arm (#104) and realtime-armed intervals beside sleep (#105) ride here too: stack-accepted stream tracking, pre-arm fragment fencing, queue-collapse hygiene, schema v5 streamArmJson, UTC DST overlap math, and zero send-decision coupling.
+# Peek mode vs opt-in ACK 23 standalone drain (#64, W3.3): non-forgeable CommittedChunk -> HistoryAck23 -> sendHistoryAck boundary, split last_end_seen/last_ack_sent cursors, 5-barrier fault injection, payloadLimit-bounded EndToken, noop_history_offload.db v1 ledger & 7 synthetic fixtures, stateful synthetic strap history ring, and honest Strap Hub HISTORY readout.
+# Daily live-HR gap census with cause (#102, W2.5): pure Kotlin phone-receipt gap detection, DST-safe LocalDayWindows bounds, midnight duration conservation, fail-closed wear/idle pairing, connected-interval-subtracted link-ledger attribution, and 5-cause precedence.
+# Hardware-gated nightly HRV & decimal RHR shadow engine (#66, W5.2): clean-room Lipponen & Tarvainen (2019) artefact classifier/corrector, evidence-only R18/wear mask, 10% anti-laundering cap, unit-neutral rrScale, named low-5m/low-30m decimal RHR, and dual-side Swift/Kotlin CoreParityTest verification.
+# Strain validity gating, Swift/Kotlin #2438 parity oracles, strict HRR-60s, and analytics-only workout trim (#69, W5.5): CoreParityTest + GooseUiLogicTest run alongside NoopCoreCheck.
+step_strap() {
+  local selectors=noop-android/strap-test-selectors.txt sel
+  local -a strap_args=()
+  step_source-guard || return 1
+  source_toolchain_env || return 1
+  core_apk_ready || return 1
+  [ -f "$selectors" ] || { echo "missing $selectors"; return 1; }
+  while IFS= read -r sel; do
+    sel=$(echo "$sel" | tr -d '[:space:]')
+    [ -n "$sel" ] && strap_args+=(--tests "$sel")
+  done < <(grep -v '^[[:space:]]*\(#\|$\)' "$selectors")
+  [ "${#strap_args[@]}" -gt 0 ] || { echo "no selectors in $selectors"; return 1; }
+  run_gradle_unit_tests "${GRADLE_BLE_TEST_TASKS[@]}" :app:testDemoDebugUnitTest "${strap_args[@]}"
+}
+
+# No outbound connection by default: every online feature (AI coach and brief, push, Hevy, food product data, exercise-media download,
+# update check) is off in a fresh install, and a simulated app start makes no java.net/OkHttp connection (a ProxySelector that fails any
+# call is the fake client) and queues no background work. Synthetic prefs only; no strap, device or network. Then the emulator proof below.
+step_network() {
+  source_toolchain_env || return 1
+  core_apk_ready || return 1
+  run_gradle_unit_tests :app:testDemoDebugUnitTest \
+    --tests 'com.noop.net.NetworkDefaultsTest' --tests 'com.noop.update.NoUpdateNetworkTest' || return 1
+  network_emulator
+}
+
+# Reads /proc/net/{tcp,tcp6,udp,udp6} text on stdin and prints each socket of a uid in the comma list $1 whose peer is not loopback or unset.
+SOCK_PY='
+import sys, socket, struct, ipaddress
+uids = sys.argv[1].split(",")
+for line in sys.stdin:
+    f = line.split()
+    if len(f) < 8 or f[7] not in uids or ":" not in f[2]: continue
+    h, port = f[2].split(":")
+    if len(h) == 8: ip = ipaddress.IPv4Address(socket.ntohl(int(h, 16)))
+    elif len(h) == 32:
+        ip = ipaddress.IPv6Address(b"".join(struct.pack("<I", int(h[i:i + 8], 16)) for i in range(0, 32, 8)))
+        ip = ip.ipv4_mapped or ip
+    else: continue
+    if ip.is_unspecified or ip.is_loopback: continue
+    print(f[1], ip, int(port, 16))
+'
+
+# Print one snapshot of the sockets of the uids in $1 with a non-loopback peer, from the emulator's four /proc/net tables.
+net_snapshot() { adb shell 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6' 2>/dev/null | python3 -c "$SOCK_PY" "$1"; }
+
+# Sample net_snapshot about once a second until the file $2 disappears, appending the peers seen to $3.
+net_sampler() { while [ -e "$2" ]; do net_snapshot "$1" >>"$3"; sleep 1; done; }
+
+# Print "rxBytes rxPackets txBytes txPackets" for uid $1 from the system's per-uid traffic accounting (netd's eBPF mAppUidStatsMap in
+# `dumpsys netstats detail`: every interface, every set, counted in the kernel as the packets leave), after forcing a netstats poll.
+# A uid with no row has sent and received nothing since boot: 0 0 0 0.
+net_counters() {
+  adb shell dumpsys netstats --poll >/dev/null 2>&1
+  adb shell dumpsys netstats detail 2>/dev/null | tr -d '\r' | awk -v u="$1" '
+    /mAppUidStatsMap:/ { m = 1; next }
+    m && $1 == u && NF == 5 { print $2, $3, $4, $5; f = 1; exit }
+    END { if (!f) print "0 0 0 0" }'
+}
+
+# Install the build-core demo APK fresh on the private emulator, launch it through its main screens, and fail on any non-loopback
+# traffic from the app. Two independent observers run over the same window, after pm clear and with the emulator network on (so an
+# attempt would reach out):
+#   1. the app uid's rx/tx byte and packet counters from the system (net_counters), read before launch and after the run: any increase
+#      fails and prints the delta. This sees successful and failed DNS lookups and any other packet the app sends, whatever the sampling rate;
+#   2. a ~1 Hz sample of /proc/net/{tcp,tcp6,udp,udp6} for the app uid and the downloads provider uid (DownloadManager opens sockets for the
+#      app under its own uid), failing on any non-loopback peer.
+# Measured on this image (API 35 arm64): a temp-build DownloadManager.enqueue of http://192.0.2.1/probe, a failed InetAddress lookup and a
+# direct socket to 192.0.2.1 each moved the app uid's counters and not the downloads provider's. The provider is still sampled, since
+# it also serves other apps: its counters are read over an idle window first and the step fails on traffic in the run only when that
+# idle window moved nothing.
+# The step also fails on a FATAL EXCEPTION of the app or when Today, Trends or Sleep never showed demo data (an idle app proves nothing).
+# Negative control: a toybox nc run as the app uid connects to the documentation address 192.0.2.1; both observers must see it.
+# Airplane mode is restored on every exit path. The emulator gateway (10.0.2.2) is the reachability check.
+# Still not seen: traffic the app causes under a uid other than its own and the downloads provider's (other system helpers); anything
+# that sends nothing during the run (e.g. a timer longer than the run); loopback traffic (not counted by the system, and loopback
+# peers are not failures); the counters are bytes and packets, so they do not say where a packet went (the /proc sample does, but only
+# for connections longer than its interval); the probe is a toybox nc, not a temp build (the temp-build plants are in the PR).
+network_emulator() {
+  local airplane rc
+  emu_setup || return 1
+  airplane=$(adb shell settings get global airplane_mode_on | tr -d '\r')
+  trap 'if [ "$airplane" = 1 ]; then adb shell cmd connectivity airplane-mode enable; else adb shell cmd connectivity airplane-mode disable; fi >/dev/null 2>&1; rm -rf "$EMU_TMP"' EXIT INT TERM
+  network_emulator_run; rc=$?
+  if [ "$airplane" = 1 ]; then adb shell cmd connectivity airplane-mode enable; else adb shell cmd connectivity airplane-mode disable; fi >/dev/null 2>&1
+  rm -rf "$EMU_TMP"; trap - EXIT INT TERM
+  return $rc
+}
+
+network_emulator_run() {
+  local pkg uid dluid bad=0 seen flag crashes a0 a1 d0 d1 i0 i1 sp
+  pkg=$EMU_PKG; flag=$EMU_TMP/run; seen=$EMU_TMP/seen
+  adb uninstall "$pkg" >/dev/null 2>&1
+  adb install -g -t "$EMU_APK" || return 1
+  uid=$(adb shell pm list packages -U "$pkg" | tr -d '\r' | sed -n 's/.*uid:\([0-9]*\).*/\1/p')
+  [ -n "$uid" ] || { echo "cannot read uid of $pkg"; return 1; }
+  dluid=$(adb shell pm list packages -U com.android.providers.downloads | tr -d '\r' | sed -n 's/^package:com\.android\.providers\.downloads uid:\([0-9]*\)$/\1/p')
+  [ -n "$dluid" ] || { echo "cannot read uid of the downloads provider"; return 1; }
+  adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1
+  sleep 5
+  adb shell ping -c 1 -W 3 10.0.2.2 >/dev/null 2>&1 || { echo "emulator gateway 10.0.2.2 unreachable: the proof would show nothing"; return 1; }
+  adb shell pm clear "$pkg" >/dev/null 2>&1
+  i0=$(net_counters "$dluid"); sleep 10; i1=$(net_counters "$dluid")
+  adb logcat -c; : >"$seen"; : >"$flag"
+  a0=$(net_counters "$uid"); d0=$(net_counters "$dluid")
+  net_sampler "$uid,$dluid" "$flag" "$seen" & sp=$!
+  adb shell am start -W -n "$pkg/com.noop.ui.MainActivity" >/dev/null || bad=1
+  sleep 15
+  emu_first_run
+  emu_screens check || bad=1
+  sleep 10
+  rm -f "$flag"; wait "$sp"
+  a1=$(net_counters "$uid"); d1=$(net_counters "$dluid")
+  crashes=$(adb logcat -d | grep -A3 'FATAL EXCEPTION' | grep -c "Process: $pkg")
+  [ "$crashes" = 0 ] || { echo "logcat: $crashes FATAL EXCEPTION for $pkg"; bad=1; }
+  if [ -s "$seen" ]; then echo "non-loopback peers of $pkg (uid $uid) or the downloads provider (uid $dluid):"; sort -u "$seen"; bad=1
+  else echo "ok: no non-loopback socket of $pkg (uid $uid) or the downloads provider (uid $dluid) in the sample"; fi
+  if [ "$a0" != "$a1" ]; then echo "system traffic counters for $pkg (uid $uid) moved (rxB rxP txB txP): $a0 -> $a1"; bad=1
+  else echo "ok: system traffic counters for $pkg (uid $uid) did not move ($a1)"; fi
+  if [ "$d0" != "$d1" ]; then
+    if [ "$i0" = "$i1" ]; then echo "downloads provider (uid $dluid) counters moved in the run, idle before it did not: $d0 -> $d1"; bad=1
+    else echo "note: downloads provider (uid $dluid) is not idle (idle $i0 -> $i1, run $d0 -> $d1); its counters cannot be attributed to the app, the /proc sample stands alone for it"; fi
+  else echo "ok: downloads provider (uid $dluid) counters did not move ($d1)"; fi
+  # Negative control: both observers must catch a connection to 192.0.2.1 made as the app uid.
+  : >"$seen"; : >"$flag"
+  a0=$(net_counters "$uid")
+  net_sampler "$uid,$dluid" "$flag" "$seen" & sp=$!
+  adb shell "run-as $pkg nc -w 6 192.0.2.1 80 </dev/null >/dev/null 2>&1 &"
+  sleep 5
+  rm -f "$flag"; wait "$sp"
+  a1=$(net_counters "$uid")
+  if grep -q ' 192\.0\.2\.1 ' "$seen"; then echo "ok: probe to 192.0.2.1 was caught by the /proc sampler"
+  else echo "negative control failed: probe to 192.0.2.1 not seen; /proc sampling missed it"; bad=1; fi
+  if [ "$a0" != "$a1" ]; then echo "ok: probe to 192.0.2.1 moved the uid counters ($a0 -> $a1)"
+  else echo "negative control failed: probe to 192.0.2.1 did not move the uid counters; counter reading is blind"; bad=1; fi
+  [ "$bad" = 0 ]
+}
+
+# Static scan of noop-android/: no keystore or key files, no signingConfigs block or keystore/store-password settings, and no
+# maven-publish, publish/upload task or store/CI deploy hook, so nothing built here can be release-signed or distributed.
+step_distribution() {
+  local bad=0 files hits
+  files=$(git ls-files -co --exclude-standard noop-android | grep -iE '\.(jks|keystore|p12|pfx|pem|p8|mobileprovision)$|(^|/)keystore\.properties$|(^|/)\.github/workflows/|(^|/)(fastlane|Fastfile|Appfile|Jenkinsfile|\.gitlab-ci\.yml|bitrise\.yml|codemagic\.ya?ml|azure-pipelines\.yml|appcenter[^/]*)$|(^|/)\.circleci/')
+  [ -z "$files" ] || { echo "key, signing or deploy files:"; echo "$files"; bad=1; }
+  hits=$(git ls-files -co --exclude-standard noop-android | grep -E '(\.gradle(\.kts)?|\.properties|\.toml|\.sh|\.py|\.ya?ml)$' | grep -v '/Packages/' \
+    | xargs grep -nE 'signingConfigs?\b|storePassword|keyPassword|storeFile|keystore\.properties|maven-publish|PublishToMavenRepository|publishing[[:space:]]*\{|gradle-play-publisher|com\.github\.triplet|publishReleaseBundle|firebase-appdistribution|appDistributionUpload|uploadArchives|bintray|nexus|tasks\.(register|create)[^(]*\([[:space:]]*"[^"]*([Pp]ublish|[Uu]pload|[Dd]eploy|[Dd]istribut)|(^|[[:space:]])task[[:space:]]*(<[^>]*>)?[[:space:]]*\(?[[:space:]]*["'\'']?[A-Za-z]*([Pp]ublish|[Uu]pload|[Dd]eploy)' 2>/dev/null \
+    | grep -v -e '^noop-android/android/swift-core/') || true
+  [ -z "$hits" ] || { echo "signing or publish configuration:"; echo "$hits"; bad=1; }
+  [ "$bad" = 0 ]
+}
+
+# Read the manifest of APK $2 with aapt2 and check it as variant $1 (shown in messages) with package $3: package equals it, every label starts
+# with goose and is not the official app's or upstream NOOP's, and a content-provider authority derives from the package, none from the donor's id.
+# Returns 1 on any violation.
+identity_check_apk() {
+  local v=$1 apk=$2 want=$3 name=goose bad=0 pkg label labels auth aapt2=$ANDROID_HOME/build-tools/35.0.0/aapt2
+  pkg=$("$aapt2" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+  # Every application-label line (default and each locale), not only the default one.
+  labels=$("$aapt2" dump badging "$apk" | sed -n "s/^application-label[^:]*:'\(.*\)'$/\1/p")
+  label=$(head -n 1 <<<"$labels")
+  auth=$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk" | sed -n 's/.*android:authorities.*="\([^"]*\)".*/\1/p')
+  echo "$v: package=$pkg label=$label authorities=$(echo $auth)"
+  [ "$pkg" = "$want" ] || { echo "$v: package is not $want"; bad=1; }
+  while IFS= read -r label; do
+    case $label in "$name"|"$name "*) ;; *) echo "$v: label '$label' does not start with $name"; bad=1;; esac
+    case $label in WHOOP*|NOOP*) echo "$v: label '$label' collides with the official app or upstream NOOP"; bad=1;; esac
+  done <<<"$labels"
+  case $pkg in com.whoop.android*|io.github.dx23876.*) echo "$v: package collides with the official app or upstream NOOP"; bad=1;; esac
+  [ -n "$auth" ] || { echo "$v: no content-provider authority found"; bad=1; }
+  case $auth in *dx23876*) echo "$v: an authority contains io.github.dx23876"; bad=1;; esac
+  case $auth in *"$pkg"*) ;; *) echo "$v: no authority derived from $pkg"; bad=1;; esac
+  [ "$bad" = 0 ]
+}
+
+# Build the full and demo debug APKs (no Swift core) and check each one's manifest with identity_check_apk (build-core checks the core-on demo APK the same way).
+step_identity() {
+  local id=io.github.creasybear.goose bad=0 v suffix apk
+  source_toolchain_env || return 1
+  (cd noop-android/android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleFullDebug :app:assembleDemoDebug) || return 1
+  for v in full:.debug demo:.demo.debug; do
+    suffix=${v#*:}; v=${v%%:*}
+    apk=$(newest_apk "$v")
+    [ -n "$apk" ] || { echo "no $v debug APK"; bad=1; continue; }
+    identity_check_apk "$v" "$apk" "$id$suffix" || bad=1
+  done
+  [ "$bad" = 0 ]
+}
+
+# One-command non-emulator inner-loop quality bar: architecture register, source guard, Python tools suites,
+# distribution, ignored, licence, provenance, native SwiftCore check (NoopCoreCheck), calibration, Mac bridge,
+# and offline JVM unit suites across all 11 Gradle modules.
+step_fast() {
+  run register || return 1
+  run source-guard || return 1
+  run python-tools || return 1
+  run distribution || return 1
+  run ignored || return 1
+  run licence || return 1
+  run provenance || return 1
+  run swift-core || return 1
+  SLEEP_BENCH_REQUIRED=1 run calibration || return 1
+  run mac-bridge || return 1
+  source_toolchain_env optional || return 1
+  echo "== jvm-unit (offline)"
+  run_gradle_unit_tests --exclusions noop-android/unit-test-exclusions.txt --no-ndk -Pnoop.swiftCore=false "${GRADLE_UNIT_TEST_TASKS[@]}"
+}
+
+steps() { declare -F | awk '{print $3}' | sed -n 's/^step_//p'; }
+
+run() {
+  echo "== $1"
+  "step_$1" || { echo "-- failed: $1"; return 1; }
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  if [ $# -gt 0 ]; then
+    for name in "$@"; do
+      declare -F "step_$name" >/dev/null || { echo "scripts/check: no step named $name (steps: $(steps | tr '\n' ' '))"; exit 2; }
+    done
+    failed=0; for name in "$@"; do run "$name" || failed=1; done; exit $failed
+  fi
+  # `build` needs the private toolchain, absent where the engine and hosted runners run the gate: run fast, build, build-core, identity, unit, strap, network and emulator-demo by name.
+  failed=0; for name in $(steps | grep -vx -e fast -e build -e build-core -e identity -e unit -e strap -e network -e emulator-demo); do run "$name" || failed=1; done
+  exit $failed
+fi

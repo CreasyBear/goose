@@ -1,0 +1,207 @@
+package com.noop.ui.goose
+
+import com.noop.biohack.InMemoryBiohackStore
+import com.noop.biohack.Pk24hSnapshot
+import com.noop.biohack.PkNocturnalSleepRaw
+import com.noop.biohack.PkSnapshotLoader
+import com.noop.biohack.PkTelemetrySource
+import com.noop.biohack.pk.DoseQuantity
+import com.noop.biohack.pk.DoseSourceKind
+import com.noop.biohack.pk.DoseWikiCatalogParser
+import com.noop.biohack.pk.EthanolSamplePoint
+import com.noop.biohack.pk.PkBodyContext
+import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.PkCompoundSpec
+import com.noop.biohack.pk.PkCurveResult
+import com.noop.biohack.pk.PkSamplePoint
+import com.noop.core.CoreRead
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+internal class PkDisplayFixture(
+    private val meals: List<Long> = emptyList(),
+    sleep: PkNocturnalSleepRaw? = null,
+) {
+    val day: LocalDate = LocalDate.of(2026, 12, 1)
+    val zone = ZoneOffset.UTC
+    val store = InMemoryBiohackStore()
+    val catalog = DoseWikiCatalogParser.mergeWithClinicalCatalog(
+        PkCompoundCatalog.ALL,
+        DoseWikiCatalogParser.parseTsv("""
+            slug	name	aliases	psychoactive_class	route	dose_unit	typical_dose	onset_min_min	onset_max_min	comeup_min_min	comeup_max_min	peak_min_min	peak_max_min	offset_min_min	offset_max_min	total_min_min	total_max_min	after_min_min	after_max_min
+            modafinil	Modafinil	Provigil	Stimulant	ORAL	mg	100	60	120	0	0	120	240	240	480	600	900	60	720
+        """.trimIndent()),
+    )
+    val modafinil = catalog.first { it.id == "modafinil" }
+    val loader = PkSnapshotLoader(store, object : PkTelemetrySource {
+        override fun readBodyContext() = PkBodyContext(75.0, "male")
+        override fun readMealEpochsForDays(dayKeys: List<String>) = meals
+        override fun readDailySeries(metric: CoreRead.Metric, fromDayIso: String, toDayIso: String) = emptyMap<String, Double>()
+        override fun readNocturnalSleepAndHr(day: LocalDate, zone: ZoneId) = sleep
+    }, Dispatchers.Unconfined, catalogProvider = { catalog })
+
+    fun at(hour: Int, minute: Int = 0, offsetDays: Long = 0) = day.plusDays(offsetDays).atTime(hour, minute).toEpochSecond(zone)
+    fun dose(spec: PkCompoundSpec, epoch: Long, amount: Double = spec.defaultDose.amount, id: String = spec.id,
+             source: DoseSourceKind = DoseSourceKind.MANUAL, unknown: Boolean = false) =
+        createDoseEventForSpec(id, spec, DoseQuantity(amount, spec.defaultDose.unit), epoch, doseUnknown = unknown)
+            .copy(sourceKind = source).also { store.logDose(it) }
+
+    suspend fun snapshot() = loader.load24hSnapshot(day, zone)
+    suspend fun model(now: Long = at(23)) = GoosePkVerticalWaterfallMath.buildDayModel(snapshot(), zone, now)
+    fun strip(snapshot: Pk24hSnapshot, bedtime: Long? = null) = GoosePkLuminanceMath.buildStrip(
+        GoosePkLuminanceMath.laneInputsFrom24h(snapshot), snapshot.windowStartEpochSec, snapshot.windowEndEpochSec, bedtime,
+    )
+    fun profile(snapshot: Pk24hSnapshot) = GooseUnifiedDayProfileMath.prepare(
+        GooseDayChartMath.prepareDayChart(day, zone, listOf(TimedDatum(at(12), 70.0))), snapshot,
+    )
+}
+
+internal fun locatePkDisplaySources(): File =
+    listOf("src", "app/src", "android/app/src", "noop-android/android/app/src")
+        .map { File(it, "main/java/com/noop/ui/goose") }.first { it.isDirectory }
+
+class GoosePkLuminanceMathTest {
+    @Test fun stripHasExactly96BinsPerLaneAndAlphasStayInsideDeclaredRange() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(8))
+        val alphas = f.strip(f.snapshot())!!.lanes.single().alphas
+        assertEquals(96, alphas.size)
+        assertTrue(alphas.all { it == 0f || it in 0.06f..0.92f })
+        assertTrue(alphas.any { it == 0f })
+        assertTrue(alphas.any { it > 0f })
+        assertTrue(alphas.toSet().size <= 17)
+    }
+
+    @Test fun alphaIsZeroBelowPresenceEpsAndMonotonicAbove() {
+        val alpha = (0..1000).map { GoosePkLuminanceMath.alphaForNormalized(it / 1000.0) }
+        assertTrue(alpha.take(20).all { it == 0f })
+        assertTrue(alpha[20] > 0f)
+        assertTrue(alpha.zipWithNext().all { (a, b) -> a <= b })
+        assertEquals(0.92f, alpha.last(), 1e-6f)
+    }
+
+    @Test fun residualCarryoverRendersFaintNotFullBrightness() = runBlocking {
+        val carryover = PkDisplayFixture()
+        carryover.dose(PkCompoundCatalog.CAFFEINE, carryover.at(20, offsetDays = -1), 150.0)
+        val sameDay = PkDisplayFixture()
+        sameDay.dose(PkCompoundCatalog.CAFFEINE, sameDay.at(8), 150.0)
+        val dim = carryover.strip(carryover.snapshot())!!.lanes.single().alphas.max()
+        val bright = sameDay.strip(sameDay.snapshot())!!.lanes.single().alphas.max()
+        assertEquals(0.6333334f, dim, 1e-6f)
+        assertTrue("Same-day max alpha $bright", bright > 0.80f)
+        val earlier = PkDisplayFixture()
+        earlier.dose(PkCompoundCatalog.CAFFEINE, earlier.at(13, offsetDays = -1), 150.0)
+        val faint = earlier.strip(earlier.snapshot())!!.lanes.single().alphas.max()
+        assertTrue("Earlier carryover max alpha $faint", faint < 0.45f)
+    }
+
+    @Test fun zeroDosesAndNonKineticOnlyDaysProduceNullStrip() = runBlocking {
+        val f = PkDisplayFixture()
+        assertNull(f.strip(f.snapshot()))
+        f.dose(PkCompoundCatalog.MAGNESIUM_GLYCINATE, f.at(8))
+        val snapshot = f.snapshot()
+        assertNull(f.strip(snapshot))
+        assertFalse(f.profile(snapshot).hasLowerRail)
+    }
+
+    @Test fun weeklyDepotNeverBecomesAStripLane() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, f.at(8, offsetDays = -2), 5.0)
+        val profile = f.profile(f.snapshot())
+        assertNull(profile.pkStrip)
+        assertNotNull(profile.weeklyDepot)
+        assertTrue(profile.hasLowerRail)
+    }
+
+    @Test fun laneCapAggregatesBeyondThreeWithNeutralRole() = runBlocking {
+        val f = PkDisplayFixture()
+        val specs = listOf(PkCompoundCatalog.CAFFEINE, PkCompoundCatalog.L_THEANINE, PkCompoundCatalog.ETHANOL,
+            PkCompoundCatalog.MELATONIN_IR, PkCompoundCatalog.NICOTINE_BUCCAL)
+        specs.forEachIndexed { i, spec -> f.dose(spec, f.at(8 + i * 2)) }
+        val snap = f.snapshot()
+        val inputs = GoosePkLuminanceMath.laneInputsFrom24h(snap)
+        val aggregate = f.strip(snap)!!.lanes.also { assertEquals(3, it.size) }.last()
+        assertNull(aggregate.colorRole)
+        assertEquals("+3 more", aggregate.label)
+        val folded = inputs.drop(2).map { input ->
+            GoosePkLuminanceMath.buildStrip(listOf(input), snap.windowStartEpochSec, snap.windowEndEpochSec, null)!!.lanes.single()
+        }
+        assertArrayEquals(FloatArray(96) { i -> folded.maxOf { it.alphas[i] } }, aggregate.alphas, 0f)
+    }
+
+    @Test fun bedtimeGateFlagsCautionOnHighBoundOnly() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(14), 150.0)
+        val snap = f.snapshot()
+        val curve = snap.curvesByCompoundId.getValue(PkCompoundCatalog.CAFFEINE.id)
+        val sample = GoosePkLuminanceMath.samplePkCurveAt(curve, f.at(23))!!
+        assertTrue(sample.nominal < 50.0 && sample.high >= 50.0)
+        val caution = f.strip(snap, f.at(23))!!
+        assertTrue(caution.isBedtimeCaution)
+        assertEquals(23f / 24f, caution.bedtimeFraction!!, 0.001f)
+
+        val light = PkDisplayFixture()
+        light.dose(PkCompoundCatalog.CAFFEINE, light.at(7), 40.0)
+        val lightDay = light.snapshot()
+        assertFalse(light.strip(lightDay, light.at(23))!!.isBedtimeCaution)
+        assertNull(light.strip(lightDay, light.at(2, offsetDays = 1))!!.bedtimeFraction)
+    }
+
+    @Test fun samplePkCurveAtInterpolatesLinearlyOrdersBoundsAndReturnsNullOutsideRange() = runBlocking {
+        val f = PkDisplayFixture()
+        for (spec in listOf(PkCompoundCatalog.CAFFEINE, PkCompoundCatalog.ETHANOL, f.modafinil)) f.dose(spec, f.at(8))
+        val curves = f.snapshot().curvesByCompoundId.values
+        val points = listOf(PkSamplePoint(0, 0.25, 0.25, centralLowCanonical = 0.5, centralHighCanonical = 0.0),
+            PkSamplePoint(100, 0.75, 0.75, centralLowCanonical = 1.0, centralHighCanonical = 0.5))
+        assertEquals(3, curves.size)
+        for (original in curves) {
+            val curve = when (original) {
+                is PkCurveResult.SystemicMassCurve -> original.copy(points = points)
+                is PkCurveResult.PhaseEnvelopeCurve -> original.copy(points = points)
+                is PkCurveResult.EthanolBacCurve -> original.copy(points = points.map {
+                    EthanolSamplePoint(it.epochSec, 0.0, it.centralCanonical, it.centralLowCanonical, it.centralHighCanonical)
+                })
+                else -> error("Unexpected curve")
+            }
+            assertEquals(PkCurveSample(0.25, 0.5, 0.75), GoosePkLuminanceMath.samplePkCurveAt(curve, 50))
+            assertNull(GoosePkLuminanceMath.samplePkCurveAt(curve, -1))
+            assertNull(GoosePkLuminanceMath.samplePkCurveAt(curve, 101))
+        }
+    }
+
+    @Test fun preSleepAdapterExcludesWeeklyAndUsesWarningRoleForEthanol() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, f.at(8, offsetDays = -2), 5.0)
+        f.dose(PkCompoundCatalog.ETHANOL, f.at(22), 42.0)
+        val sleep = f.loader.loadPreSleepContext(f.at(23), f.at(7, offsetDays = 1), f.day.plusDays(1), f.zone)
+        assertTrue(sleep.activeCompounds.any { it.isLongActingWeekly } || sleep.weeklyDepots.isNotEmpty())
+        val lane = GoosePkLuminanceMath.laneInputsFromPreSleep(sleep).single()
+        assertEquals(PkCompoundCatalog.ETHANOL.id, lane.compoundId)
+        assertEquals(PkSeriesColorRole.WARNING, lane.colorRole)
+        assertNull(lane.doseReference)
+    }
+
+    @Test fun lowerRailIsExactly26DpAndRowsSumToIt() {
+        assertEquals(26f, UNIFIED_LOWER_HEIGHT_DP, 0f)
+        assertEquals(UNIFIED_LOWER_HEIGHT_DP, UNIFIED_CROWN_HEIGHT_DP + UNIFIED_PK_STRIP_HEIGHT_DP +
+            UNIFIED_MEAL_STRIP_HEIGHT_DP + 2 * UNIFIED_RAIL_ROW_GAP_DP, 0f)
+        assertEquals(8f, UNIFIED_PK_STRIP_HEIGHT_DP, 0f)
+    }
+
+    @Test fun luminanceLaneEqualityIsContentBased() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(8))
+        val snap = f.snapshot()
+        val a = f.strip(snap)!!
+        val b = f.strip(snap)!!
+        assertNotSame(a.lanes.single().alphas, b.lanes.single().alphas)
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+    }
+}

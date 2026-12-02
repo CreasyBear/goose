@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "input": {
+        "anchorBpm": 80.0,
+        "asleepBpm": 65,
+        "durationS": 2400,
+        "hasRaw": true,
+        "id": "s07_20m_asleep_2m_wake_18m_asleep",
+        "start": 1700053200,
+        "wakeBpm": 90,
+        "wakeOffsetRange": [
+          1200,
+          1320
+        ]
+      },
+      "output": {
+        "asleepSeconds": 2280,
+        "binaryOnly": true,
+        "qualifiedSuggestion": true,
+        "segmentStages": [
+          "asleep",
+          "wake",
+          "asleep"
+        ],
+        "unscoredSeconds": 0,
+        "wakeSeconds": 120
+      }
+    },
+    {
+      "input": {
+        "anchorBpm": null,
+        "durationS": 1800,
+        "hasRaw": false,
+        "id": "s07_no_raw_fallback_asleep_not_wake",
+        "start": 1700053200
+      },
+      "output": {
+        "asleepSeconds": 1800,
+        "binaryOnly": true,
+        "qualifiedSuggestion": false,
+        "segmentStages": [
+          "asleep"
+        ],
+        "unscoredSeconds": 0,
+        "wakeSeconds": 0
+      }
+    },
+    {
+      "input": {
+        "accepted": [
+          [
+            1700053230,
+            1700055630
+          ]
+        ],
+        "candEnd": 1700055600,
+        "candStart": 1700053200,
+        "dismissed": [],
+        "id": "s07_candidate_resolution_50pct_overlap"
+      },
+      "output": {
+        "id": "1700053200|1700055600",
+        "state": "accepted"
+      }
+    },
+    {
+      "input": {
+        "accepted": [],
+        "candEnd": 1700055600,
+        "candStart": 1700053200,
+        "dismissed": [
+          "1700053200|1700055600"
+        ],
+        "id": "s07_candidate_dismissed_tombstone"
+      },
+      "output": {
+        "id": "1700053200|1700055600",
+        "state": "dismissed"
+      }
+    }
+  ],
+  "function": "SleepNapStaging.twoClass"
+}

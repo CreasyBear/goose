@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/GooseWidgetPreviewCard">
+    <TextView style="@style/GooseWidgetPreviewTitle" android:text="@string/coach_brief_widget_title" />
+    <TextView style="@style/GooseWidgetPreviewMetric" android:text="@string/coach_brief_preview_metric" />
+    <TextView style="@style/GooseWidgetPreviewDetail" android:text="@string/coach_brief_preview_detail" />
+</LinearLayout>

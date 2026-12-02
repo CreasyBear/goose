@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ monochrome (themed-icon) alpha mask for Concept B — Skunk Works Telemetry Goose. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:tint="#FFFFFF"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer circular bezel ring + cardinal vernier ticks -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,27.5 A26.5,26.5 0 1,1 54,80.5 A26.5,26.5 0 1,1 54,27.5 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28.5 L54,31.8 M79.5,54 L76.2,54 M54,79.5 L54,76.2 M28.5,54 L31.8,54"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="square"
+        android:strokeWidth="1.6" />
+
+    <!-- Heartbeat horizon line -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M32.5,60.5 L45.5,60.5 L48.3,57.8 L51.0,64.8 L54.4,50.5 L57.6,63.2 L60.2,60.5 L75.5,60.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Sharp delta V-wing chevron -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,34.5 L72.0,50.8 L67.4,53.4 L54,43.2 L40.6,53.4 L36.0,50.8 Z" />
+</vector>

@@ -1,0 +1,13 @@
+{
+  "tableFormat": 1,
+  "source": "usda",
+  "version": "FNDDS 2021-2023 + Foundation 2026-04 + SR Legacy 2018-04",
+  "rows": 11842,
+  "licence": "CC0 1.0",
+  "citation": "U.S. Department of Agriculture, Agricultural Research Service. FoodData Central (Survey Foods FNDDS 2021-2023, Foundation Foods, SR Legacy). Public Domain (CC0 1.0 Universal).",
+  "doi": "10.15482/USDA.ADC/1529216",
+  "publisher": "U.S. Department of Agriculture, Agricultural Research Service",
+  "url": "https://fdc.nal.usda.gov",
+  "inputSha256": "772de5bf7a757f90bec01aa2870c860c55382a25291c7aaf205048b4f8f26409",
+  "tableSha256": "96d504f0255cb2ebf8e3a358f03830a9a0fd79aab673be1e903e7e1b72c893fd"
+}

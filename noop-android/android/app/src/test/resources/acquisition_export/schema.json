@@ -1,0 +1,84 @@
+{
+  "columns": [
+    {
+      "conversion_id": "whoop_ts_to_unix_s_v1",
+      "description": "Wall-clock sample timestamp in Unix epoch seconds (UTC).",
+      "evidence_tier": "wire_verified",
+      "name": "unix_s",
+      "nullable": false,
+      "omh_schema_id": "omh:time-frame:1.0",
+      "scale": 1.0,
+      "type": "integer",
+      "unit": "s"
+    },
+    {
+      "conversion_id": "unix_s_to_iso8601_utc_v1",
+      "description": "UTC timestamp formatted as yyyy-MM-dd'T'HH:mm:ss'Z'.",
+      "evidence_tier": "derived_deterministic",
+      "name": "iso_utc",
+      "nullable": false,
+      "omh_schema_id": "omh:date-time:1.0",
+      "scale": 1.0,
+      "type": "string",
+      "unit": "ISO-8601"
+    },
+    {
+      "conversion_id": "noop_stream_discriminator_v1",
+      "description": "Stored sensor stream discriminator (hr, hr_alt, rr).",
+      "evidence_tier": "wire_verified",
+      "name": "stream",
+      "nullable": false,
+      "omh_schema_id": "omh:modality:1.0",
+      "scale": 1.0,
+      "type": "string",
+      "unit": "categorical"
+    },
+    {
+      "conversion_id": "whoop_hr_u8_bpm_v1",
+      "description": "Strap-reported heart rate in beats per minute.",
+      "evidence_tier": "wire_verified",
+      "name": "hr_bpm",
+      "nullable": true,
+      "omh_schema_id": "omh:heart-rate:2.0",
+      "scale": 1.0,
+      "type": "integer",
+      "unit": "beats/min"
+    },
+    {
+      "conversion_id": "whoop_rr_u16_ms_v1",
+      "description": "Stored inter-beat R-R interval in nominal milliseconds (verbatim; no export-time tick conversion).",
+      "evidence_tier": "wire_verified",
+      "name": "rr_ms",
+      "nullable": true,
+      "omh_schema_id": "omh:rr-interval:1.0",
+      "scale": 1.0,
+      "type": "integer",
+      "unit": "ms"
+    },
+    {
+      "conversion_id": "goose_ts_source_tag_v1",
+      "description": "Stored v92 timestamp provenance tag (phone-receipt, strap-clock-corrected, strap-clock-raw, imported, unknown-legacy).",
+      "evidence_tier": "derived_deterministic",
+      "name": "ts_source",
+      "nullable": false,
+      "omh_schema_id": null,
+      "scale": 1.0,
+      "type": "string",
+      "unit": "categorical"
+    },
+    {
+      "conversion_id": "phone_wall_clock_epoch_ms_v1",
+      "description": "Phone wall-clock receipt timestamp in Unix epoch milliseconds when recorded; empty when absent.",
+      "evidence_tier": "phone_observed",
+      "name": "recv_ms",
+      "nullable": true,
+      "omh_schema_id": null,
+      "scale": 1.0,
+      "type": "integer",
+      "unit": "ms"
+    }
+  ],
+  "csv_file": "hr_rr_24h.csv",
+  "schema_version": 1,
+  "vocabulary": "open-mhealth"
+}

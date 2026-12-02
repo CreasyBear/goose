@@ -1,0 +1,552 @@
+{
+  "cases": [
+    {
+      "input": {
+        "gravityPresent": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          true
+        ],
+        "hrPresent": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          true
+        ],
+        "id": "s02_25min_hole_50_unscored",
+        "offWrist": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "posterior": [
+          0.9,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          0.85
+        ]
+      },
+      "output": {
+        "excludedUnion": 0,
+        "scored": 2,
+        "unscored": 50,
+        "unsure": 0,
+        "unsureFraction": 0.0
+      }
+    },
+    {
+      "input": {
+        "gravityPresent": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          true
+        ],
+        "hrPresent": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          true
+        ],
+        "id": "short_9min_hole_stays_scored",
+        "offWrist": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "posterior": [
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85
+        ]
+      },
+      "output": {
+        "excludedUnion": 0,
+        "scored": 20,
+        "unscored": 0,
+        "unsure": 0,
+        "unsureFraction": 0.0
+      }
+    },
+    {
+      "input": {
+        "epochDurationS": [
+          30,
+          30,
+          30,
+          30,
+          30,
+          30
+        ],
+        "gravityPresent": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "hrFlagBad": [
+          false,
+          true,
+          false,
+          false,
+          false,
+          false
+        ],
+        "hrPresent": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "id": "s03_r18_five_excluded_one_clean",
+        "offWrist": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          true
+        ],
+        "onWristBad": [
+          false,
+          false,
+          true,
+          false,
+          false,
+          false
+        ],
+        "posterior": [
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85,
+          0.85
+        ],
+        "rrBeatTimeMs": [
+          30000,
+          30000,
+          30000,
+          30000,
+          42000,
+          30000
+        ],
+        "rrCountBad": [
+          false,
+          false,
+          false,
+          true,
+          false,
+          false
+        ]
+      },
+      "output": {
+        "excludedHrFlag": 1,
+        "excludedOffWrist": 1,
+        "excludedOnWrist": 1,
+        "excludedRrCount": 1,
+        "excludedRrOvercount": 1,
+        "excludedUnion": 5,
+        "kinds": [
+          0,
+          6,
+          8,
+          6,
+          7,
+          5
+        ],
+        "scored": 1,
+        "unscored": 0,
+        "unsure": 0
+      }
+    },
+    {
+      "input": {
+        "epochDurationS": [
+          30,
+          30
+        ],
+        "gravityPresent": [
+          true,
+          true
+        ],
+        "hrPresent": [
+          true,
+          true
+        ],
+        "id": "s03_beat_time_33000_vs_33001",
+        "offWrist": [
+          false,
+          false
+        ],
+        "posterior": [
+          0.8,
+          0.8
+        ],
+        "rrBeatTimeMs": [
+          33000,
+          33001
+        ]
+      },
+      "output": {
+        "excludedUnion": 1,
+        "kinds": [
+          0,
+          7
+        ],
+        "scored": 1,
+        "unscored": 0,
+        "unsure": 0
+      }
+    },
+    {
+      "input": {
+        "explicitUnscored": [
+          false,
+          false,
+          true,
+          false
+        ],
+        "gravityPresent": [
+          true,
+          true,
+          false,
+          true
+        ],
+        "hrPresent": [
+          true,
+          true,
+          false,
+          true
+        ],
+        "id": "s05_boundary_0_60_and_all_unscored",
+        "offWrist": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "posterior": [
+          0.6,
+          0.4,
+          null,
+          0.7
+        ]
+      },
+      "output": {
+        "excludedUnion": 0,
+        "kinds": [
+          0,
+          1,
+          9,
+          0
+        ],
+        "scored": 3,
+        "unscored": 1,
+        "unsure": 1,
+        "unsureFraction": 0.3333333333333333
+      }
+    },
+    {
+      "input": {
+        "explicitUnscored": [
+          true,
+          true
+        ],
+        "gravityPresent": [
+          false,
+          false
+        ],
+        "hrPresent": [
+          false,
+          false
+        ],
+        "id": "s05_all_unscored_nil_fraction",
+        "offWrist": [
+          false,
+          false
+        ],
+        "posterior": [
+          null,
+          null
+        ]
+      },
+      "output": {
+        "excludedUnion": 0,
+        "kinds": [
+          9,
+          9
+        ],
+        "scored": 0,
+        "unscored": 2,
+        "unsure": 0,
+        "unsureFraction": null
+      }
+    }
+  ],
+  "function": "SleepEpochConfidence.classify"
+}

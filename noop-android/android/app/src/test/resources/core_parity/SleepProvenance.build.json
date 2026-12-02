@@ -1,0 +1,104 @@
+{
+  "cases": [
+    {
+      "input": {
+        "bandVeto": 0,
+        "chDeep": 80,
+        "chLight": 250,
+        "chMethod": "adaptive-zangle-v1",
+        "chRem": 90,
+        "chTst": 420,
+        "chWake": 30,
+        "clock": 2,
+        "clockOffsetS": -90,
+        "conf": [
+          0.8,
+          0.4,
+          null,
+          null
+        ],
+        "covBand": 90,
+        "covExp": 120,
+        "covGrav": 30,
+        "covHr": 120,
+        "covRr": 60,
+        "covSkin": 15,
+        "day": "2026-11-25",
+        "end": 1700000130,
+        "engine": 5300,
+        "id": "full_stored_with_reg_and_ch",
+        "kinds": [
+          0,
+          1,
+          9,
+          5
+        ],
+        "method": "v3",
+        "midMean": 125,
+        "midMin": 120,
+        "midSd": 20.0,
+        "originCode": 1,
+        "sri": 50.0,
+        "sriDays": 6,
+        "sriPairs": 240,
+        "stagesJSON": "[{\"end\":1700000130,\"stage\":\"light\",\"start\":1700000010}]",
+        "start": 1700000010
+      },
+      "output": {
+        "epochsScored": 2,
+        "epochsUnscored": 1,
+        "epochsUnsure": 1,
+        "excludedOffWrist": 1,
+        "flagsMask": 9,
+        "isGravitySparse": true,
+        "roundTripEqual": true,
+        "sigHex": "7a5921889d795951",
+        "state": "stored",
+        "unsurePercent": 50
+      }
+    },
+    {
+      "input": {
+        "bandVeto": 0,
+        "clock": 0,
+        "clockOffsetS": 0,
+        "conf": [
+          null,
+          null,
+          null,
+          null
+        ],
+        "confidenceBasis": 0,
+        "day": "2026-11-24",
+        "detectorEndTs": 1700000130,
+        "detectorStartTs": 1700000010,
+        "end": 1700000160,
+        "engine": 5300,
+        "id": "hand_edited_reclipped",
+        "kinds": [
+          0,
+          0,
+          0,
+          9
+        ],
+        "method": null,
+        "originCode": 3,
+        "stagesJSON": "[{\"end\":1700000130,\"stage\":\"light\",\"start\":1700000010}]",
+        "start": 1700000040
+      },
+      "output": {
+        "epochsScored": 3,
+        "epochsUnscored": 1,
+        "epochsUnsure": 0,
+        "excludedOffWrist": 0,
+        "flagsMask": 8,
+        "isGravitySparse": false,
+        "roundTripEqual": true,
+        "sigHex": "7a5921889d795951",
+        "state": "edited",
+        "unsurePercent": null
+      }
+    }
+  ],
+  "function": "SleepProvenance.build"
+}

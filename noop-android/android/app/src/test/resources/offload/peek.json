@@ -1,0 +1,110 @@
+{
+  "format": "goose-offload-ledger-v1",
+  "schema_version": 1,
+  "attempt_count": 1,
+  "history_served_latches": [
+    {
+      "device_key": "device-1",
+      "firmware": "50.41.1.0",
+      "verdict": "yes",
+      "since_ms": 1800000170000,
+      "qualifying_attempts": 0
+    }
+  ],
+  "attempts": [
+    {
+      "id": 1,
+      "device_key": "device-1",
+      "link_id": "link-1",
+      "session_seq": 1,
+      "trigger": "manual",
+      "family": "whoop5",
+      "firmware": "50.41.1.0",
+      "fw_source": "hello",
+      "mode": "peek",
+      "started_at_ms": 1800000100000,
+      "ended_at_ms": 1800000170000,
+      "end": "strap_ended",
+      "range_before": {
+        "parse_mode": "STRUCTURED",
+        "revision": 1,
+        "read_page": 1000,
+        "write_page": 1030,
+        "trim_page": 1000,
+        "wrap_state": 0,
+        "capacity_pages": 131072,
+        "record_estimate": 30,
+        "backlog_pages": 30,
+        "est_min": 60,
+        "ring_fault": null,
+        "newest_unix": 1760000000,
+        "newest_validity": "VALID",
+        "oldest_unix": null
+      },
+      "range_after": {
+        "parse_mode": "STRUCTURED",
+        "revision": 1,
+        "read_page": 1000,
+        "write_page": 1030,
+        "trim_page": 1000,
+        "wrap_state": 0,
+        "capacity_pages": 131072,
+        "record_estimate": 30,
+        "backlog_pages": 30,
+        "est_min": 60,
+        "ring_fault": null,
+        "newest_unix": 1760000000,
+        "newest_validity": "VALID",
+        "oldest_unix": null
+      },
+      "backlog_pages_before": 30,
+      "backlog_pages_after": 30,
+      "est_min_before": 60,
+      "est_min_after": 60,
+      "records_decoded": 5,
+      "frames": 5,
+      "bytes": 620,
+      "chunks": 1,
+      "chunks_folded": 0,
+      "end_repeats": 4,
+      "ms_since_last_end": 62000,
+      "acks_sent": 0,
+      "records_per_sec": 0.07,
+      "conn_priority": "BALANCED",
+      "phy": "LE_1M",
+      "external_trim_delta_pages": null,
+      "summary": "peek: acknowledgement off, 5 records decoded, backlog 30 pages (about 60 min) before and after",
+      "chunk_rows": [
+        {
+          "attempt_id": 1,
+          "idx": 1,
+          "end_token_hex": "f2030000f203a5a5",
+          "trim": 1010,
+          "second_word": 2779055090,
+          "end_unix": 1760000024,
+          "frames": 5,
+          "bytes": 620,
+          "records_by_type": {
+            "HISTORICAL_DATA": 5
+          },
+          "records_by_layout": {
+            "v18": 5
+          },
+          "crc_rejected": 0,
+          "layout_rejected": 0,
+          "implausible_by_cause": {},
+          "duplicates_in_session": 0,
+          "expected_count": "unavailable",
+          "received_count": 5,
+          "first_unix": 1760000000,
+          "last_unix": 1760000024,
+          "raw_batch_id": "hist-1010-793a69e2",
+          "raw_sha256": "793a69e2331b5edd6ef0e886255301f3813236d7ae2e12a51bdd2914392486e3",
+          "withheld_step": null,
+          "withheld_reason": null,
+          "ack_disposition": null
+        }
+      ]
+    }
+  ]
+}

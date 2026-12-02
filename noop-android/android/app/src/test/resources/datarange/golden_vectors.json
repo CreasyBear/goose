@@ -1,0 +1,519 @@
+{
+  "schemaVersion": 1,
+  "vectors": [
+    {
+      "name": "capture_w4_791",
+      "origin": "committed-capture",
+      "family": "WHOOP4",
+      "wallNowUnix": 1784932000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa4c00a7247e220a01010000000050070100a307010050070100000000000000020035030000c2fc13008046394b00000000bbe1636aa02d0000bbe1636aa02d0000c6e4636ac07c000000000447ea04",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 10,
+        "revision": 1,
+        "padBytes": 2,
+        "boundaryPage": 0,
+        "readPage": 67408,
+        "writePage": 67491,
+        "trimPage": 67408,
+        "wrapState": 0,
+        "capacityPages": 131072,
+        "recordEstimate": 821,
+        "derivedWord": 1309890,
+        "backlogPages": 83,
+        "estimatedBacklogMinutes": 14,
+        "ringFault": null,
+        "newestUnix": 1784931526,
+        "clockWordsHex": ["4b394680", "00000000", "6a63e1bb", "00002da0", "6a63e1bb", "00002da0", "6a63e4c6", "00007cc0"],
+        "newestValidity": "VALID",
+        "clock0Validity": "PRE_FLOOR"
+      }
+    },
+    {
+      "name": "capture_mg_815_1",
+      "origin": "committed-capture",
+      "family": "WHOOP5",
+      "wallNowUnix": 1784868000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d124cc22040101c0890100b4890100b6890100b4890100110000000000020012000000e2ff1d00785ac169707d0000edeb626a5c0f0000edeb626a5c0f0000feeb626a5c0f00000000a7c3ec16",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 4,
+        "revision": 1,
+        "padBytes": 2,
+        "boundaryPage": 100800,
+        "readPage": 100788,
+        "writePage": 100790,
+        "trimPage": 100788,
+        "wrapState": 17,
+        "capacityPages": 131072,
+        "recordEstimate": 18,
+        "derivedWord": 1966050,
+        "backlogPages": 2,
+        "estimatedBacklogMinutes": 1,
+        "ringFault": null,
+        "newestUnix": 1784867838,
+        "newestValidity": "VALID",
+        "clockWordsHex": ["69c15a78", "00007d70", "6a62ebed", "00000f5c", "6a62ebed", "00000f5c", "6a62ebfe", "00000f5c"],
+        "clock0Validity": "VALID"
+      }
+    },
+    {
+      "name": "capture_mg_815_2",
+      "origin": "committed-capture",
+      "family": "WHOOP5",
+      "wallNowUnix": 1784869000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d1241e22050101008a0100dd890100e5890100dd89010011000000000002005d00000088ff1d00da5dc169b87e000002ee626a0000000002ee626a000000005dee626a140e000000009f8dfab4",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 5,
+        "revision": 1,
+        "padBytes": 2,
+        "boundaryPage": 100864,
+        "readPage": 100829,
+        "writePage": 100837,
+        "trimPage": 100829,
+        "wrapState": 17,
+        "capacityPages": 131072,
+        "recordEstimate": 93,
+        "derivedWord": 1965960,
+        "backlogPages": 8,
+        "estimatedBacklogMinutes": 2,
+        "ringFault": null,
+        "newestUnix": 1784868445,
+        "newestValidity": "VALID",
+        "clockWordsHex": ["69c15dda", "00007eb8", "6a62ee02", "00000000", "6a62ee02", "00000000", "6a62ee5d", "00000e14"],
+        "clock0Validity": "VALID"
+      }
+    },
+    {
+      "name": "capture_mg_815_3",
+      "origin": "committed-capture",
+      "family": "WHOOP5",
+      "wallNowUnix": 1780927000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d124982207010180b901005ab7010048b901005ab701001000000000000200da1b00000ee31d00b0e1ff69d7430000a3ab266a3d4a0000a3ab266a3d4a00007cc7266a5c4f00000000623977f5",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 7,
+        "revision": 1,
+        "padBytes": 2,
+        "boundaryPage": 113024,
+        "readPage": 112474,
+        "writePage": 112968,
+        "trimPage": 112474,
+        "wrapState": 16,
+        "capacityPages": 131072,
+        "recordEstimate": 7130,
+        "derivedWord": 1958670,
+        "backlogPages": 494,
+        "estimatedBacklogMinutes": 119,
+        "ringFault": null,
+        "newestUnix": 1780926332,
+        "newestValidity": "VALID",
+        "clockWordsHex": ["69ffe1b0", "000043d7", "6a26aba3", "00004a3d", "6a26aba3", "00004a3d", "6a26c77c", "00004f5c"],
+        "clock0Validity": "VALID"
+      }
+    },
+    {
+      "name": "capture_mg_pending_20b",
+      "origin": "committed-capture",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa010c000100271124e8220402000000c391bc3d",
+      "expect": {
+        "kind": "Pending",
+        "originSeq": 4,
+        "length": 20
+      }
+    },
+    {
+      "name": "synth_r01_normal_bare",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014a00010032592431220701011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f00000ef1b642",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 7,
+        "revision": 1,
+        "padBytes": 0,
+        "boundaryPage": 18,
+        "readPage": 352,
+        "writePage": 500,
+        "trimPage": 200,
+        "wrapState": 17,
+        "capacityPages": 1024,
+        "recordEstimate": 4660,
+        "derivedWord": 1799999744,
+        "backlogPages": 300,
+        "estimatedBacklogMinutes": 78,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r01_normal_padded",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12431220701011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f000000004dbfe015",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 7,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 300,
+        "estimatedBacklogMinutes": 78,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r01_puffin_alias_38",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12631220701011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f00000000241e8792",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 7,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 300,
+        "estimatedBacklogMinutes": 78,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r02_wrapped_ring",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12432220801011200000016000000640000002003000011000000e8030000100e000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f000000005213fece",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 8,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 300,
+        "estimatedBacklogMinutes": 60,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r02_boundary_wrap",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d124332209010100000000ffff010000000000ffff010002000000000002000f0000000000000000c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f00000000f5f81874",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 9,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 1,
+        "estimatedBacklogMinutes": 1,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r03_empty_backlog",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12434220a010112000000c8000000c8000000c80000001100000000040000000000000000000000c1496b0100000000c4496bff7f000000c4496bff7f000000c4496bff7f0000000082c8076b",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 10,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 0,
+        "estimatedBacklogMinutes": 0,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r04_full_ring_ambiguity",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12435220b010112000000c8000000c8000000c80000001100000000040000003c0000003c000000c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f000000006d5cd47b",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 11,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 0,
+        "estimatedBacklogMinutes": 0,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r04_near_full_wrap",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12436220c010112000000c8000000c7000000c80000001100000000040000983a0000983a000000c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f000000007898c419",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 12,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 1023,
+        "estimatedBacklogMinutes": 250,
+        "ringFault": null,
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r05_sentinels_and_future",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12437220d01011200000060010000f4010000c800000011000000000400003412000000d1496b0000000000000000ffffffff004000008033e1010000000001754c6bff7f00000000ee4844fa",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 13,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": 300,
+        "estimatedBacklogMinutes": 78,
+        "ringFault": null,
+        "newestUnix": 1800172801,
+        "newestValidity": "FUTURE"
+      }
+    },
+    {
+      "name": "synth_r05_high_bit_2038_valid",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 2147483650,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014a00010032592438220e01011200000060010000f4010000c80000001100000000040000780000000000000001000080000000000100008000400000010000800040000001000080ff7f000075a9eda8",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 14,
+        "revision": 1,
+        "padBytes": 0,
+        "backlogPages": 300,
+        "estimatedBacklogMinutes": 2,
+        "ringFault": null,
+        "newestUnix": 2147483649,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r07_zero_body",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12439220f0101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000bf27af01",
+      "expect": {
+        "kind": "Failed",
+        "reason": "ZERO_BODY",
+        "resultCode": 1,
+        "originSeq": 15
+      }
+    },
+    {
+      "name": "synth_r07_failure_status_0",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d1243a22100001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000bca083b4",
+      "expect": {
+        "kind": "Failed",
+        "reason": "RESULT_FAILURE",
+        "resultCode": 0,
+        "originSeq": 16
+      }
+    },
+    {
+      "name": "synth_r07_unsupported_status_3",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa010c0001002711243b2211030000008cf72bb7",
+      "expect": {
+        "kind": "Failed",
+        "reason": "RESULT_UNSUPPORTED",
+        "resultCode": 3,
+        "originSeq": 17
+      }
+    },
+    {
+      "name": "synth_r07_unknown_status_ee",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d1243c2212ee011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f000000004a32ff77",
+      "expect": {
+        "kind": "Failed",
+        "reason": "RESULT_UNKNOWN",
+        "resultCode": 238,
+        "originSeq": 18
+      }
+    },
+    {
+      "name": "synth_r08_rev2_69b_heuristic",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014e0001003369243d221301020000000060010000f4010000c80000000000000000040000000000000000000000000068000000000000000000000000000000000000000000000069000000000506070825def72e",
+      "expect": {
+        "kind": "HeuristicFallback",
+        "reason": "UNKNOWN_REVISION",
+        "revision": 2,
+        "originSeq": 19,
+        "bodyLength": 69,
+        "newestUnix": 1761607680,
+        "oldestUnix": 1744830464,
+        "backlogPages": null,
+        "estimatedMinutes": null
+      }
+    },
+    {
+      "name": "synth_r08_rev1_64b_truncated",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa0149000100321d243e221401011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f0065224aeb",
+      "expect": {
+        "kind": "Malformed",
+        "reason": "TRUNCATED_OR_BAD_REV1_LENGTH"
+      }
+    },
+    {
+      "name": "synth_r08_rev1_nonzero_pad",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d1243f221501011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f0000010049adc196",
+      "expect": {
+        "kind": "Malformed",
+        "reason": "NONZERO_PAD"
+      }
+    },
+    {
+      "name": "synth_r08_event_34_collision",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d13040221601011200000060010000f4010000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f000000003b841017",
+      "expect": {
+        "kind": "Malformed",
+        "reason": "NOT_COMMAND_RESPONSE"
+      }
+    },
+    {
+      "name": "synth_r09_capacity_zero",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12441221701011200000060010000f4010000c800000011000000000000003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f0000000001d742ce",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 23,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": null,
+        "estimatedBacklogMinutes": null,
+        "ringFault": "CAPACITY_ZERO",
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r09_capacity_over_ceiling",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12442221801011200000060010000f4010000c800000011000000000000013412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f0000000091c77d64",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 24,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": null,
+        "estimatedBacklogMinutes": null,
+        "ringFault": "CAPACITY_OVER_CEILING",
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r09_write_eq_capacity",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d1244322190101120000006001000000040000c800000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f00000000857371d6",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 25,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": null,
+        "estimatedBacklogMinutes": null,
+        "ringFault": "POINTER_BEYOND_CAPACITY",
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    },
+    {
+      "name": "synth_r09_trim_eq_capacity",
+      "origin": "synthetic",
+      "family": "WHOOP5",
+      "wallNowUnix": 1800000000,
+      "futureSkewSeconds": 172800,
+      "hex": "aa014c00010032d12444221a01011200000060010000f40100000004000011000000000400003412000000d1496b00c1496b0100000000c2496b0020000000c3496b0040000000c4496bff7f00000000e6945996",
+      "expect": {
+        "kind": "Structured",
+        "originSeq": 26,
+        "revision": 1,
+        "padBytes": 2,
+        "backlogPages": null,
+        "estimatedBacklogMinutes": null,
+        "ringFault": "POINTER_BEYOND_CAPACITY",
+        "newestUnix": 1799996416,
+        "newestValidity": "VALID"
+      }
+    }
+  ]
+}

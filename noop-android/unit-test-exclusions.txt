@@ -1,0 +1,5 @@
+# Donor JVM unit test classes excluded from scripts/check unit (core-on) and scripts/check fast (core-off).
+# Format: <fully qualified class> | <reason>. Blank lines and lines starting with # are ignored.
+# The donor tests are not edited; each excluded class is listed here so none is silently dropped.
+com.noop.data.DeviceRawSourceParityTest | reads Tools/parity_cases/device_raw_sources.json, which is not vendored (fails closed without it)
+com.noop.ui.StressPersonalBaselineSurfaceTest | reads Strand/Data/StressDayCurve.swift from a repo root with the donor Strand tree, not found from noop-android/android/app

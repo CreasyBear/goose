@@ -1,0 +1,113 @@
+{
+  "cases": [
+    {
+      "input": {
+        "id": "s10_midnight_0000_valid",
+        "nights": [
+          {
+            "day": "2024-11-02",
+            "end": 1730507400,
+            "start": 1730500200
+          },
+          {
+            "day": "2024-11-03",
+            "end": 1730597400,
+            "start": 1730590200
+          }
+        ],
+        "zone": {
+          "defaultOffsetSec": 0,
+          "transitions": []
+        }
+      },
+      "output": {
+        "meanMin": 0,
+        "meanSec": 0,
+        "nightsUsed": 2,
+        "resultantLength": 0.9914448613738104
+      }
+    },
+    {
+      "input": {
+        "id": "s10_opposing_00_12_nil",
+        "nights": [
+          {
+            "day": "2024-11-02",
+            "end": 1730509200,
+            "start": 1730502000
+          },
+          {
+            "day": "2024-11-03",
+            "end": 1730638800,
+            "start": 1730631600
+          }
+        ],
+        "zone": {
+          "defaultOffsetSec": 0,
+          "transitions": []
+        }
+      },
+      "output": {
+        "meanMin": null,
+        "meanSec": null,
+        "nightsUsed": 2,
+        "resultantLength": 0.0
+      }
+    },
+    {
+      "input": {
+        "id": "s10_single_night_nil",
+        "nights": [
+          {
+            "day": "2024-11-02",
+            "end": 1730507400,
+            "start": 1730500200
+          }
+        ],
+        "zone": {
+          "defaultOffsetSec": 0,
+          "transitions": []
+        }
+      },
+      "output": {
+        "meanMin": null,
+        "meanSec": null,
+        "nightsUsed": 1,
+        "resultantLength": null
+      }
+    },
+    {
+      "input": {
+        "id": "s10_dst_midpoint_own_offset",
+        "nights": [
+          {
+            "day": "2024-11-03",
+            "end": 1730620800,
+            "start": 1730606400
+          },
+          {
+            "day": "2024-11-04",
+            "end": 1730710800,
+            "start": 1730696400
+          }
+        ],
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "meanMin": 90,
+        "meanSec": 5400,
+        "nightsUsed": 2,
+        "resultantLength": 0.9914448613738105
+      }
+    }
+  ],
+  "function": "SleepRegularity.midsleep"
+}

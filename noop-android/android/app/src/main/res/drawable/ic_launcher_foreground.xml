@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Concept B — Skunk Works Telemetry Goose Emblem (108dp adaptive viewport, [27..81] safe zone):
+  - Machined-titanium circular ring (#94A3B8) + inner instrument bezel (#3B495E) + 4 vernier ticks
+  - Soft sage-emerald heartbeat horizon line (#48C78E)
+  - Sharp bone-fog delta V-wing chevron (#E7ECF2) with machined center-keel facet (#131820)
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle inner aperture ground so splash & launcher share identical depth -->
+    <path
+        android:fillColor="#171D27"
+        android:pathData="M54,27.5 A26.5,26.5 0 1,1 54,80.5 A26.5,26.5 0 1,1 54,27.5 Z" />
+
+    <!-- Inner telemetry bezel hairline -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,30.5 A23.5,23.5 0 1,1 54,77.5 A23.5,23.5 0 1,1 54,30.5 Z"
+        android:strokeColor="#3B495E"
+        android:strokeWidth="0.8" />
+
+    <!-- Four cardinal vernier calibration ticks (N, E, S, W) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28.2 L54,31.2 M79.8,54 L76.8,54 M54,79.8 L54,76.8 M28.2,54 L31.2,54"
+        android:strokeColor="#94A3B8"
+        android:strokeLineCap="square"
+        android:strokeWidth="1.2" />
+
+    <!-- Soft sage-emerald heartbeat horizon trace -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31.5,60.5 L45.5,60.5 L48.3,57.8 L51.0,64.8 L54.4,50.2 L57.6,63.2 L60.2,60.5 L76.5,60.5"
+        android:strokeColor="#48C78E"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.15" />
+
+    <!-- Sharp bone-fog delta V-wing chevron -->
+    <path
+        android:fillColor="#E7ECF2"
+        android:pathData="M54,34.5 L72.2,50.8 L67.8,53.2 L54,42.8 L40.2,53.2 L35.8,50.8 Z" />
+
+    <!-- Machined center-keel facet crease -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,35.2 L54,42.4"
+        android:strokeColor="#131820"
+        android:strokeLineCap="butt"
+        android:strokeWidth="0.9" />
+
+    <!-- Machined-titanium circular outer bezel ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,27.5 A26.5,26.5 0 1,1 54,80.5 A26.5,26.5 0 1,1 54,27.5 Z"
+        android:strokeColor="#94A3B8"
+        android:strokeWidth="2.4" />
+</vector>

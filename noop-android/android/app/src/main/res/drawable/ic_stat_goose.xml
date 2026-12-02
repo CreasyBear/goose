@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome status-bar notification small icon (24x24dp alpha mask):
+  Concept B — Skunk Works Telemetry Goose (circular bezel + delta V-wing chevron + ECG horizon).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:tint="#FFFFFFFF"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2.25 A9.75,9.75 0 1,1 12,21.75 A9.75,9.75 0 1,1 12,2.25 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.7" />
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,5.6 L18.4,11.6 L16.7,12.7 L12,8.9 L7.3,12.7 L5.6,11.6 Z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M5.2,15.6 L9.3,15.6 L10.6,17.3 L12.2,12.4 L13.6,16.5 L14.7,15.6 L18.8,15.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.65" />
+</vector>

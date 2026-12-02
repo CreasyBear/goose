@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nordic Slate App Shortcut Icon: ECG (Lead I PQRST waveform + coral R-peak fiducial). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#1C232E"
+        android:pathData="M24,2 A22,22 0 1,1 24,46 A22,22 0 1,1 24,2 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M11,26 L18,26 L20,23.5 L22.2,30.5 L25,15 L27.8,29 L30,26 L37,26"
+        android:strokeColor="#E7ECF2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+    <path
+        android:fillColor="#EA7B7B"
+        android:pathData="M25,12.5 A2.5,2.5 0 1,1 25,17.5 A2.5,2.5 0 1,1 25,12.5 Z" />
+</vector>

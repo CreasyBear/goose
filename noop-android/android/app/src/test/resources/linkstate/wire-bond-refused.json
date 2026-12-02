@@ -1,0 +1,8 @@
+[
+  {"seq":1,"event":"scan-started","from":"down(idle)","to":"scanning","refused":null},
+  {"seq":2,"event":"connect-requested","from":"scanning","to":"connecting","refused":null},
+  {"seq":3,"event":"gatt-connected","from":"connecting","to":"connected-unbonded","refused":null},
+  {"seq":4,"event":"os-bond-state(none)","from":"connected-unbonded","to":"connected-unbonded","refused":null},
+  {"seq":5,"event":"encrypted-result(failure)","from":"connected-unbonded","to":"connected-unbonded","refused":null},
+  {"seq":6,"event":"disconnected(status=0)","from":"connected-unbonded","to":"down(status=0)","refused":null}
+]

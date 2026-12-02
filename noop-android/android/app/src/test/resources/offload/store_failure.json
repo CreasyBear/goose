@@ -1,0 +1,102 @@
+{
+  "format": "goose-offload-ledger-v1",
+  "schema_version": 1,
+  "attempt_count": 1,
+  "history_served_latches": [],
+  "attempts": [
+    {
+      "id": 1,
+      "device_key": "device-1",
+      "link_id": "link-1",
+      "session_seq": 1,
+      "trigger": "manual",
+      "family": "whoop5",
+      "firmware": "50.41.1.0",
+      "fw_source": "hello",
+      "mode": "ack",
+      "started_at_ms": 1800000200000,
+      "ended_at_ms": 1800000201700,
+      "end": "store_failure",
+      "range_before": {
+        "parse_mode": "STRUCTURED",
+        "revision": 1,
+        "read_page": 1000,
+        "write_page": 1020,
+        "trim_page": 1000,
+        "wrap_state": 0,
+        "capacity_pages": 131072,
+        "record_estimate": 20,
+        "backlog_pages": 20,
+        "est_min": 40,
+        "ring_fault": null,
+        "newest_unix": 1760000000,
+        "newest_validity": "VALID",
+        "oldest_unix": null
+      },
+      "range_after": {
+        "parse_mode": "STRUCTURED",
+        "revision": 1,
+        "read_page": 1000,
+        "write_page": 1020,
+        "trim_page": 1000,
+        "wrap_state": 0,
+        "capacity_pages": 131072,
+        "record_estimate": 20,
+        "backlog_pages": 20,
+        "est_min": 40,
+        "ring_fault": null,
+        "newest_unix": 1760000000,
+        "newest_validity": "VALID",
+        "oldest_unix": null
+      },
+      "backlog_pages_before": 20,
+      "backlog_pages_after": 20,
+      "est_min_before": 40,
+      "est_min_after": 40,
+      "records_decoded": 4,
+      "frames": 4,
+      "bytes": 496,
+      "chunks": 1,
+      "chunks_folded": 0,
+      "end_repeats": 0,
+      "ms_since_last_end": 500,
+      "acks_sent": 0,
+      "records_per_sec": null,
+      "conn_priority": null,
+      "phy": null,
+      "external_trim_delta_pages": null,
+      "summary": "ack: 4 records decoded, 0 acks sent, backlog 20 pages (about 40 min) before and after",
+      "chunk_rows": [
+        {
+          "attempt_id": 1,
+          "idx": 1,
+          "end_token_hex": "f2030000f203a5a5",
+          "trim": 1010,
+          "second_word": 2779055090,
+          "end_unix": 1760000018,
+          "frames": 4,
+          "bytes": 496,
+          "records_by_type": {
+            "HISTORICAL_DATA": 4
+          },
+          "records_by_layout": {
+            "v18": 4
+          },
+          "crc_rejected": 0,
+          "layout_rejected": 0,
+          "implausible_by_cause": {},
+          "duplicates_in_session": 0,
+          "expected_count": "unavailable",
+          "received_count": 4,
+          "first_unix": 1760000000,
+          "last_unix": 1760000018,
+          "raw_batch_id": null,
+          "raw_sha256": null,
+          "withheld_step": "RAW_ARCHIVE",
+          "withheld_reason": "raw-outbox-fsync-failed",
+          "ack_disposition": null
+        }
+      ]
+    }
+  ]
+}

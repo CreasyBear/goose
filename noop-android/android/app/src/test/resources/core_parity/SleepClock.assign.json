@@ -1,0 +1,218 @@
+{
+  "cases": [
+    {
+      "input": {
+        "alreadyCorrected": false,
+        "anchors": [
+          [
+            1730606400,
+            1730606310
+          ],
+          [
+            1730615600,
+            1730615510
+          ]
+        ],
+        "id": "s06_dst_fallback_minus90",
+        "rawEnd": 1730615520,
+        "rawStart": 1730606460,
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "appliedOffsetS": -90,
+        "badClock": false,
+        "clockSource": "strap-clock-corrected",
+        "durationS": 9060,
+        "endTs": 1730615430,
+        "fullEpochs30": 302,
+        "startTs": 1730606370,
+        "wakeDay": "2024-11-03"
+      }
+    },
+    {
+      "input": {
+        "alreadyCorrected": false,
+        "anchors": [
+          [
+            1730692700,
+            1730692610
+          ],
+          [
+            1730696500,
+            1730696410
+          ]
+        ],
+        "id": "s06_near_day_end_stays_nov3",
+        "rawEnd": 1730696460,
+        "rawStart": 1730692800,
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "appliedOffsetS": -90,
+        "badClock": false,
+        "clockSource": "strap-clock-corrected",
+        "durationS": 3660,
+        "endTs": 1730696370,
+        "fullEpochs30": 122,
+        "startTs": 1730692710,
+        "wakeDay": "2024-11-03"
+      }
+    },
+    {
+      "input": {
+        "alreadyCorrected": false,
+        "anchors": [
+          [
+            1730692800,
+            1730692800
+          ],
+          [
+            1730696400,
+            1730696400
+          ]
+        ],
+        "id": "s06_exact_midnight_nov4",
+        "rawEnd": 1730696400,
+        "rawStart": 1730692800,
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "appliedOffsetS": 0,
+        "badClock": false,
+        "clockSource": "strap-clock-raw",
+        "durationS": 3600,
+        "endTs": 1730696400,
+        "fullEpochs30": 120,
+        "startTs": 1730692800,
+        "wakeDay": "2024-11-04"
+      }
+    },
+    {
+      "input": {
+        "alreadyCorrected": true,
+        "anchors": [
+          [
+            1730606400,
+            1730606310
+          ],
+          [
+            1730615600,
+            1730615510
+          ]
+        ],
+        "id": "s06_no_double_shift",
+        "rawEnd": 1730615430,
+        "rawStart": 1730606370,
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "appliedOffsetS": 0,
+        "badClock": false,
+        "clockSource": "strap-clock-corrected",
+        "durationS": 9060,
+        "endTs": 1730615430,
+        "fullEpochs30": 302,
+        "startTs": 1730606370,
+        "wakeDay": "2024-11-03"
+      }
+    },
+    {
+      "input": {
+        "alreadyCorrected": false,
+        "anchors": [
+          [
+            1730606400,
+            1730606310
+          ],
+          [
+            1730615600,
+            1730615490
+          ]
+        ],
+        "id": "s06_contradictory_anchors_bad_clock",
+        "rawEnd": 1730615520,
+        "rawStart": 1730606460,
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "appliedOffsetS": 0,
+        "badClock": true,
+        "clockSource": "bad-clock",
+        "durationS": 0,
+        "endTs": null,
+        "fullEpochs30": 0,
+        "startTs": null,
+        "wakeDay": null
+      }
+    },
+    {
+      "input": {
+        "alreadyCorrected": false,
+        "anchors": [],
+        "id": "s06_absent_anchors_unverified",
+        "rawEnd": 1730615520,
+        "rawStart": 1730606460,
+        "zone": {
+          "defaultOffsetSec": -14400,
+          "transitions": [
+            {
+              "offsetSec": -18000,
+              "utcEpoch": 1730613600
+            }
+          ]
+        }
+      },
+      "output": {
+        "appliedOffsetS": 0,
+        "badClock": false,
+        "clockSource": "unverified",
+        "durationS": 9060,
+        "endTs": 1730615520,
+        "fullEpochs30": 302,
+        "startTs": 1730606460,
+        "wakeDay": "2024-11-03"
+      }
+    }
+  ],
+  "function": "SleepClock.assign"
+}

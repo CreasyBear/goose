@@ -1,0 +1,8 @@
+[
+  {"seq":1,"event":"scan-started","from":"down(idle)","to":"scanning","refused":null},
+  {"seq":2,"event":"connect-requested","from":"scanning","to":"connecting","refused":null},
+  {"seq":3,"event":"gatt-connected","from":"connecting","to":"connected-unbonded","refused":null},
+  {"seq":4,"event":"bond-requested","from":"connected-unbonded","to":"bonding","refused":null},
+  {"seq":5,"event":"bond-refused","from":"bonding","to":"down(bond-refused)","refused":null},
+  {"seq":6,"event":"data-flowing","from":"down(bond-refused)","to":"down(bond-refused)","refused":"data-needs-bonded-encrypted"}
+]

@@ -1,0 +1,533 @@
+{
+  "function": "ChargeProvenance.build",
+  "cases": [
+    {
+      "input": {
+        "id": "C05A_hrv_missing",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": null,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "hrv_missing",
+        "reasonCode": 7,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C05B_hrv_refused_overcount",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": null,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvRefusedOvercount": true,
+        "hrvOvercountDiagnostic": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "hrv_refused_overcount",
+        "reasonCode": 5,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 8,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C05C_legacy_overcount_diag_scored",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 54.598150033144236,
+        "rhrBpm": 55.0,
+        "restQuality": 0.85,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvOvercountDiagnostic": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        },
+        "rhrBaseline": {
+          "mean": 55.0,
+          "spread": 2.0,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "linear"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "scored",
+        "reasonCode": 0,
+        "confidence": "low",
+        "confidenceCode": 4,
+        "lowCausesMask": 8,
+        "flagsMask": 0,
+        "scoreRaw": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C06A_rhr_missing",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 54.598150033144236,
+        "rhrBpm": null,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "rhr_missing",
+        "reasonCode": 8,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C06B_calibrating_3_of_4",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 54.598150033144236,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 3,
+          "nightsSinceUpdate": 0,
+          "status": "calibrating",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "hrv_baseline_calibrating",
+        "reasonCode": 9,
+        "confidence": "calibrating",
+        "confidenceCode": 1,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "reasonHave": 3,
+        "reasonNeed": 4,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C06B2_recalibrating_2_of_4",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 54.598150033144236,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvEpochDay": "2026-04-12",
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 2,
+          "nightsSinceUpdate": 0,
+          "status": "calibrating",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "hrv_baseline_recalibrating",
+        "reasonCode": 10,
+        "confidence": "calibrating",
+        "confidenceCode": 1,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "reasonHave": 2,
+        "reasonNeed": 4,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C06C_building_4_nights",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 54.598150033144236,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 4,
+          "nightsSinceUpdate": 0,
+          "status": "provisional",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "scored",
+        "reasonCode": 0,
+        "confidence": "building",
+        "confidenceCode": 2,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C06D_solid_rhr_no_baseline",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 54.598150033144236,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        },
+        "rhrBaseline": {
+          "mean": 55.0,
+          "spread": 2.0,
+          "nValid": 0,
+          "nightsSinceUpdate": 0,
+          "status": "calibrating",
+          "domain": "linear"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "scored",
+        "reasonCode": 0,
+        "confidence": "solid",
+        "confidenceCode": 3,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C07A_off_wrist",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": null,
+        "rhrBpm": null,
+        "hasSleepSession": false,
+        "sleepSettled": true,
+        "offWristVeto": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "off_wrist",
+        "reasonCode": 2,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C07B_no_sleep",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": null,
+        "rhrBpm": null,
+        "hasSleepSession": false,
+        "sleepSettled": true,
+        "offWristVeto": false,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "no_sleep",
+        "reasonCode": 3,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C07C_sleep_unsettled",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": null,
+        "rhrBpm": null,
+        "hasSleepSession": false,
+        "sleepSettled": false,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "sleep_unsettled",
+        "reasonCode": 4,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C08A_low_confidence_refusal",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 60.0,
+        "rhrBpm": 55.0,
+        "hasSleepSession": true,
+        "sleepSettled": true,
+        "hrvRefusedLowConfidence": true,
+        "hrvWindowsValid": 2,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "low_confidence",
+        "reasonCode": 6,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 1,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C08B_invalid_input_precedence",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 0.0,
+        "rhrBpm": 55.0,
+        "hasSleepSession": false,
+        "sleepSettled": false,
+        "offWristVeto": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 14,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "invalid_input",
+        "reasonCode": 1,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C08C_low_causes_bitmask_all_ev",
+        "day": "2026-04-15",
+        "anchorDay": "2026-04-14",
+        "hrvMs": 61.88637237747285,
+        "rhrBpm": 56.0,
+        "restQuality": 0.85,
+        "respBpm": 26.0,
+        "respEstimated": true,
+        "seededByImport": true,
+        "hrvWindowsValid": 3,
+        "stagingCoverage": 0.7,
+        "correctedBeatFrac": 0.2,
+        "feverDetected": true,
+        "feverExcludedFromBaseline": true,
+        "hrvBaseline": {
+          "mean": 4.0,
+          "spread": 0.1,
+          "nValid": 20,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "ln"
+        },
+        "rhrBaseline": {
+          "mean": 56.0,
+          "spread": 3.1923383878691145,
+          "nValid": 20,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "linear"
+        },
+        "respBaseline": {
+          "mean": 15.0,
+          "spread": 0.5,
+          "nValid": 20,
+          "nightsSinceUpdate": 0,
+          "status": "trusted",
+          "domain": "linear"
+        }
+      },
+      "output": {
+        "state": "stored",
+        "reason": "scored",
+        "reasonCode": 0,
+        "confidence": "low",
+        "confidenceCode": 4,
+        "lowCausesMask": 87,
+        "flagsMask": 20,
+        "scoreRaw": 76.21187941212477,
+        "displayInt": 76,
+        "band": "green",
+        "roundTripEqual": true
+      }
+    },
+    {
+      "input": {
+        "id": "C08D_unknown_codes_decode_safe",
+        "kind": "decode_raw",
+        "day": "2026-04-15",
+        "points": {
+          "charge_model": 99.0,
+          "charge_reason": 1e308,
+          "charge_conf": 0.0,
+          "charge_anchor_day_num": 1e308,
+          "charge_score_raw": 1e308
+        }
+      },
+      "output": {
+        "state": "legacy",
+        "reason": "refused_other",
+        "reasonCode": 11,
+        "confidence": "none",
+        "confidenceCode": 0,
+        "lowCausesMask": 0,
+        "flagsMask": 0,
+        "scoreRaw": null,
+        "displayInt": null,
+        "band": null,
+        "roundTripEqual": false
+      }
+    }
+  ]
+}

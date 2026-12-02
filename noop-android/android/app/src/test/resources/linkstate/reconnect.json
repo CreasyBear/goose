@@ -1,0 +1,13 @@
+[
+  {"seq":1,"event":"scan-started","from":"down(idle)","to":"scanning","refused":null},
+  {"seq":2,"event":"connect-requested","from":"scanning","to":"connecting","refused":null},
+  {"seq":3,"event":"gatt-connected","from":"connecting","to":"connected-unbonded","refused":null},
+  {"seq":4,"event":"disconnected(link-loss)","from":"connected-unbonded","to":"down(link-loss)","refused":null},
+  {"seq":5,"event":"scan-started","from":"down(link-loss)","to":"scanning","refused":null},
+  {"seq":6,"event":"connect-requested","from":"scanning","to":"connecting","refused":null},
+  {"seq":7,"event":"gatt-connected","from":"connecting","to":"connected-unbonded","refused":null},
+  {"seq":8,"event":"bond-requested","from":"connected-unbonded","to":"bonding","refused":null},
+  {"seq":9,"event":"encrypted-result(success)","from":"bonding","to":"bonding","refused":null},
+  {"seq":10,"event":"os-bond-state(bonded)","from":"bonding","to":"bonded-encrypted","refused":null},
+  {"seq":11,"event":"data-flowing","from":"bonded-encrypted","to":"streaming","refused":null}
+]

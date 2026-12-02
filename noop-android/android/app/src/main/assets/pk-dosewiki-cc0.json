@@ -1,0 +1,25 @@
+{
+  "tableFormat": 1,
+  "source": "dose.wiki",
+  "sourceUrl": "https://dose.wiki/api/v1",
+  "openApiUrl": "https://dose.wiki/api/v1/openapi.json",
+  "licenseUrl": "https://dose.wiki/docs/license",
+  "licence": "CC0 1.0",
+  "licenceNotice": "Public Domain (CC0 1.0 Universal) \u2014 structured numeric duration phases, route, dose unit, and identifier fields extracted from dose.wiki public API v1. Strictly excludes TripSit interactions, PsychonautWiki CC BY-SA prose, ProtestKit reagent data, replication media, trip reports, and plasma half-lives.",
+  "epistemicNotice": "Duration phase window (dose.wiki CC0) \u2014 not blood concentration",
+  "rows": 423,
+  "skippedTier1Collisions": [
+    "alcohol",
+    "alpha-gpc",
+    "ashwagandha",
+    "caffeine",
+    "creatine",
+    "melatonin",
+    "nicotine",
+    "theanine"
+  ],
+  "skippedIncomplete": 146,
+  "skippedNonCc0": 0,
+  "buildDate": "2026-12-01",
+  "tableSha256": "55cd75d585a8c1dd3c58166301d0198841316dcedf51b683951da977cc3b89bd"
+}

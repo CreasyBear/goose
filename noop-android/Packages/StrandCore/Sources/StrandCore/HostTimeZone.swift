@@ -1,0 +1,209 @@
+import Foundation
+import StrandAnalytics
+
+/// Thread-safe per-instant timezone resolver for platforms where `TimeZone.current` defaults to UTC
+/// or `FoundationEssentials` lacks `/usr/share/zoneinfo/`.
+///
+/// Resolution order for an epoch second `ts`:
+/// 1. Kotlin-supplied DST transition table `[[epochSec, offsetSec], ...]` when configured and covering `ts`.
+/// 2. IANA `TimeZone(identifier: tzId)` per-instant `secondsFromGMT(for:)`.
+/// 3. Earliest transition offset (if a transition table was supplied without IANA resolution).
+/// 4. Fixed `tzOffsetSec` fallback.
+/// 5. System `TimeZone.current.secondsFromGMT(for:)`.
+public enum HostTimeZone {
+    private struct State {
+        var tzId: String?
+        var cachedTimeZone: TimeZone?
+        var fallbackOffsetSec: Int?
+        var transitions: [(epochSec: Int64, offsetSec: Int)] = []
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var state = State()
+
+    /// Configure host timezone rules. Passing all nil resets to system `TimeZone.current`.
+    public static func configure(tzId: String? = nil,
+                                 tzOffsetSec: Int? = nil,
+                                 transitions: [[Int64]]? = nil) {
+        let trimmedId = tzId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanId = (trimmedId?.isEmpty == false) ? trimmedId : nil
+        let resolvedZone = cleanId.flatMap { TimeZone(identifier: $0) }
+        let parsedTransitions: [(epochSec: Int64, offsetSec: Int)] = (transitions ?? [])
+            .compactMap { pair in
+                guard pair.count >= 2 else { return nil }
+                return (epochSec: pair[0], offsetSec: Int(pair[1]))
+            }
+            .sorted { $0.epochSec < $1.epochSec }
+
+        lock.lock()
+        state.tzId = cleanId
+        state.cachedTimeZone = resolvedZone
+        state.fallbackOffsetSec = tzOffsetSec
+        state.transitions = parsedTransitions
+        lock.unlock()
+    }
+
+    /// Update only the fixed fallback offset while clearing IANA / transition overrides (or reset when nil).
+    public static func setFallbackOffsetSec(_ offsetSec: Int?) {
+        lock.lock()
+        state.tzId = nil
+        state.cachedTimeZone = nil
+        state.transitions = []
+        state.fallbackOffsetSec = offsetSec
+        lock.unlock()
+    }
+
+    /// Clear all host overrides and revert to `TimeZone.current`.
+    public static func reset() {
+        lock.lock()
+        state = State()
+        lock.unlock()
+    }
+
+    /// Configured IANA identifier, or `TimeZone.current.identifier` when unset.
+    public static var currentIdentifier: String {
+        lock.lock()
+        let id = state.tzId ?? state.cachedTimeZone?.identifier
+        let fallback = state.fallbackOffsetSec
+        lock.unlock()
+        if let id { return id }
+        if let fallback {
+            return TimeZone(secondsFromGMT: fallback)?.identifier
+                ?? "UTC\(fallback >= 0 ? "+" : "")\(fallback)"
+        }
+        return TimeZone.current.identifier
+    }
+
+    /// Seconds east of UTC in force at Unix epoch second `ts`.
+    public static func offsetSec(forEpoch ts: Int64) -> Int {
+        lock.lock()
+        let s = state
+        lock.unlock()
+
+        if !s.transitions.isEmpty {
+            if let idx = latestTransitionIndex(in: s.transitions, atOrBefore: ts) {
+                return s.transitions[idx].offsetSec
+            }
+            if let tz = s.cachedTimeZone {
+                return tz.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(ts)))
+            }
+            return s.transitions[0].offsetSec
+        }
+        if let tz = s.cachedTimeZone {
+            return tz.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(ts)))
+        }
+        if let fallback = s.fallbackOffsetSec {
+            return fallback
+        }
+        return TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(ts)))
+    }
+
+    public static func offsetSec(forEpoch ts: Int) -> Int {
+        offsetSec(forEpoch: Int64(ts))
+    }
+
+    public static func offsetSec(forDate date: Date) -> Int {
+        offsetSec(forEpoch: Int64(floor(date.timeIntervalSince1970)))
+    }
+
+    public static func currentOffsetSec(at now: Date = Date()) -> Int {
+        offsetSec(forDate: now)
+    }
+
+    /// Resolved `TimeZone` for calendar formatting at `date`.
+    public static func resolvedTimeZone(at date: Date = Date()) -> TimeZone {
+        lock.lock()
+        let s = state
+        lock.unlock()
+
+        if s.transitions.isEmpty, let tz = s.cachedTimeZone {
+            return tz
+        }
+        if !s.transitions.isEmpty || s.fallbackOffsetSec != nil {
+            let offset = offsetSec(forDate: date)
+            if let fixed = TimeZone(secondsFromGMT: offset) {
+                return fixed
+            }
+        }
+        if let tz = s.cachedTimeZone {
+            return tz
+        }
+        return TimeZone.current
+    }
+
+    /// Gregorian calendar anchored to `resolvedTimeZone(at:)`.
+    public static func calendar(at date: Date = Date()) -> Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = resolvedTimeZone(at: date)
+        return cal
+    }
+
+    /// Local `yyyy-MM-dd` key at Unix epoch second `ts`, using the offset in force at `ts`.
+    public static func dayKey(forEpoch ts: Int) -> String {
+        AnalyticsEngine.dayString(ts, offsetSec: offsetSec(forEpoch: ts))
+    }
+
+    /// Local `yyyy-MM-dd` key for `date`, using the offset in force at `date`.
+    public static func dayKey(for date: Date) -> String {
+        dayKey(forEpoch: Int(floor(date.timeIntervalSince1970)))
+    }
+
+    /// Local midnight (Unix seconds) for a `yyyy-MM-dd` calendar day, resolving DST transitions cleanly.
+    public static func startOfDayEpoch(forDayKey day: String) -> Int? {
+        guard let utcMid = utcMidnightEpoch(forDayKey: day) else { return nil }
+        let guess = utcMid - offsetSec(forEpoch: utcMid)
+        return utcMid - offsetSec(forEpoch: guess)
+    }
+
+    /// Local midnight (Unix seconds) for the local calendar day containing `date`.
+    public static func startOfDayEpoch(for date: Date) -> Int {
+        let key = dayKey(for: date)
+        if let exact = startOfDayEpoch(forDayKey: key) {
+            return exact
+        }
+        let ts = Int(floor(date.timeIntervalSince1970))
+        let off = offsetSec(forEpoch: ts)
+        let r = (ts + off) % 86_400
+        let mod = r < 0 ? r + 86_400 : r
+        return ts - mod
+    }
+
+    /// Half-open `[start, end)` Unix epoch bounds of local calendar day `day` (`yyyy-MM-dd`).
+    public static func dayBoundsEpoch(forDayKey day: String) -> (start: Int, end: Int)? {
+        guard let start = startOfDayEpoch(forDayKey: day) else { return nil }
+        let nextDay = HealthspanWindow.dayKey(day, plus: 1)
+        let end = startOfDayEpoch(forDayKey: nextDay) ?? (start + 86_400)
+        return (start, max(start + 1, end))
+    }
+
+    /// Pure civil-day UTC midnight epoch seconds for `yyyy-MM-dd` (no DateFormatter / timezone dependency).
+    public static func utcMidnightEpoch(forDayKey day: String) -> Int? {
+        let parts = day.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+              (1...12).contains(m), (1...31).contains(d) else { return nil }
+        let yy = m <= 2 ? y - 1 : y
+        let era = (yy >= 0 ? yy : yy - 399) / 400
+        let yoe = yy - era * 400
+        let doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let epochDay = era * 146_097 + doe - 719_468
+        return epochDay * 86_400
+    }
+
+    private static func latestTransitionIndex(in transitions: [(epochSec: Int64, offsetSec: Int)],
+                                              atOrBefore ts: Int64) -> Int? {
+        guard !transitions.isEmpty, ts >= transitions[0].epochSec else { return nil }
+        var lo = 0
+        var hi = transitions.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) >> 1
+            if transitions[mid].epochSec <= ts {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+}

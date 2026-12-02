@@ -1,0 +1,478 @@
+{
+  "schema_version": "w62-query-manifest-v1",
+  "notes": "Authoritative W6.2 production SQL hot-family inventory (Kotlin CoreWhoopDao/WhoopDao + Swift WhoopStore/NoopCoreJNI). Source hashes are strictly verified against live production files with zero auto-update.",
+  "queries": [
+    {
+      "id": "Q01_kt_daily_range",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_dailyMetricsRange",
+      "source_sha256": "67bb3d619172f7279468bcd98fb0e118a5704357708b324b7ac83c0e3dccb56d",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "dailyMetric", "must_search": true, "required_columns": ["deviceId", "day"]}
+      ],
+      "param_profile": "daily_range"
+    },
+    {
+      "id": "Q02_kt_recent_days_desc",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_recentDaysFlow",
+      "source_sha256": "21409104f820ce41e7623e86b28a93f1f01df3584f2802cf6ae18fd7567f2646",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "dailyMetric", "must_search": true, "required_columns": ["deviceId"]}
+      ],
+      "param_profile": "recent_days"
+    },
+    {
+      "id": "Q03_sw_daily_keyset_page",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/MetricsCache.swift",
+      "source_symbol": "public nonisolated func dailyMetrics(deviceId: String,",
+      "occurrence": 1,
+      "source_sha256": "77bc36f1925439d8dcff7779ab061cbcde3486018328542ceff4fb337ff96fe8",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "dailyMetric", "must_search": true, "required_columns": ["deviceId", "day"]}
+      ],
+      "param_profile": "daily_keyset"
+    },
+    {
+      "id": "Q04_kt_metric_series_range",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_metricSeries",
+      "source_sha256": "b1dac774259b11730d0c6de1e9f76d038893b391c1451a4be28a9dfdf9f8a7f0",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {
+          "table": "metricSeries",
+          "must_search": true,
+          "required_index": "idx_metricSeries_device_key_day",
+          "required_columns": ["deviceId", "key", "day"]
+        }
+      ],
+      "param_profile": "metric_range"
+    },
+    {
+      "id": "Q05_kt_metric_series_latest",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_latestMetricSeriesRow",
+      "source_sha256": "f0d69cfb5647412d4f4e350eae1c67c57c37f0ce264d4db2d71823eac662d357",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "point_or_exists",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {
+          "table": "metricSeries",
+          "must_search": true,
+          "required_index": "idx_metricSeries_device_key_day",
+          "required_columns": ["deviceId", "key"]
+        }
+      ],
+      "param_profile": "metric_latest"
+    },
+    {
+      "id": "Q06_sw_metric_series_range",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/MetricSeriesStore.swift",
+      "source_symbol": "public func metricSeries(deviceId: String, key: String, from: String, to: String)",
+      "occurrence": 0,
+      "source_sha256": "a65475d6af229e454b9352247d2b8684564c35d7b7f09794eba486630741c47d",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {
+          "table": "metricSeries",
+          "must_search": true,
+          "required_index": "idx_metricSeries_device_key_day",
+          "required_columns": ["deviceId", "key", "day"]
+        }
+      ],
+      "param_profile": "metric_range_pos"
+    },
+    {
+      "id": "Q07_kt_sleep_range",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_sleepSessions",
+      "source_sha256": "c060d5052b0b9738cf91a42dab6e1ae1be6c87a4b9d87c93cf617f5979bd81ea",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "sleepSession", "must_search": true, "required_columns": ["deviceId", "startTs"]}
+      ],
+      "param_profile": "sleep_range"
+    },
+    {
+      "id": "Q08_sw_sleep_range",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/MetricsCache.swift",
+      "source_symbol": "public nonisolated func sleepSessions(deviceId: String, from: Int, to: Int, limit: Int)",
+      "occurrence": 0,
+      "source_sha256": "632744d744b9de0fd02aaec6d9d76f0fa6e5c6cac63f9cc5284edd72d89dec90",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "sleepSession", "must_search": true, "required_columns": ["deviceId", "startTs"]}
+      ],
+      "param_profile": "sleep_range_pos"
+    },
+    {
+      "id": "Q09_kt_edited_sleep_all",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_editedSleepSessions",
+      "source_sha256": "4f67479bccceda58a09933a363f3cb840ee0a6771c127c68f92663334be53b21",
+      "policy": "TIER2_GAP",
+      "budget_class": "owner_filter_scan",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "sleepSession", "must_search": true, "required_columns": ["deviceId"]}
+      ],
+      "param_profile": "device_only",
+      "gap_reason": "PK(deviceId, startTs) SEARCHes owner prefix only and filters userEdited=1 across every sleep row of the owner (O(S) examined rows for sparse edits).",
+      "tracked_resolution": "Tier 2 decision: partial index idx_sleepSession_edited ON sleepSession(deviceId, startTs) WHERE userEdited = 1 (zero-migration Tier 1 omits DDL)."
+    },
+    {
+      "id": "Q10_kt_stream_presence_exists",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_streamPresence",
+      "source_sha256": "787c6d7ba2f650d9b446b8b872c7771343ce7ae570b2faeb776c866a634fbb7d",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "point_or_exists",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "hrSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "rrInterval", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "gravitySample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "stepSample", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "ts_range_short"
+    },
+    {
+      "id": "Q11_sw_has_hr_exists",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/Reads.swift",
+      "source_symbol": "public func hasHrInWindow(deviceId: String, from: Int, to: Int)",
+      "occurrence": 0,
+      "source_sha256": "ca325302a542c890eaa1484efb068f3696c02c9bb02758bc22bbe23944f3454f",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "point_or_exists",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "hrSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "ppgHrSample", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "has_hr_pos"
+    },
+    {
+      "id": "Q12_kt_step_keyset_page",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_stepSamplesPage",
+      "source_sha256": "0aa7b9394526ef41fcbc6128466a4a2093cb5b5a7503dfd8129c8ff1eea28908",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "stepSample", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "step_page"
+    },
+    {
+      "id": "Q13_kt_journal_range",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_journal",
+      "source_sha256": "b04e207f756adc0f5e3cbcaaae2d9a676f7bf3b62be9b0cd847a54eee63bbc86",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "journal", "must_search": true, "required_columns": ["deviceId", "day"]}
+      ],
+      "param_profile": "daily_range"
+    },
+    {
+      "id": "Q14_sw_effort_trace_join",
+      "language": "swift",
+      "source_file": "noop-android/Packages/NoopCoreJNI/Sources/NoopCore/CoreRead.swift",
+      "source_symbol": "private static func effortTrace(reader: StoreReader, deviceIds: [String], from: Int, to: Int)",
+      "occurrence": 0,
+      "source_sha256": "ea6cbe13fb3abc15144f18255846b5b8a831750b0d8613742177bab814f64b50",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "hrSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "v18AuxSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "sleepStateSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "hrSampleAlt", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "ts_range_pos_short"
+    },
+    {
+      "id": "Q15_kt_days_count",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_daysCount",
+      "source_sha256": "8d208ba750b14cb320f8eecf102348948c34dff2c0cf53ec94ed7ad6b596b18b",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_count",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "dailyMetric", "must_search": true, "required_columns": ["deviceId"]}
+      ],
+      "param_profile": "device_only"
+    },
+    {
+      "id": "Q16_kt_workouts_range",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_workouts",
+      "source_sha256": "95528097ce755a20bc42c806b0ab51fbe0a7f4a79b5ef6ce524ea098ec716b33",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "workout", "must_search": true, "required_columns": ["deviceId", "startTs"]}
+      ],
+      "param_profile": "sleep_range"
+    },
+    {
+      "id": "Q28_kt_workouts_keyset_page",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_workoutsPage",
+      "source_sha256": "5846245dccf40efb30e267338fa9b197a8e55ea2b39071a22c3b9cf05e90936f",
+      "policy": "REQUIRED_PASS",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "workout", "must_search": true, "required_columns": ["deviceId", "startTs"]}
+      ],
+      "param_profile": "workout_keyset_page"
+    },
+    {
+      "id": "Q17_kt_hr_raw_union",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_hrSamples",
+      "source_sha256": "ddb01ca3095ccd7903c29ac95f0bd7a40009840cf1897f859ed9a17764f5aef4",
+      "policy": "TIER2_GAP",
+      "budget_class": "union_merge_sort",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": false,
+      "expected_access": [
+        {"table": "hrSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "ppgHrSample", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "ts_range_limit",
+      "gap_reason": "Base arms SEARCH on PK(deviceId, ts), but outer ORDER BY ts over UNION ALL subquery can materialize or TEMP B-TREE sort.",
+      "tracked_resolution": "Tier 1 stream-merge of two pre-ordered arms or bounded window; no secondary index needed."
+    },
+    {
+      "id": "Q18_kt_hr_buckets_union",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_hrBuckets",
+      "source_sha256": "97ac39184fe8748dcb0c51079e85d7318a8f4809f9b9d5eed5df4c1a8ff9d5c3",
+      "policy": "TIER2_GAP",
+      "budget_class": "residual_aggregate",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": false,
+      "expected_access": [
+        {"table": "hrSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "ppgHrSample", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "hr_buckets",
+      "gap_reason": "Dynamic GROUP BY ts / :bucketSeconds over UNION ALL requires USE TEMP B-TREE FOR GROUP BY.",
+      "tracked_resolution": "Keep raw windows bounded (e.g. 24h-14d) and cache circadian buckets; dynamic division GROUP BY is not solved by a single ordinary index."
+    },
+    {
+      "id": "Q19_sw_hr_buckets_union",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/Reads.swift",
+      "source_symbol": "public nonisolated func hrBuckets(deviceId: String, from: Int, to: Int, bucketSeconds: Int)",
+      "occurrence": 0,
+      "source_sha256": "ed731c8a79c3310b6beaea111ac1fd0eac5e5cc678e3f44bf8564399d8d453a4",
+      "policy": "TIER2_GAP",
+      "budget_class": "residual_aggregate",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": false,
+      "expected_access": [
+        {"table": "hrSample", "must_search": true, "required_columns": ["deviceId", "ts"]},
+        {"table": "ppgHrSample", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "hr_buckets_pos",
+      "gap_reason": "GROUP BY ts / ? plus COUNT(DISTINCT ts) requires TEMP B-TREE nodes.",
+      "tracked_resolution": "Bound raw windows and/or stream-fold ordered arms in Swift; persistent aggregate table is Tier 2."
+    },
+    {
+      "id": "Q20_kt_rr_scoring_oura",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_rrIntervals",
+      "source_sha256": "08a71e6bb8b56f4924c6985d766489fedc6d4f69758796a5ecdca3a3ae2d4b86",
+      "policy": "TIER2_GAP",
+      "budget_class": "residual_aggregate",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": false,
+      "expected_access": [
+        {"table": "rrInterval", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "ts_range_limit",
+      "gap_reason": "Oura per-hour CTE GROUP BY ts/3600 and ORDER BY ts, ord, rrMs, seq (ord not in PK) emit TEMP B-TREE nodes.",
+      "tracked_resolution": "Cap R-R read windows; Tier 2 order index(deviceId, ts, ord, rrMs, seq) would not close hour GROUP BY."
+    },
+    {
+      "id": "Q21_sw_rr_scoring_oura",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/Reads.swift",
+      "source_symbol": "public nonisolated func rrIntervals(deviceId: String, from: Int, to: Int, limit: Int,",
+      "occurrence": 0,
+      "interpolations": {"Self.scorableOuraChannels": "(1, 3, 4)"},
+      "source_sha256": "885efde3d4b2849cf38ae3ac1579b60ea94068a135591616cbc437320a8c5a28",
+      "policy": "TIER2_GAP",
+      "budget_class": "residual_aggregate",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": false,
+      "expected_access": [
+        {"table": "rrInterval", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "sw_rr_named",
+      "gap_reason": "Oura hour CTE GROUP BY ts/3600 and ORDER BY ts, ord, rrMs, seq emit TEMP B-TREE nodes.",
+      "tracked_resolution": "Keep Swift window bounded; Tier 2 order index rejected due to >3 GB 100M-row storage cost."
+    },
+    {
+      "id": "Q22_kt_events_by_kind",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_eventsByKind",
+      "source_sha256": "29332ea45a36bc5721aa4ea4ca3bcf69f50ad143004ff1f3e43dc88104ddb5e8",
+      "policy": "TIER2_GAP",
+      "budget_class": "indexed_range",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "event", "must_search": true, "required_columns": ["deviceId", "ts"]}
+      ],
+      "param_profile": "events_by_kind",
+      "gap_reason": "PK is (deviceId, ts, kind); kind filter is residual after (deviceId, ts) range walk.",
+      "tracked_resolution": "Tier 2 decision: idx_event_device_kind_ts ON event(deviceId, kind, ts) if kind-first scans become hot."
+    },
+    {
+      "id": "Q23_kt_raw_counts_by_device",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_rawSampleCountsByDevice",
+      "source_sha256": "83a0a38eecc7a0d5eb78a4b785434eb4633478c11ac7e08543dc191447e33289",
+      "policy": "DIAGNOSTIC_BACKGROUND",
+      "budget_class": "diagnostic_scan",
+      "forbid_base_scan": false,
+      "forbid_temp_btree": false,
+      "expected_access": [],
+      "param_profile": "ts_range_no_device",
+      "gap_reason": "Time-only predicate across all owners lacks leading deviceId; scans index across owners and groups.",
+      "tracked_resolution": "Diagnostic-only query; Tier 1 enumerates registered + historical owners or caches diagnostics."
+    },
+    {
+      "id": "Q24_kt_analysis_fingerprint",
+      "language": "kotlin",
+      "source_file": "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+      "source_symbol": "SQL_analysisFingerprint",
+      "source_sha256": "06f9f195c94e737791113978be9f1768e474272cc42092036440c31ef3976f4c",
+      "policy": "DIAGNOSTIC_BACKGROUND",
+      "budget_class": "diagnostic_scan",
+      "forbid_base_scan": false,
+      "forbid_temp_btree": false,
+      "expected_access": [],
+      "param_profile": "empty",
+      "gap_reason": "Global hrSample COUNT(*)/MAX(ts) and rrInterval srcChannel COUNTs scan full index/table off the launch/scroll critical path.",
+      "tracked_resolution": "Keep off critical path (T+6s/15m idle tick); gate behind revision or per-owner endpoints when proven."
+    },
+    {
+      "id": "Q25_sw_metric_sources_by_key",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/MetricSeriesStore.swift",
+      "source_symbol": "public func metricSources(key: String)",
+      "occurrence": 0,
+      "source_sha256": "f4feeca2a4d8ef2f7000c92e5843a385a70ac9e9ce7dfc80d32016daff396e79",
+      "policy": "TIER2_GAP",
+      "budget_class": "metadata_scan",
+      "forbid_base_scan": false,
+      "forbid_temp_btree": false,
+      "expected_access": [],
+      "param_profile": "metric_key_only",
+      "gap_reason": "WHERE key = ? lacks leading deviceId; requires index scan/skip-scan over idx_metricSeries_device_key_day.",
+      "tracked_resolution": "Cache metadata; Tier 2 idx_metricSeries_key_device only if key-first reads prove hot."
+    },
+    {
+      "id": "Q26_sw_metric_catalog",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/MetricSeriesStore.swift",
+      "source_symbol": "public func metricCatalog()",
+      "occurrence": 0,
+      "source_sha256": "70aa98d5c4f92d0939a8e9bf3a1d959eb87ead0e951e9c2dde15227100cb8ecb",
+      "policy": "TIER2_GAP",
+      "budget_class": "metadata_scan",
+      "forbid_base_scan": false,
+      "forbid_temp_btree": false,
+      "expected_access": [],
+      "param_profile": "empty",
+      "gap_reason": "Catalog groups by (deviceId, key) over all rows and orders by (key, deviceId), causing USE TEMP B-TREE FOR ORDER BY.",
+      "tracked_resolution": "Cache catalog metadata or sort small grouped output in caller; zero DDL in Tier 1."
+    },
+    {
+      "id": "Q27_sw_workouts_offset",
+      "language": "swift",
+      "source_file": "noop-android/Packages/WhoopStore/Sources/WhoopStore/JournalWorkoutAppleCache.swift",
+      "source_symbol": "public nonisolated func workouts(deviceId: String, from: Int, to: Int,",
+      "occurrence": 0,
+      "source_sha256": "c05d5a69fab17b4165cef900bd90d1f95419480584239cbb070c404ea6c8b34e",
+      "policy": "TIER2_GAP",
+      "budget_class": "offset_pagination",
+      "forbid_base_scan": true,
+      "forbid_temp_btree": true,
+      "expected_access": [
+        {"table": "workout", "must_search": true, "required_columns": ["deviceId", "startTs"]}
+      ],
+      "param_profile": "workout_offset",
+      "gap_reason": "Swift StoreReader pages workouts with LIMIT 500 OFFSET k*500 (O(W^2/pageSize) skipped prefix work); Kotlin side uses keyset paging (W6.2 F12).",
+      "tracked_resolution": "Kotlin keyset paging delivered in W6.2; Swift StoreReader keyset migration tracked separately to avoid build-core churn."
+    }
+  ]
+}

@@ -1,0 +1,424 @@
+slug	name	aliases	psychoactive_class	route	dose_unit	typical_dose	onset_min_min	onset_max_min	comeup_min_min	comeup_max_min	peak_min_min	peak_max_min	offset_min_min	offset_max_min	total_min_min	total_max_min	after_min_min	after_max_min
+1-4-butanediol	1,4-Butanediol	BD|BDO|1,4-B|1,4-BD|Butylene glycol|Tetramethylene glycol|One Comma Four|Liquid Fantasy	Depressant	ORAL	mL	0.75	10	45	20	60	60	120	90	120	180	300	120	240
+1b-lsd	1B-LSD	1-butyryl-LSD	Psychedelic	ORAL	µg	45	20	60	45	120	180	300	180	300	480	720	360	1440
+1cp-al-lad	1cP-AL-LAD		Psychedelic|Hallucinogen	ORAL	µg	75	20	60	30	60	150	300	120	180	420	600	120	1080
+1cp-lsd	1cP-LSD	1-CPA-LSD|1-cyclopropanoyl-LSD	Psychedelic	ORAL	µg	45	20	60	45	120	180	300	180	300	480	720	360	1440
+1cp-mipla	1cP-MiPLA	Lamide (parent compound)	Psychedelic	ORAL	µg	125	20	40	45	90	60	120	60	120	240	360	0	0
+1d-lsd	1D-LSD	SYN-L-229	Psychedelic	ORAL	µg	50	30	60	0	0	240	360	0	0	600	840	0	0
+1p-eth-lad	1P-ETH-LAD		Psychedelic	ORAL	µg	42.5	20	60	45	90	180	360	120	240	480	780	480	2880
+1p-lsd	1P-LSD	1P	Psychedelic	ORAL	µg	45	20	60	45	120	180	300	180	300	480	720	360	1440
+1v-lsd	1V-LSD	Valerie	Psychedelic|Hallucinogen	ORAL	µg	45	20	60	45	120	180	300	180	300	480	720	360	1440
+2-aminoindane	2-Aminoindane		Stimulant	ORAL	mg	7.5	10	30	0	0	0	0	0	0	60	120	120	240
+2-chloroephenidine	2-Chloroephenidine	2-Cl-Eph|2-Cl-diphenidine	Dissociative|Hallucinogen	ORAL	mg	115	10	30	0	0	0	0	0	0	180	360	60	360
+2-fa	2-FA		Stimulant	ORAL	mg	10	15	30	15	30	60	120	60	90	120	240	120	720
+2-fea	2-FEA	o-Fluoroethamphetamine|ortho-Fluoroethamphetamine	Stimulant|Entactogen	INSUFFLATED	mg	25	5	15	5	10	30	60	30	60	60	150	60	180
+2-fluorodeschloroketamine	2-Fluorodeschloroketamine		Dissociative|Hallucinogen	ORAL	mg	15	15	30	5	45	60	120	60	120	150	300	180	480
+2-fma	2-FMA		Stimulant	ORAL	mg	10	20	60	15	40	150	240	120	180	420	540	240	720
+2-meo-ketamine	2-MeO-Ketamine	Methoxyketamine|DinoKet|2-MeO-2-deschloroketamine	Dissociative|Hallucinogen	INSUFFLATED	mg	37.5	10	20	0	0	0	0	0	0	60	120	120	240
+2-mmc	2-MMC	Ortho|Orthomephedrone|Orthophedrone|2-methyl MC	Stimulant|Entactogen	ORAL	mg	35	10	30	30	60	120	180	60	120	240	360	120	240
+2-pa	2-PA		Stimulant	ORAL	mg	17.5	15	45	0	0	0	0	0	0	180	300	60	600
+2-pta	2-PTA	Cumylamine	Stimulant	ORAL	mg	15	10	25	0	0	0	0	0	0	60	180	60	360
+25b-nboh	25B-NBOH	NBOH-2C-B	Psychedelic	SUBLINGUAL	µg	250	20	40	0	0	0	0	0	0	240	600	60	720
+25b-nbome	25b-NBOMe		Psychedelic|Hallucinogen	SUBLINGUAL	µg	175	20	40	30	90	240	360	120	240	480	720	120	360
+25c-nboh	25C-NBOH	2C-C-NBOH|NBOH-2C-C	Psychedelic|Hallucinogen	SUBLINGUAL	µg	300	15	45	30	90	0	0	0	0	300	420	4320	8640
+25c-nbome	25c-NBOMe		Psychedelic|Hallucinogen	ORAL	µg	137.5	45	90	0	0	0	0	0	0	240	600	60	1440
+25d-nbome	25D-NBOMe	2C-D-NBOMe|NBOMe-2C-D|Divination|N-Bomb	Psychedelic|Hallucinogen	SUBLINGUAL	µg	300	20	40	0	0	60	120	60	120	240	360	360	1440
+25e-nboh	25E-NBOH	2C-E-NBOH|NBOH-2C-E	Psychedelic|Hallucinogen	SUBLINGUAL	µg	350	15	45	30	60	120	240	60	180	240	480	60	720
+25e-nbome	25e-NBOMe		Psychedelic|Hallucinogen	SUBLINGUAL	µg	125	15	60	0	0	0	0	0	0	300	600	120	600
+25g-nbome	25g-NBOMe		NBOMe	ORAL	µg	1250	30	50	0	0	0	0	0	0	300	420	60	120
+25i-nbmd	25I-NBMD	NBMD-2C-I|Cimbi-29	Psychedelic|Hallucinogen	SUBLINGUAL	µg	1150	20	40	0	0	0	0	0	0	240	360	60	480
+25i-nboh	25I-NBOH	Cimbi-27|NBOH-2C-I	Psychedelic|Hallucinogen	SUBLINGUAL	µg	275	15	60	30	90	120	210	90	150	300	480	4320	17280
+25i-nbome	25I-NBOMe	25I|Cimbi-5|N-Bomb|Solaris|Smiles|Wizard	Psychedelic|Hallucinogen	SUBLINGUAL	µg	275	15	120	30	120	120	240	60	240	360	600	1440	10080
+25ip-nbome	25iP-NBOMe	2C-iP-NBOMe|NBOMe-2C-iP	Psychedelic|Hallucinogen	SUBLINGUAL	µg	525	30	60	0	0	0	0	0	0	300	420	60	720
+25n-nbome	25N-NBOMe	2C-N-NBOMe|NBOMe-2C-N|N-Bomb	Psychedelic|Hallucinogen	ORAL	µg	300	15	60	0	0	120	180	0	0	240	360	300	600
+25p-nbome	25P-NBOMe	NBOMe-2C-P	Psychedelic|Hallucinogen	ORAL	µg	350	25	40	0	0	0	0	0	0	420	840	60	960
+25t-2-nbome	25T-2-NBOMe	2C-T-2-NBOMe|25T2-NBOMe|N-Bomb	Psychedelic|Hallucinogen	ORAL	µg	200	30	45	0	0	0	0	0	0	360	600	120	600
+25t-4-nbome	25t-4-NBOMe		NBOMe	ORAL	µg	225	20	45	0	0	0	0	0	0	300	540	120	720
+2c-b	2C-B	Nexus|Bees|Venus|Bromo Mescaline|BDMPEA|Erox|Performax|Tripstacy	Psychedelic|Hallucinogen|Entactogen (mild)	ORAL	mg	8.5	20	75	15	30	120	240	60	120	240	480	120	240
+2c-b-an	2C-B-AN	2C-B aminonitrile|2C-B acetonitrile|2C-B phenylacetonitrile	Psychedelic|Hallucinogen	ORAL	mg	37.5	40	75	0	0	0	0	0	0	300	540	60	360
+2c-b-fly	2C-B-FLY	2cbfly|2CB-FLY	Psychedelic|Entactogen (mild)	ORAL	mg	7.5	30	60	60	120	180	300	120	180	360	720	120	1440
+2c-c	2C-C		Psychedelic|Hallucinogen	ORAL	mg	15	20	90	15	90	120	240	60	120	240	480	120	720
+2c-d	2C-D	2C-M|LE-25	Psychedelic|Hallucinogen	ORAL	mg	9	15	45	20	60	90	150	30	90	180	300	60	240
+2c-e	2C-E	Eternity|Aquarust	Psychedelic|Hallucinogen	ORAL	mg	6	15	90	60	120	180	300	120	180	360	600	360	1440
+2c-g	2C-G		Psychedelic	ORAL	mg	22.5	30	120	0	0	0	0	0	0	1080	1800	60	4320
+2c-i	2C-I	Smiles	Psychedelic	ORAL	mg	6	20	90	30	60	180	300	60	120	360	600	240	720
+2c-ip	2C-iP		Psychedelic|Hallucinogen	ORAL	mg	10	45	90	0	0	0	0	0	0	720	960	240	480
+2c-n	2C-N	4-Nitro-2,5-dimethoxyphenethylamine	Psychedelic	ORAL	mg	100	15	45	0	0	0	0	0	0	240	360	120	240
+2c-p	2C-P	2cp	Psychedelic|Hallucinogen	ORAL	mg	3	60	180	120	240	240	480	180	360	600	1200	480	2880
+2c-t	2C-T	Tesseract	Psychedelic|Hallucinogen	ORAL	mg	40	15	60	0	0	30	115	60	120	180	360	60	240
+2c-t-2	2C-T-2	Rosy	Psychedelic|Entactogen (mild)	ORAL	mg	6.5	30	60	0	0	150	300	60	120	300	600	120	240
+2c-t-21	2C-T-21	Aurora	Psychedelic|Hallucinogen	ORAL	mg	4	30	90	0	0	180	240	120	180	420	720	120	240
+2c-t-4	2C-T-4	T-4	Psychedelic	ORAL	mg	7.5	30	120	0	0	0	0	0	0	600	1080	240	480
+2c-t-7	2C-T-7	Blue Mystic|Beautiful|7th Heaven|T7	Psychedelic|Entactogen	ORAL	mg	9	60	90	10	30	180	300	60	180	360	600	120	480
+2m2b	2M2B	tert-Amyl alcohol|Amylene hydrate|TAA	Depressant	ORAL	mL	2.75	10	50	0	0	360	480	240	360	480	840	120	360
+3-4-ctmp	3-4-CTMP		Phenidate	ORAL	mg	3	60	120	0	0	0	0	0	0	360	1080	120	1440
+3-cmc	3-CMC	Clophedrone	Stimulant|Entactogen	ORAL	mg	45	10	30	20	60	60	120	60	120	120	300	180	720
+3-fa	3-FA	PAL-353	Stimulant|Entactogen (mild)	ORAL	mg	12.5	20	60	30	60	120	180	60	90	240	360	120	360
+3-fea	3-FEA		Entactogen|Stimulant	ORAL	mg	25	20	50	30	60	90	150	120	180	240	360	60	720
+3-fma	3-FMA		Amphetamine	ORAL	mg	15	20	60	30	60	120	240	60	180	180	420	360	720
+3-fpm	3-FPM	PAL-593|3-FPH|3F-Phenmetrazine	Stimulant	ORAL	mg	17.5	20	40	0	0	0	0	0	0	240	360	30	90
+3-ho-pce	3-HO-PCE	3-OH-PCE|3-Hydroxy PCE|Hydroxyeticyclidine	Dissociative|Hallucinogen	ORAL	mg	3.5	20	40	0	0	0	0	0	0	180	240	120	120
+3-ho-pcp	3-HO-PCP	3-OH-PCP|Hydroxyphencyclidine	Dissociative|Hallucinogen	ORAL	mg	1.5	20	40	60	90	0	0	0	0	300	420	120	120
+3-me-pcpy	3-Me-PCPy	M3ppy|Tolicyclidine	Dissociative|Stimulant	ORAL	mg	6	30	60	30	120	120	180	60	120	240	480	360	1440
+3-mec	3-MEC	3-MeEC	Stimulant|Entactogen	ORAL	mg	75	45	90	0	0	0	0	0	0	120	300	120	300
+3-meo-pce	3-MeO-PCE	Methoxieticyclidine	Dissociative|Hallucinogen	ORAL	mg	4	30	90	60	120	120	180	60	120	240	480	240	2880
+3-meo-pcmo	3-MeO-PCMo	PCMo	Dissociative	ORAL	mg	65	30	60	0	0	120	180	60	120	300	360	120	180
+3-meo-pcp	3-MeO-PCP	3-MeO	Dissociative|Hallucinogen	ORAL	mg	3	30	90	45	120	120	180	60	120	240	480	240	2880
+3-meo-pcpr	3-MeO-PCPr	3-Methoxyphencyclidine propylamino	Dissociative|Hallucinogen|Stimulant (mild)	ORAL	mg	6.5	15	30	0	0	0	0	0	0	180	240	0	0
+3-meo-pcpy	3-MeO-PCPy		Dissociative|Hallucinogen	ORAL	mg	3	15	45	0	0	0	0	0	0	180	300	0	0
+3-mmc	3-MMC	Metaphedrone|3M|meow|mcat|3-meph|3-mephedrone	Stimulant|Entactogen	ORAL	mg	50	10	30	30	60	120	180	60	90	240	360	120	240
+3-oh-phenazepam	3-OH-Phenazepam		1,4-Benzodiazepine	ORAL	mg	0.75	30	90	0	0	0	0	0	0	600	1440	120	1440
+3c-e	3C-E	3C-Escaline	Psychedelic|Stimulant|Hallucinogen	ORAL	mg	30	60	120	0	0	240	480	180	360	600	960	180	360
+3c-p	3C-P	3C-Proscaline	Psychedelic|Stimulant	ORAL	mg	15	60	120	0	0	240	480	180	360	600	960	180	360
+4-aco-dalt	4-AcO-DALT		Other	ORAL	mg	45	30	90	0	0	0	0	0	0	300	540	60	480
+4-aco-det	4-AcO-DET	Ethacetin|Ethylacybin|4-Acetoxy-DET	Psychedelic	ORAL	mg	10	20	60	60	90	90	180	60	120	240	420	120	240
+4-aco-dipt	4-AcO-DiPT	4-Acetoxy-DiPT|Ipracetin|Iprocetyl|Aces|4-Ace	Psychedelic|Hallucinogen	ORAL	mg	7.5	15	40	20	40	90	120	60	90	180	240	120	360
+4-aco-dmt	4-AcO-DMT	Psilacetin|O-Acetylpsilocin|Synthetic mushrooms	Psychedelic	ORAL	mg	10	20	40	30	75	120	210	60	120	240	420	120	240
+4-aco-met	4-AcO-MET		Psychedelic	ORAL	mg	11.5	20	40	30	60	60	120	120	240	240	360	120	720
+4-aco-mipt	4-AcO-MiPT	Mipracetin|O-Acetylmiprocin	Psychedelic	ORAL	mg	12.5	15	45	60	120	90	180	60	120	240	480	120	240
+4-benzylpiperidine	4-Benzylpiperidine	4-PMPD	Stimulant	ORAL	mg	100	10	45	0	0	0	0	0	0	120	300	0	0
+4-emc	4-EMC		Stimulant|Entactogen	ORAL	mg	75	20	60	0	0	0	0	0	0	180	300	120	480
+4-fa	4-FA	4-FMP|PAL-303|Flux|para-Fluoroamphetamine|PFA	Stimulant|Entactogen	ORAL	mg	70	20	40	30	75	150	210	120	180	300	480	360	720
+4-fea	4-FEA	p-Fluoroethamphetamine|para-Fluoroethamphetamine	Stimulant|Entactogen	ORAL	mg	37.5	40	60	0	0	0	0	0	0	240	360	60	720
+4-fma	4-FMA	para-Fluoromethamphetamine	Stimulant|Entactogen	ORAL	mg	32.5	20	40	20	40	120	300	60	120	240	480	180	720
+4-fpp	4-FPP	pFPP|Fluoperazine|Flipiperazine|para-Fluorophenylpiperazine	Stimulant (mild)|Entactogen	ORAL	mg	30	15	45	0	0	0	0	0	0	240	480	0	0
+4-ho-det	4-HO-DET	Ethocin|CZ-74	Psychedelic	ORAL	mg	12.5	20	45	30	60	150	210	90	120	300	420	60	240
+4-ho-dipt	4-HO-DiPT	Iprocin	Psychedelic	ORAL	mg	6.5	15	30	20	40	60	90	30	60	120	240	60	240
+4-ho-dpt	4-HO-DPT		Tryptamine	ORAL	mg	37.5	45	60	60	120	120	180	60	120	300	480	0	0
+4-ho-ept	4-HO-EPT	Eprocin	Psychedelic|Hallucinogen	ORAL	mg	15	30	60	0	0	60	120	60	120	180	420	0	0
+4-ho-met	4-HO-MET	Metocin|Methylcybin|Colour	Psychedelic	ORAL	mg	10	15	40	30	60	120	180	60	90	240	360	120	720
+4-ho-mipt	4-HO-MiPT		Psychedelic	ORAL	mg	11.5	15	45	20	60	90	150	60	120	240	360	120	720
+4-ho-mpmi	4-HO-MPMI		Tryptamine	ORAL	mg	1.5	15	60	0	0	0	0	0	0	360	480	0	0
+4-ho-mpt	4-HO-MPT	Meprocin	Psychedelic	ORAL	mg	7.5	20	60	60	120	120	180	60	120	300	420	120	720
+4-meo-mipt	4-MeO-MiPT		Psychedelic|Hallucinogen	ORAL	mg	10	20	60	0	0	0	0	0	0	180	420	60	240
+4-meo-pcp	4-MeO-PCP	Methoxydine|4-Methoxy-PCP	Dissociative|Hallucinogen	ORAL	mg	50	45	120	60	120	180	420	360	600	720	1200	360	720
+4-methylaminorex	4-Methylaminorex		Aminorex	ORAL	mg	3	5	15	0	0	0	0	0	0	840	1080	60	1440
+4-methylmethylphenidate	4-Methylmethylphenidate		Stimulant	ORAL	mg	32.5	30	30	0	0	0	0	0	0	360	360	0	0
+4f-eph	4F-EPH	4-Fluoroethylphenidate|4-FEPH|4F-TEP	Stimulant	ORAL	mg	7.5	10	25	0	0	0	0	0	0	300	360	240	720
+4f-mph	4f-MPH		Phenidate	ORAL	mg	7.5	30	60	0	0	120	240	60	120	240	480	300	600
+5-apb	5-APB	Benzofury	Entactogen|Stimulant|Psychedelic (mild)	ORAL	mg	40	20	60	45	90	120	240	90	180	300	480	360	2880
+5-apdb	5-APDB		Benzofuran	ORAL	mg	62.5	20	60	0	0	0	0	0	0	240	480	0	0
+5-bromo-dmt	5-Bromo-DMT	5-Br-DMT|SpongeBob DMT|Sea DMT	Psychedelic|Sedative	INHALED	mg	17.5	1	2	0	0	0	0	0	0	15	90	0	0
+5-hydroxytryptophan	5-Hydroxytryptophan		Other	ORAL	mg	75	30	60	0	0	0	0	0	0	240	360	0	0
+5-it	5-IT		Indole	ORAL	mg	50	90	120	0	0	0	0	0	0	480	720	60	2880
+5-mapb	5-MAPB		Entactogen|Stimulant	ORAL	mg	35	20	60	45	90	120	240	90	180	300	480	360	2880
+5-mapdb	5-MAPDB		Entactogen|Stimulant (mild)	ORAL	mg	62.5	45	70	0	0	0	0	0	0	300	480	120	240
+5-meo-dalt	5-MeO-DALT	Foxtrot	Psychedelic	INHALED	mg	7.5	0.25	0.5	0.25	0.5	1	5	5	10	15	20	5	10
+5-meo-dibf	5-MeO-DiBF	5-MeO-DiPBF	Psychedelic|Hallucinogen	ORAL	mg	15	20	90	0	0	0	0	0	0	480	720	60	720
+5-meo-dipt	5-MeO-DiPT	Foxy|Foxy Methoxy	Psychedelic|Entactogen|Stimulant	ORAL	mg	6.5	20	40	10	50	120	300	180	300	240	480	120	180
+5-meo-dmt	5-MeO-DMT	The God Molecule|Toad|Jaguar|O-methylbufotenin|Mebufotenin|Five-methoxy|The Power|Bufo	Psychedelic|Atypical Hallucinogen|Entheogen	ORAL	mg	4	1	5	0	0	0	0	0	0	900	2700	0	0
+5-meo-dpt	5-MeO-DPT	O-methyl-N,N-dipropylserotonin|O-Me-DiPS	Psychedelic|Hallucinogen	ORAL	mg	3	30	60	0	0	0	0	0	0	120	300	60	120
+5-meo-mipt	5-MeO-MiPT	Moxy	Psychedelic|Entactogen	ORAL	mg	3.5	15	40	15	60	60	180	60	180	240	480	120	240
+5-meo-nipt	5-MeO-NiPT		Tryptamine	ORAL	mg	11.5	30	60	0	0	0	0	0	0	240	360	60	960
+5f-akb48	5f-Akb48		Cannabinoid (synthetic)	INHALED	µg	750	0.333	0.333	0	0	0	0	0	0	120	120	0	0
+5f-pb-22	5f-PB-22		Cannabinoid (synthetic)	ORAL	mg	2	5	10	0	0	0	0	0	0	60	90	30	60
+6-apb	6-APB	Benzofury	Entactogen|Stimulant|Psychedelic (mild)	ORAL	mg	37.5	30	60	60	120	180	240	120	180	420	600	360	2880
+6-apdb	6-APDB	4-Desoxy-MDA|EMA-3	Entactogen|Stimulant	ORAL	mg	35	30	60	30	60	120	180	120	180	360	480	0	0
+6-eapb	6-EAPB		Benzofuran	ORAL	mg	62.5	20	40	0	0	0	0	0	0	240	420	60	600
+6-mddm	6-Mddm		Morphinan	ORAL	µg	125	1	15	0	0	0	0	0	0	240	360	60	600
+a-php	A-PHP	alpha-PHP|PV-7|PV7	Stimulant	ORAL	mg	7.5	2	20	0	0	60	150	60	300	120	480	60	2880
+a-pvp	A-PVP	Flakka|Gravel|O-2387	Stimulant	ORAL	mg	6.5	2	20	15	60	60	120	60	240	120	360	240	720
+acetildenafil	Acetildenafil	Hongdenafil	Not psychoactive	ORAL	mg	10	10	45	0	0	0	0	0	0	180	420	0	0
+acetylfentanyl	Acetylfentanyl	Acetyl Fentanyl|Desmethyl Fentanyl	Opioid|Depressant	ORAL	µg	2	5	20	0	0	0	0	0	0	60	240	60	480
+acrylfentanyl	Acrylfentanyl	Acryloylfentanyl	Opioid|Depressant	ORAL	µg	8.75	10	45	0	0	0	0	0	0	180	300	60	960
+adinazolam	Adinazolam	Deracyn|U-41,123|U-41123|Adinazolamum	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	10	10	25	0	0	0	0	0	0	120	300	60	960
+adrafinil	Adrafinil	Olmifon|CRL 40028	Stimulant|Eugeroic|Nootropic	ORAL	mg	175	45	120	45	60	270	360	60	180	360	720	60	360
+afloqualone	Afloqualone	Arofuto|HQ-495|Aroft	Depressant|GABAergic|Sedative	ORAL	mg	62.5	60	60	0	0	0	0	0	0	180	300	60	180
+ah-7921	AH-7921		Benzamide	ORAL	mg	7.5	15	45	0	0	0	0	0	0	360	480	0	0
+al-lad	AL-LAD	6-allyl-6-nor-LSD|N-allyl-nor-LSD	Psychedelic	ORAL	µg	47.5	20	60	30	60	150	300	120	180	420	600	120	1080
+ald-52	ALD-52	1-Acetyl-LSD|1A-LSD|1A-LAD|Orange Sunshine (historical misnomer)	Psychedelic|Hallucinogen	ORAL	µg	50	20	40	60	120	180	300	180	300	480	840	240	1440
+aleph	ALEPH	DOT|ALEPH-1|para-DOT	Psychedelic|Stimulant|Hallucinogen	ORAL	mg	3	30	90	0	0	0	0	0	0	300	600	60	1440
+aleph-2	ALEPH-2	4-Ethylthio-2,5-dimethoxyamphetamine	Psychedelic|Stimulant|Hallucinogen	ORAL	mg	4	40	120	0	0	0	0	0	0	360	1080	720	1440
+allobarbital	Allobarbital		Barbiturate	ORAL	mg	750	15	30	0	0	0	0	0	0	360	600	60	720
+allylescaline	Allylescaline	AL|Allylmescaline	Psychedelic|Hallucinogen	ORAL	mg	25	45	240	0	0	60	75	0	0	480	720	60	960
+alpha-pcyp	alpha-PCYP	α-PCYP|alpha-PyrrolidinoCyclohexanoPhenone|α-PyrrolidinoCyclohexanoPhenone	Stimulant	ORAL	mg	7.5	30	60	0	0	120	240	0	0	240	360	0	0
+alprazolam	Alprazolam	Xanax|Xannies|Zannies|Bars|Xanbars|Xans|Z-bars|Handlebars	Depressant|Anxiolytic|Sedative|Muscle Relaxant	ORAL	mg	0.375	20	40	60	120	120	240	120	360	300	480	360	1440
+aminorex	Aminorex	Menocil|Apiquel|McN-742	Stimulant	ORAL	mg	2	10	30	0	0	0	0	0	0	240	480	0	0
+amobarbital	Amobarbital	Amytal|Sodium Amytal|Amylobarbitone|Blue heavens|Blue velvet|Blue devils|Blues|Blue angels	Depressant|Sedative|GABAergic|Anxiolytic	ORAL	mg	62.5	10	30	0	0	0	0	0	0	300	540	120	720
+amphetamine	Amphetamine	Speed|Pep|Adderall|Dexedrine|Bennies|Dexies	Stimulant	ORAL	mg	10	20	60	60	120	120	240	60	120	240	480	120	1440
+amt	AMT	Indopan|IT-290|Spirals|IT-403|U-14,164E|3-(2-aminopropyl)indole|3-IT	Psychedelic|Stimulant|Entactogen	ORAL	mg	17.5	60	180	30	90	180	420	180	300	420	780	120	480
+aniracetam	Aniracetam	Draganon|Sarpul|Ampamet|Memodrin|Referan|1-p-anisoyl-2-pyrrolidinone	Nootropic	ORAL	mg	850	45	90	0	0	0	0	0	0	180	300	0	0
+armodafinil	Armodafinil	Nuvigil|Waklert|Artvigil|R-Modawake|Neoresotyl	Eugeroic|Stimulant|Nootropic	ORAL	mg	70	20	60	60	150	240	420	120	300	480	900	120	720
+atomoxetine	Atomoxetine		Other	ORAL	mg	14	15	45	0	0	0	0	0	0	480	720	120	1440
+baclofen	Baclofen	Lioresal|Gablofen|Kemstro|Liofen|Fleqsuvy|Ozobax|Lyvispah	Depressant|GABAergic|Anxiolytic|Muscle Relaxant	ORAL	mg	12.5	15	75	60	90	60	120	90	150	480	840	360	720
+barbital	Barbital		Barbiturate	ORAL	mg	810	15	30	0	0	0	0	0	0	360	720	0	0
+bentazepam	Bentazepam		Thienodiazepine	ORAL	mg	22.5	15	45	0	0	0	0	0	0	180	360	60	480
+benzydamine	Benzydamine	Tantum Verde|Difflam|Benflogin|Andole|Tantum Rosa	Deliriant|Stimulant|Hallucinogen	ORAL	mg	375	15	60	0	0	0	0	0	0	240	480	120	2880
+bk-2c-b	bk-2c-B		Psychedelic|Hallucinogen	ORAL	mg	115	20	70	0	0	0	0	0	0	600	2400	0	0
+bod	BOD		2C-X	ORAL	mg	17.5	60	120	0	0	0	0	0	0	480	840	180	360
+bromantane	Bromantane	Bromantan|Ladasten|Adamantylbromphenylamine	Stimulant|Anxiolytic|Nootropic	ORAL	mg	30	30	60	0	0	120	240	0	0	360	600	0	0
+bromazepam	Bromazepam	Lexotanil|Lectopam|Lexotan|Lexomil|Lexilium|Lexaurin|Brazepam|Rekotnil	Depressant|Anxiolytic|Sedative	ORAL	mg	2.25	14	15	15	120	120	720	30	60	360	900	720	1320
+bromazolam	Bromazolam	Brom|Bromaz|XLI-268	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	0.75	15	45	0	0	0	0	0	0	300	480	60	720
+bromo-dragonfly	Bromo-DragonFLY	DOB-DragonFLY|B-DFLY|Dragonfly|3C-Bromo-Dragonfly|ABDF	Psychedelic|Hallucinogen	ORAL	µg	200	120	420	180	360	360	720	180	480	1440	5760	720	2160
+buprenorphine	Buprenorphine	Subutex|Suboxone|Buprenex|Temgesic|Bupe|Subs|Sobos|Strips	Opioid|Depressant	ORAL	mg	0.3	30	60	0	0	60	240	0	0	480	4320	0	0
+buspirone	Buspirone		Other	ORAL	mg	11.25	0	0	0	0	2400	5400	0	0	30	150	0	0
+butylone	Butylone	βk-MBDB|B1|bk-MBDB	Stimulant|Entactogen	ORAL	mg	50	15	60	0	0	60	120	60	120	180	300	240	720
+bzp	BZP	A2|Legal X|Pep X|Party pills	Stimulant	ORAL	mg	55	30	45	0	0	0	0	0	0	240	360	120	240
+camazepam	Camazepam		1,4-Benzodiazepine	ORAL	mg	15	45	90	0	0	0	0	0	0	480	720	60	720
+canket	Canket	2F-NENDCK|2'-Fluoro-2-Oxo-PCE|2-FXE	Dissociative|Hallucinogen	ORAL	mg	17.5	15	35	20	40	50	80	0	0	90	150	0	0
+cannabis	Cannabis	Marijuana|Weed|Pot|THC|Mary Jane|Herb|Ganja|Bud	Cannabinoid|Hallucinogen (mild)	ORAL	mg	3	20	60	30	60	60	120	240	360	240	600	360	720
+changa	Changa		Other	ORAL	mg	10	0	2	0	0	0	0	0	0	6	12	60	2160
+chloral-betaine	Chloral-Betaine		Alcohol	ORAL	mg	187.5	15	30	0	0	0	0	0	0	180	420	120	480
+chloral-hydrate	Chloral Hydrate	Mickey Finn|Knockout Drops|Noctec|Aquachloral|Somnote|Welldorm|Somnos	Depressant|Sedative|GABAergic	ORAL	mg	200	20	60	0	0	0	0	0	0	300	600	120	360
+choline-bitartrate	Choline Bitartrate	Choline|Vitamin B4	Nootropic	ORAL	mg	175	45	75	15	30	120	240	60	120	240	480	120	480
+cinolazepam	Cinolazepam		1,4-Benzodiazepine	ORAL	mg	20	30	90	0	0	0	0	0	0	480	720	720	1200
+citicoline	Citicoline	CDP-choline|Cytidine diphosphate choline	Nootropic	ORAL	mg	175	60	120	120	180	150	210	1800	2400	3480	4440	2400	3600
+clobazam	Clobazam	Onfi|Sympazan|Frisium|Urbanol|Castilium|Urbanyl|Urbadan	Depressant|Anticonvulsant|Anxiolytic	ORAL	mg	7.5	20	40	0	0	0	0	0	0	360	720	60	720
+clomethiazole	Clomethiazole		Other	ORAL	mg	125	15	40	0	0	0	0	0	0	300	480	60	960
+clonazepam	Clonazepam	Klonopin|Rivotril|K-Pin|Pin	Depressant|Anxiolytic|Anticonvulsant|GABAergic	ORAL	mg	0.375	20	60	0	0	120	240	180	360	480	720	480	2880
+clonazolam	Clonazolam		Depressant|Sedative|Anxiolytic|GABAergic	ORAL	µg	125	10	30	0	0	0	0	0	0	360	600	60	720
+clonidine	Clonidine		Other	ORAL	µg	37.5	15	45	0	0	60	90	360	480	360	480	0	0
+cloniprazepam	Cloniprazepam		1,4-Benzodiazepine	ORAL	mg	0.75	15	45	0	0	0	0	0	0	360	540	60	480
+clorazepate	Clorazepate		1,4-Benzodiazepine	ORAL	mg	7.5	20	80	0	0	0	0	0	0	480	720	60	480
+clotiazepam	Clotiazepam		Thienodiazepine	ORAL	mg	3.75	10	30	0	0	0	0	0	0	240	480	240	480
+cloxazolam	Cloxazolam		Benzodiazepine	ORAL	mg	2.25	15	45	0	0	0	0	0	0	420	720	240	720
+cocaine	Cocaine	Coke|Blow|White|Snow|Crack|Yayo|Girl|Nose Candy	Stimulant	ORAL	mg	44	30	40	40	50	60	180	10	25	120	240	60	180
+codeine	Codeine	Lean|Purple Drank|Syrup	Opioid|Depressant	ORAL	mg	75	30	45	60	120	180	300	120	240	180	360	60	720
+coluracetam	Coluracetam	BCI-540|MKC-231	Nootropic|Stimulant (mild)	ORAL	mg	4	15	30	0	0	0	0	0	0	180	360	60	240
+crl-40-940	CRL-40-940		Diphenylmethanethiol	ORAL	mg	30	30	45	0	0	0	0	0	0	360	720	60	480
+crl-40-941	CRL-40-941		Diphenylmethanethiol	ORAL	mg	75	30	90	0	0	0	0	0	0	360	840	60	600
+cyclazodone	Cyclazodone	Cyclopropylpemoline|Cyclazadone	Stimulant	ORAL	mg	10	20	45	0	0	0	0	0	0	300	420	0	0
+cyclo-methiodrone	Cyclo-Methiodrone		Cathinone (substituted)	ORAL	mg	37.5	25	45	0	0	0	0	0	0	180	300	0	0
+cyclobenzaprine	Cyclobenzaprine		Other	ORAL	mg	3.5	15	45	0	0	0	0	0	0	360	720	60	360
+cyclopropylmescaline	Cyclopropylmescaline		Scaline	ORAL	mg	55	10	30	0	0	0	0	0	0	720	1080	360	480
+d2pm	D2PM	Head Candy|NRG-3|Benzofury	Stimulant	ORAL	mg	17.5	20	30	0	0	0	0	0	0	120	300	60	360
+dalt	DALT		Tryptamine	ORAL	mg	30	15	45	0	0	0	0	0	0	180	360	60	240
+dehydroxyfluorafinil	Dehydroxyfluorafinil	N-Methylbisfluoromodafinil|Modafiendz|Fiendz	Nootropic|Eugeroic|Stimulant	ORAL	mg	75	30	60	0	0	0	0	0	0	300	480	120	1440
+delorazepam	Delorazepam	Chlordesmethyldiazepam|Nordiclazepam|EN|Dadumir	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	0.375	30	60	0	0	0	0	0	0	720	960	4320	4320
+deschloroetizolam	Deschloroetizolam	Etizolam-2	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	2.5	15	30	30	60	180	240	180	240	480	600	180	360
+deschloroketamine	Deschloroketamine	DCK|2'-Oxo-PCM|O-PCM|DXE	Dissociative|Hallucinogen	ORAL	mg	15	10	30	30	60	90	150	60	120	240	360	180	1440
+desmethylflunitrazepam	Desmethylflunitrazepam	Norflunitrazepam|Fonazepam|Ro05-4435|N-desmethylflunitrazepam	Sedative|Anxiolytic|GABAergic|Depressant	ORAL	mg	0.75	30	60	0	0	0	0	0	0	300	600	120	720
+desomorphine	Desomorphine	Krokodil|Krok|Crocodile|Croc|Permonid	Opioid|Sedative|Depressant	ORAL	mg	12.5	15	90	0	0	0	0	0	0	180	240	0	0
+desoxypipradrol	Desoxypipradrol	2-DPMP|Ivory Wave|Purple Wave|VanillaSky|Pippy	Stimulant	ORAL	mg	1.125	60	120	0	0	540	1800	360	2400	960	4320	60	4320
+det	DET	Diethyltryptamine|T-9	Psychedelic|Hallucinogen	ORAL	mg	8.5	30	90	0	0	120	240	0	0	120	240	120	480
+dexmethylphenidate	Dexmethylphenidate	Focalin|d-MPH|Attenade	Stimulant	ORAL	mg	15	30	60	20	45	60	120	45	60	180	300	120	360
+dextroamphetamine	Dextroamphetamine	Dexamphetamine|Dex|Dexies|Dexedrine|Attentin|Zenzedi	Stimulant	ORAL	mg	6.875	15	30	30	60	150	240	120	180	360	480	180	360
+dextromethorphan	Dextromethorphan	DXM	Dissociative|Hallucinogen	ORAL	mg	137.5	30	120	60	120	180	360	120	240	360	720	240	1440
+dextropropoxyphene	Dextropropoxyphene	Propoxyphene|Darvon|Darvocet|Co-proxamol	Opioid|Depressant	ORAL	mg	47.5	20	30	0	0	0	0	0	0	60	180	60	360
+diazepam	Diazepam	Diastat|Apaurin|Mother's Little Helper	Depressant|Anxiolytic|Sedative|Muscle Relaxant	ORAL	mg	3.75	20	60	0	0	0	0	0	0	600	1440	60	7200
+dichloropane	Dichloropane	RTI-111|O-401	Stimulant	ORAL	mg	12.5	10	30	0	0	0	0	0	0	120	240	60	360
+diclazepam	Diclazepam	Chlorodiazepam|2'-chloro-diazepam	Depressant|Anxiolytic|Sedative|Muscle Relaxant	ORAL	mg	0.75	15	90	0	0	0	0	0	0	480	720	60	1440
+dihydrocodeine	Dihydrocodeine	DHC|Drocode|Paracodeine|Parzone|DF-118|Remedeine|Paramol|Synalgos DC	Opioid|Sedative|Depressant	ORAL	mg	75	30	45	0	0	0	0	0	0	180	240	60	480
+dimemebfe	Dimemebfe		Tryptamine	ORAL	mg	37.5	10	40	0	0	0	0	0	0	240	360	0	0
+dimenhydrinate	Dimenhydrinate	Dramamine|Gravol|Dimate|Vomex A|Xamamina|Travelin|Dime|Dime tabs	Deliriant|Sedative|Depressant	ORAL	mg	87.5	30	90	45	90	60	240	120	360	180	600	120	1440
+diphenhydramine	Diphenhydramine	DPH|Benadryl|Nytol|Sominex|Unisom SleepMelts|ZzzQuil|Dimedrol	Deliriant|Hallucinogen	ORAL	mg	87.5	30	90	45	90	60	240	120	360	180	600	120	1440
+diphenidine	Diphenidine	DPD|DND|1,2-DEP	Dissociative|Hallucinogen	ORAL	mg	67.5	15	30	0	0	0	0	0	0	120	300	240	1440
+dipt	DiPT		Psychedelic|Hallucinogen	ORAL	mg	20	30	60	0	0	60	120	0	0	180	360	120	240
+dmt	DMT	Dimitri|Spirit Molecule|Businessman's Trip|Businessman's Special|Fantasia|N,N-DMT	Psychedelic|Hallucinogen	ORAL	mg	11.5	20	60	20	40	120	180	60	240	240	480	60	480
+dmxe	DMXE	3D-MXE|Warm-K|3-Me-2'-oxo-PCE	Dissociative|Hallucinogen	INSUFFLATED	mg	12.5	5	15	30	90	60	180	60	120	120	300	240	1440
+dob	DOB	Brolamfetamine|Bromo-DMA|Dimethoxybromoamphetamine	Psychedelic|Stimulant|Hallucinogen	ORAL	mg	0.475	30	90	120	240	360	600	240	480	840	1440	240	960
+doc	DOC		Psychedelic|Stimulant|Hallucinogen	ORAL	mg	1.25	60	120	120	180	360	720	120	480	720	1440	360	1440
+doet	DOET	DOE|Hecate|DMEA	Psychedelic|Stimulant	ORAL	mg	3	60	180	60	180	60	120	120	300	720	1800	720	4320
+doi	DOI		Psychedelic|Hallucinogen	ORAL	mg	0.75	60	120	90	180	0	0	0	0	960	1440	60	1440
+doip	Doip		DOx	ORAL	µg	1150	45	120	0	0	0	0	0	0	1080	1800	60	2880
+dom	DOM	STP|Serenity, Tranquility, and Peace	Psychedelic|Stimulant	ORAL	mg	1.75	60	120	120	180	360	480	180	300	720	960	240	960
+don	DON		DOx	ORAL	mg	3	30	120	0	0	0	0	0	0	840	1320	720	1440
+dopr	Dopr		DOx	ORAL	mg	2.5	90	240	0	0	0	0	0	0	1080	1800	60	1440
+doxylamine	Doxylamine		Benzhydrol	ORAL	mg	137.5	20	30	0	0	0	0	0	0	360	480	60	360
+dpt	DPT	The Light	Psychedelic|Hallucinogen	ORAL	mg	87.5	20	60	0	0	0	0	0	0	120	240	120	180
+ephedrine	Ephedrine	Ma huang|Isofedrol	Stimulant	ORAL	mg	12.5	15	90	0	0	0	0	0	0	120	300	120	240
+ephenidine	Ephenidine	NEDPA|EPE	Dissociative|Hallucinogen	ORAL	mg	80	10	30	0	0	120	240	0	0	300	420	60	360
+ephylone	Ephylone		Cathinone (substituted)	ORAL	mg	15	15	30	0	0	0	0	0	0	240	480	360	1440
+ept	EPT	Ethylpropyltryptamine	Psychedelic|Hallucinogen	ORAL	mg	62.5	20	60	0	0	0	0	0	0	120	240	60	360
+escaline	Escaline		Psychedelic|Hallucinogen	ORAL	mg	32.5	90	120	0	0	0	0	0	0	480	720	180	300
+estazolam	Estazolam		Triazolobenzodiazepine	ORAL	mg	0.75	30	60	0	0	0	0	0	0	420	720	120	1440
+eszopiclone	Eszopiclone	Lunesta|Eszop	Depressant|Hallucinogen	ORAL	mg	1.25	10	20	0	0	30	90	0	0	360	480	0	0
+et	ET		Tryptamine	ORAL	mg	90	60	120	0	0	0	0	0	0	300	600	60	1440
+eth-cat	ETH-CAT		Cathinone (substituted)	ORAL	mg	25	15	45	15	30	30	45	30	90	120	300	120	240
+eth-lad	ETH-LAD	N-Ethyl-nor-LSD	Psychedelic|Hallucinogen	ORAL	µg	40	20	40	45	90	240	360	120	240	480	720	480	2880
+ethchlorvynol	Ethchlorvynol		Alcohol	ORAL	mg	150	15	45	0	0	0	0	0	0	360	540	60	360
+ethylmorphine	Ethylmorphine	Codethyline|Dionine|Ethyl morphine	Opioid|Depressant	ORAL	mg	35	15	30	0	0	120	180	0	0	240	300	60	360
+ethylone	Ethylone	bk-MDEA|MDEC|3,4-MDEC	Stimulant|Entactogen	ORAL	mg	112.5	15	45	0	0	60	90	60	120	120	240	120	720
+ethylphenidate	Ethylphenidate		Stimulant	ORAL	mg	15	20	120	0	0	0	0	0	0	240	600	60	720
+etizolam	Etizolam	Etilaam|Etizest|Depas|Sedekopan|Pasaden|Etizex|Etiz|Etizzy	Depressant|Anxiolytic|Sedative|Muscle Relaxant	ORAL	mg	0.6	15	30	30	60	120	180	90	150	300	420	360	1440
+eutylone	Eutylone	bk-EBDB|N-ethylbutylone|euty	Stimulant|Entactogen	ORAL	mg	75	15	45	0	0	60	120	0	0	180	300	120	360
+f-phenibut	F-Phenibut		Depressant|Anxiolytic|GABAergic	ORAL	mg	75	20	60	0	0	0	0	0	0	360	480	0	0
+fasoracetam	Fasoracetam		Racetam	ORAL	mg	3.75	10	45	0	0	0	0	0	0	240	480	60	360
+fentanyl	Fentanyl	Fent|Fenty|Fetty|Apache|China Girl|China White|Dance Fever|Friend	Opioid|Sedative|Depressant	SUBLINGUAL	µg	15	15	30	0	0	0	0	0	0	60	240	0	0
+flmodafinil	Flmodafinil	Lauflumide|CRL-40,940|NLS-4	Eugeroic|Stimulant|Nootropic	ORAL	mg	75	30	60	0	0	240	480	0	0	480	720	0	0
+flualprazolam	Flualprazolam	Flualp|F-Alp|2'-Fluoro-Alprazolam	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	0.15	10	30	0	0	60	120	120	360	300	480	360	1440
+flubromazepam	Flubromazepam	Iso-flubromazepam (alternate isomer)	Depressant|Anxiolytic|GABAergic|Sedative	ORAL	mg	3	15	90	0	0	0	0	0	0	720	1080	2160	2160
+flubromazolam	Flubromazolam	JYI-73|Liquid Xanax	Depressant|Sedative|Anxiolytic|Muscle Relaxant	ORAL	µg	125	20	45	0	0	0	0	0	0	720	1080	360	1440
+fluclotizolam	Fluclotizolam		Depressant|Sedative|Anxiolytic|Muscle Relaxant	ORAL	µg	175	10	30	0	0	0	0	0	0	180	360	60	840
+flunitrazepam	Flunitrazepam	Rohypnol|Roofies|Roches|Ruffies|Circles|Forget Pill|La Rocha|Mexican Valium	Depressant|Sedative|Anxiolytic|GABAergic	ORAL	mg	0.6	15	30	0	0	0	0	0	0	240	480	120	1440
+flunitrazolam	Flunitrazolam	FNTZ|Flunazolam	Depressant|Anxiolytic|GABAergic|Sedative	ORAL	µg	55	20	40	0	0	60	120	120	240	240	480	60	720
+fluorolintane	Fluorolintane	2-FPPP|2-F-DPPy	Dissociative|Hallucinogen	ORAL	mg	87.5	15	45	0	0	0	0	0	0	180	360	120	360
+fluorophenibut	Fluorophenibut		Depressant|Anxiolytic|GABAergic	ORAL	mg	75	60	120	0	0	0	0	0	0	480	720	60	480
+flurazepam	Flurazepam	Dalmane|Dalmadorm	Sedative|Anxiolytic|Depressant|Muscle Relaxant	ORAL	mg	7.5	45	90	0	0	0	0	0	0	720	960	120	2880
+flutazolam	Flutazolam		Benzodiazepine	ORAL	mg	3.75	10	30	0	0	0	0	0	0	180	480	60	720
+flutoprazepam	Flutoprazepam	Restas|KB-509	Depressant|Sedative|Anxiolytic|Muscle Relaxant	ORAL	mg	0.75	15	45	0	0	0	0	0	0	720	960	1440	2160
+furanylfentanyl	Furanylfentanyl	Fu-F	Opioid|Depressant	INSUFFLATED	µg	300	1	10	0	0	0	0	0	0	60	180	60	180
+gabapentin	Gabapentin	Neurontin|Gralise|Gabarone|Gabbies	Depressant|Anticonvulsant|Anxiolytic|Sedative	ORAL	mg	400	30	120	0	0	120	180	0	0	360	600	60	360
+gbl	GBL	Blue Nitro|Renewtrient|Revivarant|gamma-BL|1,4-lactone|4-butyrolactone	Depressant	ORAL	mL	0.6	3	10	5	15	30	45	15	30	60	120	60	180
+ghb	GHB		Depressant|Sedative|GABAergic	ORAL	g	1	20	60	0	0	0	0	0	0	90	150	120	240
+glaucine	Glaucine		Other	ORAL	mg	75	45	90	0	0	0	0	0	0	360	480	60	480
+glutethimide	Glutethimide		Piperidine	ORAL	mg	250	30	45	0	0	0	0	0	0	120	480	60	720
+h-2c-b	H-2c-B		Psychedelic|Hallucinogen	ORAL	mg	32.5	30	50	0	0	0	0	0	0	420	600	60	720
+halazepam	Halazepam	Paxipam|Alapryl|Pacinone	Depressant|Anxiolytic|Sedative|Muscle Relaxant	ORAL	mg	15	15	45	0	0	0	0	0	0	480	840	720	2400
+haloperidol	Haloperidol		Other	ORAL	mg	0.625	30	60	0	0	0	0	0	0	720	2160	0	0
+hdep-28	HDEP-28		Phenidate	ORAL	mg	22.5	1	15	0	0	0	0	0	0	120	300	60	480
+heroin	Heroin	Diamorphine|Smack|Junk|Brown|Boy|Dope|Horse|Chiva	Opioid|Depressant|Sedative	ORAL	mg	6.5	60	90	0	0	0	0	0	0	180	360	60	1440
+hexedrone	Hexedrone	HEX|alpha-Methylamino-Caprophenone|MACP	Stimulant	ORAL	mg	60	15	30	0	0	0	0	0	0	60	240	60	720
+hexobarbital	Hexobarbital		Barbiturate	ORAL	mg	12.5	1	2	0	0	0	0	0	0	30	45	60	240
+hot-2	HOT-2		2C-X	ORAL	mg	11	20	40	0	0	0	0	0	0	300	720	60	720
+hot-7	HOT-7		2C-X	ORAL	mg	17.5	60	180	0	0	0	0	0	0	300	480	60	720
+hxe	HXE	Hydroxetamine|O-desmethyl Methoxetamine|3-hydroxy-2-oxo-PCE	Dissociative|Hallucinogen	ORAL	mg	45	20	60	30	60	120	240	180	360	180	480	60	720
+hydrocodone	Hydrocodone	Vicodin|Norco|Lortab|Lorcet|Zohydro ER|Hycodan|Vicoprofen|Hydro	Opioid|Depressant	ORAL	mg	6.5	10	30	0	0	0	0	0	0	240	360	60	720
+hydromorphone	Hydromorphone	Dilaudid|Dihydromorphinone|Palladone|Exalgo|Jurnista	Opioid|Sedative|Depressant	ORAL	mg	1.25	5	15	60	120	15	20	30	60	240	360	60	720
+hydroxyzine	Hydroxyzine	Atarax|Vistaril|Hyzine|Rezine|Vistaject|Ataraxoid	Anxiolytic|Depressant (mild)|Sedative (mild)	ORAL	mg	62.5	20	60	0	0	0	0	0	0	180	300	60	480
+ibuprofen	Ibuprofen		Other	ORAL	mg	600	60	60	0	0	0	0	0	0	240	360	0	0
+indapex	Indapex		Other	ORAL	mg	67.5	20	50	0	0	0	0	0	0	300	600	60	480
+isomethadone	Isomethadone		Opioid|Depressant	ORAL	mg	2	30	90	0	0	0	0	0	0	1800	2400	60	1440
+isopropylphenidate	Isopropylphenidate		Phenidate	ORAL	mg	8.5	30	30	0	0	0	0	0	0	180	360	60	480
+isoproscaline	Isoproscaline		Scaline	ORAL	mg	45	60	180	0	0	0	0	0	0	600	1200	60	720
+jwh-018	JWH-018	AM-678|Spice (component)	Cannabinoid	INHALED	mg	1.5	0.5	0.5	0	0	0	0	0	0	120	120	0	0
+jwh-073	JWH-073		Cannabinoid	INHALED	mg	4	0.5	0.5	0	0	0	0	0	0	120	120	0	0
+k-2c-b	K-2c-B		Other	ORAL	mg	55	20	70	0	0	0	0	0	0	480	720	60	720
+kanna	Kanna		Anxiolytic|Entactogen (mild)	ORAL	mg	375	30	90	0	0	0	0	0	0	180	360	60	480
+kava	Kava	Kava-kava|Awa|Ava|Yaqona|Sakau|Malok|Malogu|Waka	Anxiolytic|Sedative|GABAergic|Muscle Relaxant	ORAL	mg	60	20	30	0	0	180	180	0	0	180	360	540	1080
+ketamine	Ketamine	Ket|Kitty|Special K|Cat Tranquilizer|Ketaset|Ketalar|Ketanest|Vitamin K	Dissociative|Hallucinogen	ORAL	mg	75	10	30	5	20	45	90	120	180	120	240	120	720
+ketazolam	Ketazolam		Benzodiazepine	ORAL	mg	10	30	90	0	0	0	0	0	0	480	720	120	720
+kratom	Kratom	Ketum|Biak|Biak-Biak|Thang|Kakuam|Thom|Krathom|Ithang	Opioid|Stimulant (low doses)|Depressant (high doses)	ORAL	g	1	10	40	20	60	60	120	60	120	120	300	60	720
+lagochilus-inebrians	Lagochilus-Inebrians		Other	ORAL	mg	6	10	30	0	0	0	0	0	0	180	300	0	0
+lean	Lean	Purple Drank|Sizzurp|Drank|Syrup|Barre|Purple Stuff|Dirty Sprite|Texas Tea	Opioid|Depressant|Sedative	ORAL	mg	125	30	30	0	0	0	0	0	0	360	360	0	0
+librium	Librium		Benzodiazepine	ORAL	mg	7.5	20	40	0	0	0	0	0	0	360	600	60	840
+lisdexamfetamine	Lisdexamfetamine	Vyvanse|Elvanse|Tyvense|Lisdextroamphetamine	Stimulant	ORAL	mg	20	60	90	30	60	180	300	240	360	600	840	120	360
+loprazolam	Loprazolam		Benzodiazepine	ORAL	mg	0.375	30	50	0	0	0	0	0	0	360	600	60	480
+lorazepam	Lorazepam	Ativan|Temesta|Tavor|Orfidal|Lorsilan	Depressant|Anxiolytic|Sedative|GABAergic	ORAL	mg	0.3	5	30	0	0	60	180	240	480	240	480	0	0
+lormetazepam	Lormetazepam		1,4-Benzodiazepine	ORAL	mg	0.75	10	30	0	0	0	0	0	0	240	480	60	1440
+lsd	LSD	Lucy|Acid|Tabs|Blotter|Cid|LSD-25|Lysergide	Psychedelic	ORAL	µg	42.5	20	40	45	90	180	300	180	300	480	720	720	2880
+lsm-775	LSM-775	LSM|LA-Morph|Morpholine lysergamide|N-Morpholinyllysergamide	Psychedelic|Hallucinogen	ORAL	µg	625	25	45	0	0	0	0	0	0	480	780	60	960
+lsz	LSZ	LA-SS-Az|Lambda|Diazedine	Psychedelic	ORAL	µg	55	20	60	15	30	180	300	120	180	360	600	120	300
+mal	MAL	Methallylescaline	Psychedelic|Hallucinogen	ORAL	mg	20	20	60	30	90	180	300	120	240	360	720	240	480
+mbdb	MBDB		MDxx	ORAL	mg	165	30	120	0	0	0	0	0	0	180	480	60	720
+mbzp	Mbzp		Piperazine	ORAL	mg	65	30	45	0	0	0	0	0	0	240	360	120	240
+mda	MDA	Sally|Sass|Sass-a-frass|Tenamfetamine	Entactogen|Stimulant|Psychedelic	ORAL	mg	30	30	90	15	45	150	240	120	180	300	480	240	2880
+mdai	MDAI	Sparkle|Mindy	Entactogen|Stimulant	ORAL	mg	70	20	40	30	60	120	150	60	120	240	360	0	0
+mdea	MDEA	MDE|Eve	Entactogen|Stimulant	ORAL	mg	90	20	60	15	30	90	120	60	120	180	360	720	2880
+mdma	MDMA	Ecstasy|Molly|Mandy|Emma|MD|XTC|Adam|Beans	Entactogen|Stimulant|Psychedelic (mild)	ORAL	mg	55	20	70	30	60	120	210	60	120	180	360	120	1440
+mdoh	Mdoh		MDxx	ORAL	mg	110	20	40	0	0	0	0	0	0	240	360	60	360
+mdpa	Mdpa		Other	ORAL	mg	100	15	45	0	0	0	0	0	0	120	240	0	0
+mdphp	Mdphp		Pyrrolidinophenone	ORAL	mg	15	30	60	0	0	0	0	0	0	180	360	0	0
+mdpv	MDPV	Bath Salts|NRG-1|Monkey Dust|Super Coke|Magic	Stimulant|Entactogen (mild)	ORAL	mg	3.5	15	30	30	60	30	180	30	120	120	420	120	2880
+meai	Meai		Other	ORAL	mg	6.5	120	120	0	0	0	0	0	0	240	240	0	0
+meclonazepam	Meclonazepam		Depressant|Anxiolytic|Anticonvulsant|GABAergic	ORAL	mg	4.5	20	60	0	0	0	0	0	0	540	900	60	360
+medazepam	Medazepam	Nobrium|Rudotel|Ansilan|Azepamid|Raporan|Mezapam|Resmit|Rusedal	Depressant|GABAergic|Anxiolytic|Muscle Relaxant	ORAL	mg	7.5	30	120	0	0	0	0	0	0	480	960	60	10320
+memantine	Memantine	Namenda|Ebixa|Axura|Memaxa|Namenda XR|Namzaric|D-145|DMAA	Dissociative|Nootropic	ORAL	mg	20	30	90	0	0	0	0	0	0	720	4320	60	4320
+mephedrone	Mephedrone		Stimulant|Entactogen	ORAL	mg	32.5	15	45	15	30	45	90	30	90	120	300	120	240
+mephenaqualone	Mephenaqualone		Quinazolinone	ORAL	mg	1	30	40	5	10	120	240	600	900	900	1200	360	720
+mescaline	Mescaline	Peyote|San Pedro|Cactus|Buttons	Psychedelic|Hallucinogen	ORAL	mg	150	60	180	60	120	114	240	120	180	360	720	180	300
+met	MET	Methylethyltryptamine	Psychedelic|Hallucinogen	ORAL	mg	90	60	120	30	60	90	150	60	180	240	360	360	1440
+metaxalone	Metaxalone		Other	ORAL	mg	600	15	45	0	0	0	0	0	0	240	480	60	480
+methadone	Methadone	Dolophine|Methadose|Physeptone|Amidone|Polamidon|Fizzies|Wafers|Biscuits	Opioid|Depressant	ORAL	mg	3.5	20	90	120	240	240	360	240	360	600	1140	60	1440
+methallylescaline	Methallylescaline		Hallucinogen|Psychedelic	ORAL	mg	15	20	60	30	90	180	300	120	240	360	720	180	300
+methamnetamine	Methamnetamine		Amphetamine	ORAL	mg	70	10	30	0	0	0	0	0	0	180	360	60	360
+methaqualone	Methaqualone	Quaalude|Sopor|Mandrax|Parest|Ludes|714s|Lemmon 714|Rorer 714	Depressant|Sedative|Anxiolytic|Muscle Relaxant	ORAL	mg	112.5	20	45	0	0	120	240	60	120	240	480	120	1440
+methcathinone	Methcathinone	Ephedrone|Methcat|Cat|Jeff|MC|M-Kat|Kat|Intash	Stimulant	ORAL	mg	75	30	45	0	0	0	0	0	0	240	360	0	0
+methiopropamine	Methiopropamine	MPA|Blow	Stimulant	ORAL	mg	20	30	60	15	60	120	240	120	180	360	600	60	120
+methoxetamine	Methoxetamine	MXE|Mexxy	Dissociative|Hallucinogen	ORAL	mg	17.5	15	30	45	90	90	150	60	90	240	360	360	2880
+methoxphenidine	Methoxphenidine		Diarylethylamine (substituted)	ORAL	mg	62.5	30	60	0	0	0	0	0	0	360	480	60	180
+methoxyketamine	Methoxyketamine		Dissociative|Hallucinogen	INSUFFLATED	mg	37.5	10	20	0	0	0	0	0	0	60	120	120	240
+methylnaphthidate	Methylnaphthidate	HDMP-28|Methylnapthidate	Stimulant	ORAL	mg	12.5	1	10	0	0	90	120	90	120	120	300	60	480
+methylone	Methylone	bk-MDMA|M1|MDMC|beta-keto-MDMA	Stimulant|Entactogen	ORAL	mg	105	15	45	15	45	60	90	60	90	150	240	360	1440
+methylphenidate	Methylphenidate	Ritalin|Concerta|Methylin|Vitamin R|R-ball|Skippy|Pineapple|Kibbles and bits	Stimulant	ORAL	mg	10	30	60	20	45	60	90	45	60	180	240	120	360
+metizolam	Metizolam	Desmethyletizolam	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	1.5	30	90	0	0	0	0	0	0	300	480	600	1800
+mexazolam	Mexazolam		Benzodiazepine	ORAL	mg	0.375	5	45	0	0	0	0	0	0	240	480	60	720
+mexedrone	Mexedrone	4-MMC-MeO	Stimulant|Entactogen	ORAL	mg	112.5	30	60	0	0	0	0	0	0	60	180	120	360
+midazolam	Midazolam	Versed|Hypnovel|Dormicum	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	3	30	60	30	60	60	120	60	120	120	240	60	720
+mipla	MiPLA	Lamide	Psychedelic	ORAL	µg	125	20	40	45	90	60	120	60	120	240	360	0	0
+mipt	MiPT		Tryptamine	ORAL	mg	7.5	30	45	0	0	0	0	0	0	120	300	60	360
+moclobemide	Moclobemide	Aurorix|Manerix|Depnil|Clobemix|Amira|Mobemid|Moclamine|RIMA	Antidepressant	ORAL	mg	150	30	90	0	0	0	0	0	0	120	360	0	0
+modafinil	Modafinil	Provigil|Alertec|Modavigil|Modiodal|Modalert|Modvigil	Stimulant|Eugeroic	ORAL	mg	75	60	120	0	0	120	240	240	480	600	900	60	720
+morphine	Morphine	Miss Emma|Morpho|Dreamer|White Stuff|Mister Blue|Monkey|MS-Contin|Oramorph	Opioid|Depressant	ORAL	mg	7.5	10	30	20	40	120	180	60	180	240	360	120	360
+mt-45	MT-45		Piperazine	ORAL	mg	37.5	30	45	0	0	0	0	0	0	240	360	120	180
+n-acetylcysteine	N-Acetylcysteine	NAC|Acetylcysteine	Nootropic	ORAL	mg	500	20	60	0	0	0	0	0	0	180	360	0	0
+n-ethylhexedrone	N-Ethylhexedrone		Cathinone (substituted)	ORAL	mg	20	15	30	0	0	0	0	0	0	60	240	120	360
+naloxone	Naloxone		Morphinan	ORAL	mg	6	5	15	20	40	60	120	30	60	60	120	60	720
+naproxen	Naproxen		Other	ORAL	mg	375	60	60	0	0	0	0	0	0	240	360	0	0
+nefiracetam	Nefiracetam		Racetam	ORAL	mg	300	30	60	0	0	0	0	0	0	360	720	60	480
+nep	NEP	Ethyl-pentedrone|N-ethylnorpentedrone|α-ethylaminopentiophenone|α-EAPP|α-ethylamino-valerophenone	Stimulant|Entactogen (mild)	ORAL	mg	15	10	20	0	0	0	0	0	0	150	240	60	1440
+nifoxipam	Nifoxipam	DP 370|3-OH-Norflunitrazepam	Depressant|Anxiolytic|Sedative|GABAergic	ORAL	mg	0.3	10	75	0	0	0	0	0	0	600	1080	60	1440
+nimetazepam	Nimetazepam	Erimin|Erimin-5|Happy 5|Lavol|Ro 5-3453	Depressant|Sedative|Anxiolytic	ORAL	mg	3.75	15	30	0	0	0	0	0	0	300	480	720	1440
+nitemazepam	Nitemazepam		Depressant|Sedative|Anxiolytic|GABAergic	ORAL	mg	1.25	15	45	0	0	0	0	0	0	360	720	60	720
+nitrazepam	Nitrazepam	Mogadon|Alodorm|Apodorm|Arem|Remnos|Somnite|Nitrados|Nitrazadon	Depressant|Sedative|Anxiolytic	ORAL	mg	3.5	10	40	0	0	0	0	0	0	300	480	360	720
+nitrazolam	Nitrazolam		Triazolobenzodiazepine	ORAL	mg	0.75	15	30	0	0	0	0	0	0	300	600	120	1440
+nitrous	Nitrous		Dissociative|Hallucinogen	INHALED	g	6	0.083	0.167	0.083	0.167	0.25	0.5	1	5	1	5	15	30
+nm-2-ai	NM-2-AI	NM2AI|N-methyl-2-AI	Stimulant|Nootropic	ORAL	mg	55	15	45	0	0	0	0	0	0	120	240	60	480
+nordazepam	Nordazepam		1,4-Benzodiazepine	ORAL	mg	3.75	45	120	0	0	0	0	0	0	600	1200	60	7200
+norflurazepam	Norflurazepam	Norfludiazepam|N-Desalkyl-2-oxoquazepam	Depressant|Anxiolytic|Sedative|GABAergic	ORAL	mg	3.5	45	120	0	0	0	0	0	0	600	960	60	720
+nutmeg	Nutmeg	Mace (from seed aril)|Jaiphal (Hindi)|Pala (Indonesian)	Deliriant|Hallucinogen|Cannabinoid|Oneirogen	ORAL	g	10	60	360	0	0	0	0	0	0	4320	4320	0	0
+o-desmethyltramadol	O-Desmethyltramadol		Opioid|Depressant	ORAL	mg	17.5	30	60	0	0	0	0	0	0	180	360	60	480
+o-pce	O-PCE	Eticyclidone|N-ethyldeschloroketamine|deschloro-N-ethyl-ketamine|2-Oxo-PCE	Dissociative|Hallucinogen	ORAL	mg	3	20	40	0	0	0	0	0	0	180	360	120	2880
+oxazepam	Oxazepam	Serax|Serepax|Seresta|Sobril|Alepam|Tazepam|Praxiten|Murelax	Depressant|Anxiolytic|Sedative|GABAergic	ORAL	mg	7.5	30	60	0	0	0	0	0	0	240	360	60	600
+oxazolam	Oxazolam		Benzodiazepine	ORAL	mg	7.5	30	90	0	0	0	0	0	0	360	720	360	720
+oxiracetam	Oxiracetam	ISF 2522|Neuractiv|Neuromet|Hydroxypiracetam|CT-848|CGP-21690E	Nootropic|Stimulant (mild)	ORAL	mg	850	15	30	0	0	0	0	0	0	240	360	60	360
+oxycodone	Oxycodone	OxyContin|Roxicodone|Percocet|Percodan|Oxy|Roxies|Percs|Hillbilly Heroin	Opioid|Depressant|Sedative	ORAL	mg	7.5	10	30	60	120	60	120	60	120	240	480	60	360
+oxymorphone	Oxymorphone	Opana|Numorphan|Stop Signs	Opioid|Depressant	ORAL	mg	6.25	20	45	0	0	0	0	0	0	240	360	60	720
+paracetamol	Paracetamol		Other	ORAL	mg	350	60	60	0	0	0	0	0	0	240	360	60	120
+pargy-lad	Pargy-LAD		Lysergamide	ORAL	µg	200	30	45	0	0	0	0	0	0	360	480	0	0
+pbp	PBP		Other	ORAL	mg	17.5	20	35	0	0	0	0	0	0	180	240	60	1440
+pcp	PCP	Angel Dust|Sherm|Wet|Dust|Supergrass|Boat|Tic Tac|Zoom	Dissociative|Hallucinogen	ORAL	mg	4	15	60	40	120	60	240	60	120	240	360	720	1440
+pemoline	Pemoline		Stimulant	ORAL	mg	15	15	30	0	0	0	0	0	0	240	360	60	360
+pentedrone	Pentedrone	Drone	Stimulant	ORAL	mg	7.5	15	30	0	0	60	120	60	120	120	360	60	600
+pentobarbital	Pentobarbital	Pentobarbitone|Nembutal|Yellow Jackets	Depressant|Sedative|Anticonvulsant|Anxiolytic	ORAL	mg	62.5	15	60	0	0	60	180	60	120	240	360	60	2160
+pentylone	Pentylone		Cathinone (substituted)	INSUFFLATED	mg	10	10	10	0	0	0	0	0	0	180	240	0	0
+phenazepam	Phenazepam	Bonsai|Soviet Benzo|Fenaz|Panda|Bromdihydrochlorphenylbenzodiazepine	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	0.75	15	60	0	0	0	0	0	0	1080	1080	2160	2160
+phenibut	Phenibut	Fenibut|Phenybut|PhGABA|Noofen|Anvifen|Bifren|Citrocard|Phenigam	Depressant|Anxiolytic|GABAergic	ORAL	g	0.75	90	180	90	180	180	240	240	360	600	960	360	1440
+phenmetrazine	Phenmetrazine		Phenylmorpholine	ORAL	mg	37.5	15	30	0	0	0	0	0	0	240	480	60	720
+phenobarbital	Phenobarbital	Phenobarbitone|Phenobarb|Luminal|Solfoton	Depressant|Sedative|Anticonvulsant|Anxiolytic	ORAL	mg	75	15	60	60	120	240	360	720	1440	780	2880	60	2880
+phenylpiracetam	Phenylpiracetam	Phenotropil|Carphedon|Fonturacetam	Stimulant|Nootropic	ORAL	mg	75	20	60	20	60	30	90	30	90	120	240	60	120
+picamilon	Picamilon		Other	ORAL	mg	60	10	45	0	0	0	0	0	0	120	240	60	720
+pinazepam	Pinazepam		1,4-Benzodiazepine	ORAL	mg	3.75	15	90	0	0	0	0	0	0	360	960	120	600
+pipradrol	Pipradrol	Meratran|Alertonic	Stimulant	INSUFFLATED	mg	0.5	20	20	40	40	60	60	120	120	180	180	0	0
+piracetam	Piracetam	Nootropil|Nootropyl|Nootrop|Nootron|Avigilen|Memo-Puren|Normabrain|Norzetam	Nootropic|Antidepressant|Anticonvulsant	ORAL	g	1.25	15	35	0	0	0	0	0	0	180	360	60	360
+pma	PMA	4-MA|4-MeOA|Dr Death|Death|Chicken Powder|Chicken Yellow|Pink Ecstasy|Red Mitsubishi	Hallucinogen|Psychedelic	ORAL	mg	30	60	120	0	0	0	0	0	0	120	240	0	0
+pramiracetam	Pramiracetam	Pramistar|Neupramir|Remen	Nootropic|Stimulant	ORAL	mg	375	15	30	0	0	0	0	0	0	240	360	60	120
+prazepam	Prazepam	Centrac|Centrax|Demetrin|Lysanxia|Mono Demetrin|Pozapam|Prasepine|Prazene	Depressant|Anxiolytic|Sedative|GABAergic	ORAL	mg	7.5	45	120	0	0	0	0	0	0	480	1200	480	1440
+pregabalin	Pregabalin	Lyrica|Nervalin|Pregab	Depressant|Anxiolytic|Anticonvulsant|Sedative	ORAL	mg	87.5	30	120	60	120	120	240	180	360	360	720	360	1440
+pro-lad	PRO-LAD	N-PropylnorLSD|6-propyl-6-nor-LSD	Psychedelic|Hallucinogen	ORAL	µg	75	30	45	0	0	0	0	0	0	360	480	0	0
+prochlorperazine	Prochlorperazine		Other	ORAL	mg	3.75	30	45	0	0	0	0	0	0	240	480	0	0
+progesterone	Progesterone		Other	ORAL	mg	150	30	60	0	0	0	0	0	0	120	240	240	360
+prolintane	Prolintane	Katovit|Catovit|Promotil|Villescon	Stimulant|Nootropic	ORAL	mg	12.5	20	60	20	40	120	180	60	120	240	360	120	360
+promethazine	Promethazine		Sedative|Depressant (mild)	ORAL	mg	17.5	30	60	20	60	60	120	180	300	240	360	720	720
+propoxyphene	Propoxyphene		Diphenylpropylamine	ORAL	mg	47.5	20	30	0	0	0	0	0	0	60	180	120	360
+propranolol	Propranolol	Inderal|Inderal LA|Inderal XL|InnoPran XL|Hemangeol|Avlocardyl|Deralin|Dociton	Anxiolytic	ORAL	mg	20	10	45	0	0	0	0	0	0	180	420	60	480
+propylhexedrine	Propylhexedrine	Benzedrex|Obesin	Stimulant	ORAL	mg	15	10	30	15	90	120	300	60	180	240	600	120	720
+propylphenidate	Propylphenidate		Phenidate	ORAL	mg	20	15	25	0	0	0	0	0	0	90	180	60	480
+proscaline	Proscaline	4-Propoxy-3,5-DMPEA	Psychedelic|Hallucinogen	ORAL	mg	20	30	60	0	0	0	0	0	0	480	720	180	300
+pseudoephrine	Pseudoephrine		Amphetamine	ORAL	mg	45	10	90	0	0	0	0	0	0	120	720	0	0
+psilocin	Psilocin	Psilocine|Psilocyn|Psilotsin|4-HO-DMT|4-OH-DMT	Psychedelic|Hallucinogen	INSUFFLATED	mg	3.75	5	10	0	0	0	0	0	0	120	240	0	0
+psilocybin-mushrooms	Psilocybin Mushrooms	Magic Mushrooms|Shrooms|Mushies|Psychedelic Mushrooms|Boomers|Magic Truffles|Psilocybe|Teonanacatl	Psychedelic|Hallucinogen	ORAL	g	0.625	20	60	60	120	120	180	60	180	240	420	360	720
+pyrazolam	Pyrazolam	SH-I-04	Depressant|Anxiolytic|GABAergic|Muscle Relaxant	ORAL	mg	0.625	10	15	0	0	0	0	0	0	300	480	60	720
+quazepam	Quazepam		1,4-Benzodiazepine	ORAL	mg	8.75	10	30	0	0	0	0	0	0	360	720	60	1440
+quetiapine	Quetiapine	Seroquel|Seroquel XR|Xeroquel|Ketipinor|Ketilept|Derin	Antipsychotic (atypical)	ORAL	mg	30	20	40	0	0	90	360	360	420	480	1440	1440	2880
+rilmazafone	Rilmazafone		1,4-Benzodiazepine	ORAL	mg	0.75	30	60	0	0	0	0	0	0	360	480	360	720
+risperidone	Risperidone		Other	ORAL	mg	0.75	20	60	0	0	120	480	120	240	720	1200	720	1440
+ronlax	Ronlax		Other	ORAL	mg	0.75	45	90	0	0	0	0	0	0	480	960	60	1440
+sam-e	SAM-e	S-Adenosyl Methionine|S-Adenosylmethionine|AdoMet|Ademetionine	Nootropic	ORAL	mg	600	100	180	0	0	0	0	0	0	480	720	0	0
+secobarbital	Secobarbital	Secobarbitone|Seconal|Reds|Red Birds|Red Devils|Seggy|Quinalbarbitone	Depressant|Sedative|Anticonvulsant|Anxiolytic	ORAL	mg	37.5	15	60	0	0	240	480	120	240	360	600	60	1440
+sildenafil	Sildenafil		Other	ORAL	mg	27.5	10	60	0	0	0	0	0	0	180	360	0	0
+sonata	Sonata		Pyrazolopyrimidine	ORAL	mg	3.75	10	30	0	0	0	0	0	0	180	360	60	720
+sufentanil	Sufentanil	Sufentanyl|Sufenta|Chronogesic|Dsuvia	Opioid|Depressant	ORAL	µg	3	1	2	0	0	0	0	0	0	5	10	60	720
+sulbutiamine	Sulbutiamine		Other	ORAL	mg	300	20	40	0	0	0	0	0	0	360	600	0	0
+tapentadol	Tapentadol	Nucynta|Palexia|Yantil|Palexia SR|Nucynta ER	Opioid|Depressant	ORAL	mg	37.5	32	32	30	45	60	120	120	180	240	360	60	720
+temazepam	Temazepam	Restoril|Normison|Euhypnos|Temaze|Jellies|Eggs|Green Eggs|Tems	Depressant|Sedative|Anxiolytic|GABAergic	ORAL	mg	6	20	90	0	0	0	0	0	0	360	600	360	720
+theacrine	Theacrine	Teacrine|Temorine|Temurin	Stimulant|Nootropic	ORAL	mg	17.5	15	30	0	0	0	0	0	0	120	360	0	0
+theobromine	Theobromine		Other	ORAL	mg	150	120	180	0	0	0	0	0	0	1800	2400	0	0
+thiopropamine	Thiopropamine		Stimulant	INSUFFLATED	mg	35	5	5	0	0	0	0	0	0	480	480	0	0
+tianeptine	Tianeptine	Stablon|Coaxil|Tatinol|ZaZa|Tianna Red|Pegasus|gas station heroin	Opioid|Antidepressant|Depressant	ORAL	mg	7.5	30	60	15	30	60	90	30	60	120	180	60	480
+tilidine	Tilidine		Other	ORAL	mg	37.5	10	20	0	0	25	50	0	0	180	360	60	720
+tizanidine	Tizanidine		Other	ORAL	mg	2.5	15	45	0	0	60	120	0	0	120	360	0	0
+tma-2	TMA-2	DOMeO|2,5-Dimethoxy-4-methoxyamphetamine	Psychedelic|Stimulant	ORAL	mg	12.5	20	120	0	0	240	360	120	240	480	720	240	1440
+tma-6	TMA-6		Psychedelic|Stimulant|Hallucinogen	ORAL	mg	17.5	30	90	90	180	300	480	180	300	600	960	360	1080
+tobacco	Tobacco		Stimulant	INHALED	mg	0.3	0.333	0.333	0	0	0	0	0	0	20	20	0	0
+tramadol	Tramadol	Ultram|Tramal|Ralivia|ConZip|Qdolo|Ryzolt	Opioid|Depressant	ORAL	mg	62.5	30	60	30	60	120	240	120	240	360	480	60	1440
+trazodone	Trazodone	Desyrel|Oleptro|Molipaxin|Trazorel|Trittico|Donaren|Raldesy|Desyrel Dividose	Antidepressant|Sedative	ORAL	mg	37.5	20	40	0	0	0	0	0	0	360	600	0	0
+troparil	Troparil		Other	ORAL	mg	17.5	10	10	0	0	0	0	0	0	45	70	60	120
+u-47700	U-47700	U4|Pink|Pinky|Pink Heroin	Opioid|Depressant	ORAL	mg	6.25	15	15	0	0	0	0	0	0	300	420	60	240
+ur-144	UR-144		Other	INHALED	mg	11.25	10	10	0	0	0	0	0	0	60	120	0	0
+viloxazine	Viloxazine	Qelbree|Emovit|Vivalan|Vivarint|Vicilan	Antidepressant|Stimulant (mild)	ORAL	mg	62.5	15	30	0	0	0	0	0	0	180	360	0	0
+w-15	W-15		Other	ORAL	mg	3.5	15	40	0	0	0	0	0	0	240	360	120	240
+yerba-mate	Yerba-Mate		Other	ORAL	mg	1250	10	30	0	0	0	0	0	0	240	360	60	240
+zaleplon	Zaleplon	Sonata	Sedative|Depressant	ORAL	mg	15	15	30	0	0	60	120	0	0	180	360	120	240
+zolpidem	Zolpidem	Ambien|Intermezzo|Edluar|Stilnoct|Stilnox|Zolpimist	Sedative|Depressant|Atypical Hallucinogen	ORAL	mg	3.75	15	45	30	45	180	360	240	300	300	600	60	1440
+zopiclone	Zopiclone	Zimovane|Imovane	Sedative|Depressant	ORAL	mg	4.25	15	15	0	0	180	240	0	0	210	540	60	720

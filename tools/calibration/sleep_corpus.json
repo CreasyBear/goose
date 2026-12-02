@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "generator_version": "w53-synth-v1",
+  "seed": 67,
+  "stage_codes": {
+    "0": "wake",
+    "1": "light",
+    "2": "deep",
+    "3": "rem"
+  },
+  "nights": [
+    {
+      "id": "S001",
+      "start_ts": 1735686000,
+      "base_hr": 52,
+      "segments": [
+        {"stage": 0, "epochs": 24},
+        {"stage": 1, "epochs": 40},
+        {"stage": 2, "epochs": 100},
+        {"stage": 1, "epochs": 50},
+        {"stage": 3, "epochs": 40},
+        {"stage": 0, "epochs": 12},
+        {"stage": 1, "epochs": 50},
+        {"stage": 2, "epochs": 70},
+        {"stage": 1, "epochs": 70},
+        {"stage": 3, "epochs": 70},
+        {"stage": 0, "epochs": 14},
+        {"stage": 1, "epochs": 90},
+        {"stage": 3, "epochs": 110},
+        {"stage": 1, "epochs": 60},
+        {"stage": 0, "epochs": 20}
+      ]
+    },
+    {
+      "id": "S002",
+      "start_ts": 1735772400,
+      "base_hr": 56,
+      "segments": [
+        {"stage": 0, "epochs": 20},
+        {"stage": 1, "epochs": 44},
+        {"stage": 2, "epochs": 96},
+        {"stage": 1, "epochs": 60},
+        {"stage": 3, "epochs": 46},
+        {"stage": 1, "epochs": 60},
+        {"stage": 2, "epochs": 64},
+        {"stage": 0, "epochs": 16},
+        {"stage": 1, "epochs": 84},
+        {"stage": 3, "epochs": 80},
+        {"stage": 1, "epochs": 80},
+        {"stage": 3, "epochs": 90},
+        {"stage": 1, "epochs": 50},
+        {"stage": 0, "epochs": 18}
+      ]
+    },
+    {
+      "id": "S003",
+      "start_ts": 1735858800,
+      "base_hr": 49,
+      "segments": [
+        {"stage": 0, "epochs": 28},
+        {"stage": 1, "epochs": 38},
+        {"stage": 2, "epochs": 110},
+        {"stage": 1, "epochs": 54},
+        {"stage": 3, "epochs": 36},
+        {"stage": 0, "epochs": 14},
+        {"stage": 1, "epochs": 58},
+        {"stage": 2, "epochs": 62},
+        {"stage": 1, "epochs": 80},
+        {"stage": 3, "epochs": 76},
+        {"stage": 1, "epochs": 84},
+        {"stage": 3, "epochs": 100},
+        {"stage": 1, "epochs": 56},
+        {"stage": 0, "epochs": 24}
+      ]
+    },
+    {
+      "id": "S004",
+      "start_ts": 1735945200,
+      "base_hr": 60,
+      "segments": [
+        {"stage": 0, "epochs": 18},
+        {"stage": 1, "epochs": 46},
+        {"stage": 2, "epochs": 88},
+        {"stage": 1, "epochs": 62},
+        {"stage": 3, "epochs": 44},
+        {"stage": 0, "epochs": 18},
+        {"stage": 1, "epochs": 64},
+        {"stage": 2, "epochs": 56},
+        {"stage": 1, "epochs": 76},
+        {"stage": 3, "epochs": 84},
+        {"stage": 0, "epochs": 12},
+        {"stage": 1, "epochs": 90},
+        {"stage": 3, "epochs": 88},
+        {"stage": 1, "epochs": 54},
+        {"stage": 0, "epochs": 20}
+      ]
+    },
+    {
+      "id": "S005",
+      "start_ts": 1736031600,
+      "base_hr": 54,
+      "segments": [
+        {"stage": 0, "epochs": 22},
+        {"stage": 1, "epochs": 42},
+        {"stage": 2, "epochs": 104},
+        {"stage": 1, "epochs": 52},
+        {"stage": 3, "epochs": 42},
+        {"stage": 1, "epochs": 54},
+        {"stage": 2, "epochs": 68},
+        {"stage": 0, "epochs": 14},
+        {"stage": 1, "epochs": 74},
+        {"stage": 3, "epochs": 78},
+        {"stage": 1, "epochs": 88},
+        {"stage": 3, "epochs": 94},
+        {"stage": 1, "epochs": 52},
+        {"stage": 0, "epochs": 22}
+      ]
+    },
+    {
+      "id": "S006",
+      "start_ts": 1736118000,
+      "base_hr": 51,
+      "segments": [
+        {"stage": 0, "epochs": 26},
+        {"stage": 1, "epochs": 48},
+        {"stage": 2, "epochs": 92},
+        {"stage": 1, "epochs": 58},
+        {"stage": 3, "epochs": 40},
+        {"stage": 0, "epochs": 16},
+        {"stage": 1, "epochs": 60},
+        {"stage": 2, "epochs": 60},
+        {"stage": 1, "epochs": 82},
+        {"stage": 3, "epochs": 74},
+        {"stage": 1, "epochs": 86},
+        {"stage": 3, "epochs": 96},
+        {"stage": 1, "epochs": 48},
+        {"stage": 0, "epochs": 24}
+      ]
+    },
+    {
+      "id": "S007",
+      "start_ts": 1736204400,
+      "base_hr": 58,
+      "segments": [
+        {"stage": 0, "epochs": 20},
+        {"stage": 1, "epochs": 40},
+        {"stage": 2, "epochs": 98},
+        {"stage": 1, "epochs": 56},
+        {"stage": 3, "epochs": 48},
+        {"stage": 1, "epochs": 58},
+        {"stage": 2, "epochs": 66},
+        {"stage": 0, "epochs": 16},
+        {"stage": 1, "epochs": 78},
+        {"stage": 3, "epochs": 82},
+        {"stage": 0, "epochs": 10},
+        {"stage": 1, "epochs": 80},
+        {"stage": 3, "epochs": 92},
+        {"stage": 1, "epochs": 54},
+        {"stage": 0, "epochs": 18}
+      ]
+    },
+    {
+      "id": "S008",
+      "start_ts": 1736290800,
+      "base_hr": 50,
+      "segments": [
+        {"stage": 0, "epochs": 24},
+        {"stage": 1, "epochs": 44},
+        {"stage": 2, "epochs": 106},
+        {"stage": 1, "epochs": 50},
+        {"stage": 3, "epochs": 38},
+        {"stage": 0, "epochs": 12},
+        {"stage": 1, "epochs": 62},
+        {"stage": 2, "epochs": 64},
+        {"stage": 1, "epochs": 76},
+        {"stage": 3, "epochs": 72},
+        {"stage": 1, "epochs": 92},
+        {"stage": 3, "epochs": 104},
+        {"stage": 1, "epochs": 56},
+        {"stage": 0, "epochs": 20}
+      ]
+    },
+    {
+      "id": "S009",
+      "start_ts": 1736377200,
+      "base_hr": 55,
+      "segments": [
+        {"stage": 0, "epochs": 22},
+        {"stage": 1, "epochs": 46},
+        {"stage": 2, "epochs": 94},
+        {"stage": 1, "epochs": 60},
+        {"stage": 3, "epochs": 42},
+        {"stage": 1, "epochs": 56},
+        {"stage": 2, "epochs": 58},
+        {"stage": 0, "epochs": 18},
+        {"stage": 1, "epochs": 84},
+        {"stage": 3, "epochs": 80},
+        {"stage": 1, "epochs": 82},
+        {"stage": 3, "epochs": 88},
+        {"stage": 1, "epochs": 58},
+        {"stage": 0, "epochs": 22}
+      ]
+    },
+    {
+      "id": "S010",
+      "start_ts": 1736463600,
+      "base_hr": 53,
+      "segments": [
+        {"stage": 0, "epochs": 26},
+        {"stage": 1, "epochs": 42},
+        {"stage": 2, "epochs": 102},
+        {"stage": 1, "epochs": 54},
+        {"stage": 3, "epochs": 44},
+        {"stage": 0, "epochs": 14},
+        {"stage": 1, "epochs": 58},
+        {"stage": 2, "epochs": 66},
+        {"stage": 1, "epochs": 78},
+        {"stage": 3, "epochs": 76},
+        {"stage": 1, "epochs": 86},
+        {"stage": 3, "epochs": 96},
+        {"stage": 1, "epochs": 50},
+        {"stage": 0, "epochs": 24}
+      ]
+    },
+    {
+      "id": "S011",
+      "start_ts": 1736550000,
+      "base_hr": 57,
+      "segments": [
+        {"stage": 0, "epochs": 20},
+        {"stage": 1, "epochs": 44},
+        {"stage": 2, "epochs": 90},
+        {"stage": 1, "epochs": 58},
+        {"stage": 3, "epochs": 46},
+        {"stage": 1, "epochs": 62},
+        {"stage": 2, "epochs": 60},
+        {"stage": 0, "epochs": 16},
+        {"stage": 1, "epochs": 80},
+        {"stage": 3, "epochs": 84},
+        {"stage": 0, "epochs": 12},
+        {"stage": 1, "epochs": 84},
+        {"stage": 3, "epochs": 90},
+        {"stage": 1, "epochs": 52},
+        {"stage": 0, "epochs": 20}
+      ]
+    },
+    {
+      "id": "S012",
+      "start_ts": 1736636400,
+      "base_hr": 51,
+      "segments": [
+        {"stage": 0, "epochs": 24},
+        {"stage": 1, "epochs": 40},
+        {"stage": 2, "epochs": 108},
+        {"stage": 1, "epochs": 52},
+        {"stage": 3, "epochs": 40},
+        {"stage": 0, "epochs": 12},
+        {"stage": 1, "epochs": 56},
+        {"stage": 2, "epochs": 68},
+        {"stage": 1, "epochs": 76},
+        {"stage": 3, "epochs": 78},
+        {"stage": 1, "epochs": 88},
+        {"stage": 3, "epochs": 100},
+        {"stage": 1, "epochs": 54},
+        {"stage": 0, "epochs": 22}
+      ]
+    }
+  ]
+}

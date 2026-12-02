@@ -1,0 +1,1134 @@
+{
+  "function": "ChargeChallengers.madDeadzone",
+  "cases": [
+    {
+      "input": {
+        "id": "C11_neg_half_sigma",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 45.36201133332314,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.25,
+        "hrvSigma": 0.37065,
+        "rawHrvZ": -0.5000000000000006,
+        "dzHrvZ": -0.25000000000000056,
+        "compositeZ": -0.2491699865623901,
+        "shadowScore": 48.03421433279044,
+        "displayInt": 48,
+        "band": "yellow",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C11_pos_half_sigma",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 65.71485477434952,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.25,
+        "hrvSigma": 0.37065,
+        "rawHrvZ": 0.49999999999999933,
+        "dzHrvZ": 0.24999999999999933,
+        "compositeZ": 0.24916998656238887,
+        "shadowScore": 67.2314510672392,
+        "displayInt": 67,
+        "band": "green",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C11_dz_edge_neg025",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 49.76627272141211,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.25,
+        "hrvSigma": 0.37065,
+        "rawHrvZ": -0.24999999999999967,
+        "dzHrvZ": 0.0,
+        "compositeZ": 0.0,
+        "shadowScore": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C11_dz_edge_pos025",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 59.89916109910241,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.25,
+        "hrvSigma": 0.37065,
+        "rawHrvZ": 0.2500000000000009,
+        "dzHrvZ": 8.881784197001252e-16,
+        "compositeZ": 8.881784197001252e-16,
+        "shadowScore": 57.93242521487498,
+        "displayInt": 58,
+        "band": "yellow",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C11_dz_inside_neg0125",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 52.12625465764858,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.25,
+        "hrvSigma": 0.37065,
+        "rawHrvZ": -0.12500000000000044,
+        "dzHrvZ": 0.0,
+        "compositeZ": 0.0,
+        "shadowScore": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C11_dz_zero",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 42.52108200006278,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 70.10541234668786,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 54.598150033144236,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.25,
+        "hrvSigma": 0.37065,
+        "rawHrvZ": 0.0,
+        "dzHrvZ": 0.0,
+        "compositeZ": 0.0,
+        "shadowScore": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C12_zero_mad_baseline",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 54.598150033144236,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.0,
+        "hrvSigma": 0.12,
+        "rawHrvZ": 0.0,
+        "dzHrvZ": 0.0,
+        "compositeZ": 0.0,
+        "shadowScore": 57.932425214874954,
+        "displayInt": 58,
+        "band": "yellow",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C12_zero_mad_plus_floor",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 61.55924226442852,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.0,
+        "hrvSigma": 0.12,
+        "rawHrvZ": 1.0000000000000009,
+        "dzHrvZ": 0.7500000000000009,
+        "compositeZ": 0.7282815311289781,
+        "shadowScore": 81.536432063367,
+        "displayInt": 82,
+        "band": "green",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C12_zero_mad_one_outlier",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 221.40641620418717,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 61.55924226442852,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.0,
+        "hrvSigma": 0.12,
+        "rawHrvZ": 1.0000000000000009,
+        "dzHrvZ": 0.7500000000000009,
+        "compositeZ": 0.7282815311289781,
+        "shadowScore": 81.536432063367,
+        "displayInt": 82,
+        "band": "green",
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C12_insufficient_13",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 54.598150033144236,
+          "rhrBpm": 56.0
+        }
+      },
+      "output": {
+        "available": false,
+        "reason": "shadow_insufficient_history",
+        "nHrv": 13,
+        "nRhr": 0,
+        "nResp": 0,
+        "hrvMedian": null,
+        "hrvMad": null,
+        "hrvSigma": null,
+        "rawHrvZ": null,
+        "dzHrvZ": null,
+        "compositeZ": null,
+        "shadowScore": null,
+        "displayInt": null,
+        "band": null,
+        "discordanceCapApplied": false
+      }
+    },
+    {
+      "input": {
+        "id": "C12_pre_deadzone_discordance",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "rhrBpm": 56.0,
+            "isFever": false
+          }
+        ],
+        "today": {
+          "hrvMs": 88.23467267565151,
+          "rhrBpm": 60.0,
+          "restQuality": 0.85
+        }
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "nHrv": 14,
+        "nRhr": 14,
+        "nResp": 0,
+        "hrvMedian": 4.0,
+        "hrvMad": 0.0,
+        "hrvSigma": 0.12,
+        "rawHrvZ": 4.0000000000000036,
+        "dzHrvZ": 3.7500000000000036,
+        "compositeZ": 0.9213904761083352,
+        "shadowScore": 66.0,
+        "displayInt": 66,
+        "band": "yellow",
+        "discordanceCapApplied": true
+      }
+    }
+  ]
+}

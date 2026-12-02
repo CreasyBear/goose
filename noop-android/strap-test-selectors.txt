@@ -1,0 +1,102 @@
+# App-module (:app:testDemoDebugUnitTest) test selectors loaded dynamically by `scripts/check strap`.
+# All 7 `:ble-*` Gradle library unit test tasks run unfiltered alongside these `:app` selectors.
+# Format: one Gradle `--tests` pattern per line; blank lines and `#` comments are ignored.
+
+# Command send policy, forbidden opcodes, write gates & watchdog
+com.noop.protocol.CommandSendPolicyTest
+com.noop.protocol.CommandCatalogueTest
+com.noop.ble.SendForbiddenCommandsTest
+com.noop.ble.HistoryAckGateTest
+com.noop.ble.StrapSettingWritesGateTest
+com.noop.ble.WriteWatchdogTest
+
+# Standard HR parsing & live path
+com.noop.ble.StandardHrParserTest
+com.noop.ble.StandardHrLivePathTest
+com.noop.ble.StandardHeartRateTest
+
+# Hello decoder, framing, DIS privacy & BLE actor seam
+com.noop.protocol.HelloDecoderTest
+com.noop.protocol.FramingTest
+com.noop.protocol.FirmwareGateDiagnosticTest
+com.noop.ble.HelloSinkPrivacyTest
+com.noop.ble.DisUnbondedReadTest
+com.noop.ble.SyntheticStrapClientTest
+com.noop.ble.BleExecutionSeamTest
+com.noop.ble.Wave3BleActorIntegrationTest
+
+# Link ledger, firmware capability, packet inventory & reconnect wiring
+com.noop.ble.ledger.LinkLedgerStoreTest
+com.noop.ble.ledger.FirmwareCapabilityStoreTest
+com.noop.ble.ledger.LinkLedgerScenarioFixturesTest
+com.noop.ble.ledger.PacketInventoryTest
+com.noop.ble.ledger.PacketSensorMapTest
+com.noop.ble.PacketInventoryClientTest
+com.noop.ble.LinkWireTest
+com.noop.ble.ReconnectWiringTest
+
+# GET_DATA_RANGE backlog & sync strip
+com.noop.protocol.DataRangeReplyTest
+com.noop.ble.DataRangeScanTest
+com.noop.ui.goose.GooseBacklogTextTest
+
+# Clock offset readback & tumbling 300s R-R unit verifier (#95, #96)
+com.noop.ble.ledger.ClockOffsetCalculatorTest
+com.noop.ble.ledger.RrUnitVerifierTest
+com.noop.ble.SyntheticStrapTest
+com.noop.ui.goose.GooseStrapTimeBaseReadoutTest
+
+# Optional CompanionDeviceManager presence (#106)
+com.noop.ble.companion.CompanionPresenceControllerTest
+com.noop.ble.companion.CompanionPresenceApiLevelTest
+com.noop.ble.companion.CompanionReconnectWiringTest
+com.noop.ui.goose.GooseStrapCompanionReadoutTest
+
+# Selective stream re-arm & realtime-armed intervals (#104, #105)
+com.noop.ble.ledger.StreamArmTest
+com.noop.ble.ledger.ArmedIntervalsTest
+com.noop.ble.ReArmRecordClientTest
+
+# Timestamp provenance (#92-#94)
+com.noop.data.TsSourceStoreTest
+com.noop.ble.LiveWriterTsSourceTest
+
+# History offload durability, ACK 23 gate & offload ledger (#64, W3.3)
+com.noop.ble.OffloadStateMachineTest
+com.noop.ble.FrameGateTest
+com.noop.data.raw.RawOutboxDurabilityAckTest
+com.noop.ble.MgWave1SafetyFalsifierTest.rcH21*
+com.noop.ble.offload.CommittedChunkTest
+com.noop.ble.offload.HistoryAck23SourceGuardTest
+com.noop.ble.offload.BackfillerCursorSplitTest
+com.noop.ble.offload.BackfillerFaultInjectionTest
+com.noop.ble.offload.EndTokenTest
+com.noop.ble.offload.ImplausibleTsCauseTest
+com.noop.ble.offload.ExpectedCountCheckTest
+com.noop.ble.offload.OffloadEndClassifierTest
+com.noop.ble.offload.HistoryServedLatchTest
+com.noop.ble.offload.ExternalTrimDetectorTest
+com.noop.ble.offload.OffloadSummaryTest
+com.noop.ble.offload.HistoryOffloadLedgerTest
+com.noop.ble.offload.HistoryOffloadScenarioFixturesTest
+com.noop.ble.SyntheticStrapHistoryTest
+com.noop.ui.goose.GooseStrapHistoryReadoutTest
+com.noop.ui.goose.PeekNeverSaysHistorySyncedTest
+
+# Daily live-HR gap census (#102)
+com.noop.analytics.DailyGapCensusTest
+
+# Hardware-gated nightly HRV/RHR, charge/sleep parity & CSV exports (W5.2-W5.5)
+com.noop.analytics.HrvArtefactsTest
+com.noop.analytics.NightlyVitalsTest
+com.noop.analytics.CoreParityTest
+com.noop.analytics.ChargeProvenanceCsvTest
+com.noop.analytics.SleepStagedCsvTest
+com.noop.analytics.SleepAccuracyStatementTest
+
+# Acquisition export, raw bundle round-trip, backup & Goose UI guards
+com.noop.data.export.AcquisitionExportTest
+com.noop.data.raw.RawBundleExportRoundTripTest
+com.noop.core.CoreBackupTest
+com.noop.ui.goose.GooseUiLogicTest
+com.noop.ui.goose.GooseNoForgeBounceGuardTest

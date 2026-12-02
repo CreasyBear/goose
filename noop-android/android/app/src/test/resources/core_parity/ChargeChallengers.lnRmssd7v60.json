@@ -1,0 +1,1342 @@
+{
+  "function": "ChargeChallengers.lnRmssd7v60",
+  "cases": [
+    {
+      "input": {
+        "id": "C10_full_7_60_with_sentinels",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-02-13",
+            "hrvMs": 200.33680997479166,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-15",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-16",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-17",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-18",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-19",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-20",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-21",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-22",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-23",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-24",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-25",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-26",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-27",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-28",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-15",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-16",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-17",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-18",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-19",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-20",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-21",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-22",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-23",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-24",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-25",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-26",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-27",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-28",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-29",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-30",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-31",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-15",
+            "hrvMs": 11.023176380641601,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 200.33680997479166,
+            "isFever": false
+          }
+        ]
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "n7": 7,
+        "n60": 60,
+        "m7": 4.4,
+        "m60": 4.046666666666667,
+        "sd60": 0.12949270860523743,
+        "lowerEdge": 3.981920312364048,
+        "upperEdge": 4.111413020969286,
+        "z": 2.728596359896071,
+        "band": "above"
+      }
+    },
+    {
+      "input": {
+        "id": "C10_three_gaps_4_57",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-02-13",
+            "hrvMs": 200.33680997479166,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-15",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-16",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-17",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-18",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-19",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-20",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-21",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-22",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-23",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-24",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-25",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-26",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-27",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-28",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-15",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-16",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-17",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-18",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-19",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-20",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-21",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-22",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-23",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-24",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-25",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-26",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-27",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-28",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-29",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-30",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-31",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-15",
+            "hrvMs": 11.023176380641601,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 200.33680997479166,
+            "isFever": false
+          }
+        ]
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "n7": 4,
+        "n60": 57,
+        "m7": 4.4,
+        "m60": 4.028070175438597,
+        "sd60": 0.10308523859428236,
+        "lowerEdge": 3.9765275561414555,
+        "upperEdge": 4.079612794735738,
+        "z": 3.607983350799878,
+        "band": "above"
+      }
+    },
+    {
+      "input": {
+        "id": "C10_four_gaps_abstain_3_56",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-02-13",
+            "hrvMs": 200.33680997479166,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-15",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-16",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-17",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-18",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-19",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-20",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-21",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-22",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-23",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-24",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-25",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-26",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-27",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-02-28",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-15",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-16",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-17",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-18",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-19",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-20",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-21",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-22",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-23",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-24",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-25",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-26",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-27",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-28",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-29",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-30",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-03-31",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 81.45086866496814,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-15",
+            "hrvMs": 11.023176380641601,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-16",
+            "hrvMs": 200.33680997479166,
+            "isFever": false
+          }
+        ]
+      },
+      "output": {
+        "available": false,
+        "reason": "shadow_insufficient_history",
+        "n7": 3,
+        "n60": 56,
+        "m7": null,
+        "m60": null,
+        "sd60": null,
+        "lowerEdge": null,
+        "upperEdge": null,
+        "z": null,
+        "band": null
+      }
+    },
+    {
+      "input": {
+        "id": "C10_support_13_abstain",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          }
+        ]
+      },
+      "output": {
+        "available": false,
+        "reason": "shadow_insufficient_history",
+        "n7": 7,
+        "n60": 13,
+        "m7": null,
+        "m60": null,
+        "sd60": null,
+        "lowerEdge": null,
+        "upperEdge": null,
+        "z": null,
+        "band": null
+      }
+    },
+    {
+      "input": {
+        "id": "C10_support_14_within_floor",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          }
+        ]
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "n7": 7,
+        "n60": 14,
+        "m7": 4.0,
+        "m60": 4.0,
+        "sd60": 0.08,
+        "lowerEdge": 3.96,
+        "upperEdge": 4.04,
+        "z": 0.0,
+        "band": "within"
+      }
+    },
+    {
+      "input": {
+        "id": "C10_fever_excluded",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-03-31",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-01",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 54.598150033144236,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 12.182493960703473,
+            "isFever": true
+          }
+        ]
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "n7": 6,
+        "n60": 14,
+        "m7": 4.0,
+        "m60": 4.0,
+        "sd60": 0.08,
+        "lowerEdge": 3.96,
+        "upperEdge": 4.04,
+        "z": 0.0,
+        "band": "within"
+      }
+    },
+    {
+      "input": {
+        "id": "C10_mean_of_log_not_log_of_mean",
+        "day": "2026-04-15",
+        "priorNights": [
+          {
+            "day": "2026-04-01",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-02",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-03",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-04",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-05",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-06",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-07",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-08",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-09",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-10",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-11",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-12",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-13",
+            "hrvMs": 33.11545195869231,
+            "isFever": false
+          },
+          {
+            "day": "2026-04-14",
+            "hrvMs": 90.01713130052181,
+            "isFever": false
+          }
+        ]
+      },
+      "output": {
+        "available": true,
+        "reason": null,
+        "n7": 7,
+        "n60": 14,
+        "m7": 4.071428571428571,
+        "m60": 4.0,
+        "sd60": 0.5188745216627708,
+        "lowerEdge": 3.7405627391686145,
+        "upperEdge": 4.259437260831385,
+        "z": 0.1376605873799183,
+        "band": "within"
+      }
+    }
+  ]
+}

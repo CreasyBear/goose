@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "csv_file": "staged_night.csv",
+  "encoding": "UTF-8",
+  "bom": false,
+  "line_ending": "\n",
+  "locale": "en-US",
+  "columns": [
+    "night_start_s",
+    "night_end_s",
+    "wake_day",
+    "source",
+    "method",
+    "engine",
+    "epoch_index",
+    "epoch_start_s",
+    "epoch_local",
+    "stage",
+    "state",
+    "confidence",
+    "hr_bpm",
+    "motion",
+    "rsa_regularity",
+    "skin_temp_c",
+    "band_state"
+  ],
+  "epoch_record_columns": [
+    "epoch_start_s",
+    "epoch_end_s",
+    "stage",
+    "confidence",
+    "hr_bpm",
+    "motion_g",
+    "rsa_regularity",
+    "skin_temp_c",
+    "band_sleep_state"
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "cases": [
+    {
+      "input": {
+        "arms": [
+          {
+            "method": "v1",
+            "stages": [
+              {
+                "end": 1700000030,
+                "stage": "wake",
+                "start": 1700000000
+              },
+              {
+                "end": 1700000060,
+                "stage": "wake",
+                "start": 1700000030
+              },
+              {
+                "end": 1700000090,
+                "stage": "light",
+                "start": 1700000060
+              },
+              {
+                "end": 1700000120,
+                "stage": "deep",
+                "start": 1700000090
+              },
+              {
+                "end": 1700000150,
+                "stage": "rem",
+                "start": 1700000120
+              },
+              {
+                "end": 1700000180,
+                "stage": "unscored",
+                "start": 1700000150
+              }
+            ]
+          },
+          {
+            "method": "adaptive-zangle-v1",
+            "stages": [
+              {
+                "end": 1700000030,
+                "stage": "wake",
+                "start": 1700000000
+              },
+              {
+                "end": 1700000060,
+                "stage": "light",
+                "start": 1700000030
+              },
+              {
+                "end": 1700000090,
+                "stage": "deep",
+                "start": 1700000060
+              },
+              {
+                "end": 1700000120,
+                "stage": "deep",
+                "start": 1700000090
+              },
+              {
+                "end": 1700000150,
+                "stage": "rem",
+                "start": 1700000120
+              },
+              {
+                "end": 1700000180,
+                "stage": "unscored",
+                "start": 1700000150
+              }
+            ]
+          }
+        ],
+        "id": "s12_six_epoch_half_min_diffs",
+        "reference": [
+          {
+            "end": 1700000030,
+            "stage": "wake",
+            "start": 1700000000
+          },
+          {
+            "end": 1700000060,
+            "stage": "light",
+            "start": 1700000030
+          },
+          {
+            "end": 1700000090,
+            "stage": "light",
+            "start": 1700000060
+          },
+          {
+            "end": 1700000120,
+            "stage": "deep",
+            "start": 1700000090
+          },
+          {
+            "end": 1700000150,
+            "stage": "rem",
+            "start": 1700000120
+          },
+          {
+            "end": 1700000180,
+            "stage": "unscored",
+            "start": 1700000150
+          }
+        ]
+      },
+      "output": {
+        "deltas": [
+          {
+            "deepMin": 0.0,
+            "finalWakeMin": 0.0,
+            "lightMin": -0.5,
+            "method": "v1",
+            "onsetMin": 0.5,
+            "remMin": 0.0,
+            "tstMin": -0.5,
+            "unscoredMin": 0.0,
+            "wakeMin": 0.5
+          },
+          {
+            "deepMin": 0.5,
+            "finalWakeMin": 0.0,
+            "lightMin": -0.5,
+            "method": "adaptive-zangle-v1",
+            "onsetMin": 0.0,
+            "remMin": 0.0,
+            "tstMin": 0.0,
+            "unscoredMin": 0.0,
+            "wakeMin": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "function": "SleepAbComparison.diff"
+}

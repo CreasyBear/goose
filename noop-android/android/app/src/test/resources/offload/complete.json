@@ -1,0 +1,139 @@
+{
+  "format": "goose-offload-ledger-v1",
+  "schema_version": 1,
+  "attempt_count": 1,
+  "history_served_latches": [
+    {
+      "device_key": "device-1",
+      "firmware": "50.41.1.0",
+      "verdict": "yes",
+      "since_ms": 1800000004000,
+      "qualifying_attempts": 0
+    }
+  ],
+  "attempts": [
+    {
+      "id": 1,
+      "device_key": "device-1",
+      "link_id": "link-1",
+      "session_seq": 1,
+      "trigger": "manual",
+      "family": "whoop5",
+      "firmware": "50.41.1.0",
+      "fw_source": "hello",
+      "mode": "ack",
+      "started_at_ms": 1800000000000,
+      "ended_at_ms": 1800000004000,
+      "end": "history_complete",
+      "range_before": {
+        "parse_mode": "STRUCTURED",
+        "revision": 1,
+        "read_page": 1000,
+        "write_page": 1024,
+        "trim_page": 1000,
+        "wrap_state": 0,
+        "capacity_pages": 131072,
+        "record_estimate": 24,
+        "backlog_pages": 24,
+        "est_min": 48,
+        "ring_fault": null,
+        "newest_unix": 1760000000,
+        "newest_validity": "VALID",
+        "oldest_unix": null
+      },
+      "range_after": {
+        "parse_mode": "STRUCTURED",
+        "revision": 1,
+        "read_page": 1020,
+        "write_page": 1024,
+        "trim_page": 1020,
+        "wrap_state": 0,
+        "capacity_pages": 131072,
+        "record_estimate": 4,
+        "backlog_pages": 4,
+        "est_min": 8,
+        "ring_fault": null,
+        "newest_unix": 1760000000,
+        "newest_validity": "VALID",
+        "oldest_unix": null
+      },
+      "backlog_pages_before": 24,
+      "backlog_pages_after": 4,
+      "est_min_before": 48,
+      "est_min_after": 8,
+      "records_decoded": 10,
+      "frames": 10,
+      "bytes": 1240,
+      "chunks": 2,
+      "chunks_folded": 0,
+      "end_repeats": 0,
+      "ms_since_last_end": 750,
+      "acks_sent": 2,
+      "records_per_sec": 2,
+      "conn_priority": "HIGH",
+      "phy": "LE_2M",
+      "external_trim_delta_pages": null,
+      "summary": "ack: 10 records decoded, 2 acks sent, backlog 24 pages (about 48 min) before, 4 pages (about 8 min) after",
+      "chunk_rows": [
+        {
+          "attempt_id": 1,
+          "idx": 1,
+          "end_token_hex": "f2030000f203a5a5",
+          "trim": 1010,
+          "second_word": 2779055090,
+          "end_unix": 1760000024,
+          "frames": 5,
+          "bytes": 620,
+          "records_by_type": {
+            "HISTORICAL_DATA": 5
+          },
+          "records_by_layout": {
+            "v18": 5
+          },
+          "crc_rejected": 0,
+          "layout_rejected": 0,
+          "implausible_by_cause": {},
+          "duplicates_in_session": 0,
+          "expected_count": "unavailable",
+          "received_count": 5,
+          "first_unix": 1760000000,
+          "last_unix": 1760000024,
+          "raw_batch_id": "hist-1010-793a69e2",
+          "raw_sha256": "793a69e2331b5edd6ef0e886255301f3813236d7ae2e12a51bdd2914392486e3",
+          "withheld_step": null,
+          "withheld_reason": null,
+          "ack_disposition": "sent"
+        },
+        {
+          "attempt_id": 1,
+          "idx": 2,
+          "end_token_hex": "fc030000fc03a5a5",
+          "trim": 1020,
+          "second_word": 2779055100,
+          "end_unix": 1760000054,
+          "frames": 5,
+          "bytes": 620,
+          "records_by_type": {
+            "HISTORICAL_DATA": 5
+          },
+          "records_by_layout": {
+            "v18": 5
+          },
+          "crc_rejected": 0,
+          "layout_rejected": 0,
+          "implausible_by_cause": {},
+          "duplicates_in_session": 0,
+          "expected_count": "unavailable",
+          "received_count": 5,
+          "first_unix": 1760000030,
+          "last_unix": 1760000054,
+          "raw_batch_id": "hist-1020-47471335",
+          "raw_sha256": "47471335cd54d74b83e7b02bf756f01a1d5003b6af6ffd7cd302d15229d17726",
+          "withheld_step": null,
+          "withheld_reason": null,
+          "ack_disposition": "sent"
+        }
+      ]
+    }
+  ]
+}

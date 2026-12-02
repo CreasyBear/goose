@@ -1,0 +1,1715 @@
+{
+  "cases": [
+    {
+      "input": {
+        "emissions": [
+          {
+            "awake": -2.3025850929940455,
+            "deep": -1.6094379124341003,
+            "light": -0.5108256237659907,
+            "rem": -2.3025850929940455
+          },
+          {
+            "awake": -0.916290731874155,
+            "deep": -1.8971199848858813,
+            "light": -1.0498221244986778,
+            "rem": -2.3025850929940455
+          },
+          {
+            "awake": 0.0,
+            "deep": 0.0,
+            "light": 0.0,
+            "rem": 0.0
+          },
+          {
+            "awake": -0.35667494393873245,
+            "deep": -2.3025850929940455,
+            "light": -2.3025850929940455,
+            "rem": -2.3025850929940455
+          }
+        ],
+        "id": "s05_masked_uniform_gap",
+        "labels": [
+          "light",
+          "awake",
+          "light",
+          "awake"
+        ],
+        "logPrior": {
+          "awake": -1.3862943611198906,
+          "deep": -1.3862943611198906,
+          "light": -1.3862943611198906,
+          "rem": -1.3862943611198906
+        },
+        "transition": {
+          "awake": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          },
+          "deep": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          },
+          "light": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          },
+          "rem": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          }
+        },
+        "validMask": [
+          true,
+          true,
+          false,
+          true
+        ]
+      },
+      "output": {
+        "epochs": [
+          {
+            "binaryAsleepProb": 0.8999999999999999,
+            "conf": 0.5999999999999999,
+            "margin": 0.3999999999999998
+          },
+          {
+            "binaryAsleepProb": 0.5999999999999999,
+            "conf": 0.39999999999999997,
+            "margin": 0.050000000000000044
+          },
+          {
+            "binaryAsleepProb": null,
+            "conf": null,
+            "margin": null
+          },
+          {
+            "binaryAsleepProb": 0.30000000000000004,
+            "conf": 0.6999999999999998,
+            "margin": 0.5999999999999999
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "emissions": [
+          {
+            "awake": -0.2,
+            "deep": -3.0,
+            "light": -1.5,
+            "rem": -3.0
+          },
+          {
+            "awake": -2.0,
+            "deep": -1.0,
+            "light": -0.3,
+            "rem": -2.0
+          },
+          {
+            "awake": -3.0,
+            "deep": -0.1,
+            "light": -1.2,
+            "rem": -3.0
+          }
+        ],
+        "id": "sticky_3epoch_hand",
+        "labels": [
+          "awake",
+          "light",
+          "deep"
+        ],
+        "logPrior": {
+          "awake": -1.3862943611198906,
+          "deep": -1.3862943611198906,
+          "light": -1.3862943611198906,
+          "rem": -1.3862943611198906
+        },
+        "transition": {
+          "awake": {
+            "awake": 0.85,
+            "deep": 0.0,
+            "light": 0.15,
+            "rem": 0.0
+          },
+          "deep": {
+            "awake": 0.01,
+            "deep": 0.84,
+            "light": 0.14,
+            "rem": 0.01
+          },
+          "light": {
+            "awake": 0.05,
+            "deep": 0.1,
+            "light": 0.8,
+            "rem": 0.05
+          },
+          "rem": {
+            "awake": 0.02,
+            "deep": 0.0,
+            "light": 0.13,
+            "rem": 0.85
+          }
+        },
+        "validMask": null
+      },
+      "output": {
+        "epochs": [
+          {
+            "binaryAsleepProb": 0.6348497467536558,
+            "conf": 0.36515025324634415,
+            "margin": 0.1173950226913118
+          },
+          {
+            "binaryAsleepProb": 0.9211327514022875,
+            "conf": 0.7373408703145559,
+            "margin": 0.5592112515528169
+          },
+          {
+            "binaryAsleepProb": 0.9562205783222668,
+            "conf": 0.36687444296476307,
+            "margin": 0.21399970417553998
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "emissions": [
+          {
+            "awake": 0.0,
+            "deep": 0.0,
+            "light": 0.0,
+            "rem": 0.0
+          },
+          {
+            "awake": 0.0,
+            "deep": 0.0,
+            "light": 0.0,
+            "rem": 0.0
+          },
+          {
+            "awake": 0.0,
+            "deep": 0.0,
+            "light": 0.0,
+            "rem": 0.0
+          }
+        ],
+        "id": "uniform_all_quarter",
+        "labels": [
+          "light",
+          "light",
+          "light"
+        ],
+        "logPrior": {
+          "awake": -1.3862943611198906,
+          "deep": -1.3862943611198906,
+          "light": -1.3862943611198906,
+          "rem": -1.3862943611198906
+        },
+        "transition": {
+          "awake": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          },
+          "deep": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          },
+          "light": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          },
+          "rem": {
+            "awake": 0.25,
+            "deep": 0.25,
+            "light": 0.25,
+            "rem": 0.25
+          }
+        },
+        "validMask": null
+      },
+      "output": {
+        "epochs": [
+          {
+            "binaryAsleepProb": 0.75,
+            "conf": 0.25,
+            "margin": 0.0
+          },
+          {
+            "binaryAsleepProb": 0.75,
+            "conf": 0.25,
+            "margin": 0.0
+          },
+          {
+            "binaryAsleepProb": 0.75,
+            "conf": 0.25,
+            "margin": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "emissions": [
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          },
+          {
+            "awake": -5.0,
+            "deep": -4.0,
+            "light": -0.1,
+            "rem": -4.0
+          }
+        ],
+        "id": "underflow_safe_200",
+        "labels": [
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light",
+          "light"
+        ],
+        "logPrior": {
+          "awake": -1.3862943611198906,
+          "deep": -1.3862943611198906,
+          "light": -1.3862943611198906,
+          "rem": -1.3862943611198906
+        },
+        "transition": {
+          "awake": {
+            "awake": 0.85,
+            "deep": 0.0,
+            "light": 0.15,
+            "rem": 0.0
+          },
+          "deep": {
+            "awake": 0.01,
+            "deep": 0.84,
+            "light": 0.14,
+            "rem": 0.01
+          },
+          "light": {
+            "awake": 0.05,
+            "deep": 0.1,
+            "light": 0.8,
+            "rem": 0.05
+          },
+          "rem": {
+            "awake": 0.02,
+            "deep": 0.0,
+            "light": 0.13,
+            "rem": 0.85
+          }
+        },
+        "validMask": null
+      },
+      "output": {
+        "firstConf": 0.9916859189033714,
+        "lastConf": 0.9956737363023722,
+        "midConf": 0.999235737017444
+      }
+    }
+  ],
+  "function": "SleepEpochConfidence.posterior"
+}

@@ -1,0 +1,39 @@
+{
+  "corpus_sha256": "ca43a4b62e0a0605d5bc862d2e4ede472b58491ca433f7332847b840ded8de97",
+  "engine": 5300,
+  "margins": {
+    "deep_recall": 0.05,
+    "kappa4": 0.02
+  },
+  "psg": {
+    "measured": false
+  },
+  "schema": 1,
+  "shipped_method": "v3",
+  "synthetic": {
+    "bias_pp": {
+      "deep": -1.3289715804538949,
+      "light": -2.6783888775301574,
+      "rem": 2.5352688611735843,
+      "wake": 1.4720915968104682
+    },
+    "class_coverage": {
+      "deep": 1.0,
+      "light": 1.0,
+      "rem": 1.0,
+      "wake": 1.0
+    },
+    "const_asleep_agreement": 0.9229196483336741,
+    "final_wake_err_min_p50": -3.0,
+    "kappa2": 0.9048602968590435,
+    "kappa4": 0.8636427835585859,
+    "nights": 12,
+    "onset_err_min_p50": 3.0,
+    "recall": {
+      "deep": 0.8287179487179487,
+      "light": 0.8721603563474387,
+      "rem": 1.0,
+      "wake": 1.0
+    }
+  }
+}

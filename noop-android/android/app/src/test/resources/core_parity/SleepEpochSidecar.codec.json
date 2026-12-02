@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "input": {
+        "conf": [
+          0.85,
+          0.42,
+          null,
+          0.71
+        ],
+        "end": 1700000130,
+        "engine": 5300,
+        "id": "encode_decode_roundtrip",
+        "kinds": [
+          0,
+          1,
+          9,
+          0
+        ],
+        "method": 3,
+        "stagesJSON": "[{\"end\":1700000130,\"stage\":\"light\",\"start\":1700000010}]",
+        "start": 1700000010
+      },
+      "output": {
+        "badSumValid": false,
+        "decodedValid": true,
+        "encoded": "{\"e\":1700000130,\"eng\":5300,\"g\":30,\"m\":3,\"n\":4,\"r\":[[8,1],[14,1],[90,1],[7,1]],\"s\":1700000010,\"sig\":\"7a5921889d795951\",\"v\":1}",
+        "sigHex": "7a5921889d795951",
+        "wrongSigValid": false
+      }
+    }
+  ],
+  "function": "SleepEpochSidecar.codec"
+}

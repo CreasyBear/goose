@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_food"
+        android:shortcutLongLabel="@string/shortcut_log_food_long"
+        android:shortcutShortLabel="@string/shortcut_log_food_short"
+        android:shortcutId="log_food">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="goose://shortcut/food"
+            android:targetClass="com.noop.ui.MainActivity"
+            android:targetPackage="@string/shortcut_target_package" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_dose"
+        android:shortcutLongLabel="@string/shortcut_log_dose_long"
+        android:shortcutShortLabel="@string/shortcut_log_dose_short"
+        android:shortcutId="log_dose">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="goose://shortcut/dose"
+            android:targetClass="com.noop.ui.MainActivity"
+            android:targetPackage="@string/shortcut_target_package" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ecg"
+        android:shortcutLongLabel="@string/shortcut_ecg_long"
+        android:shortcutShortLabel="@string/shortcut_ecg_short"
+        android:shortcutId="take_ecg">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="goose://shortcut/ecg"
+            android:targetClass="com.noop.ui.MainActivity"
+            android:targetPackage="@string/shortcut_target_package" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_today"
+        android:shortcutLongLabel="@string/shortcut_today_long"
+        android:shortcutShortLabel="@string/shortcut_today_short"
+        android:shortcutId="today">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="goose://shortcut/today"
+            android:targetClass="com.noop.ui.MainActivity"
+            android:targetPackage="@string/shortcut_target_package" />
+    </shortcut>
+</shortcuts>

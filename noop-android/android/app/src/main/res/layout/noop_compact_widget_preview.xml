@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/GooseWidgetPreviewCard">
+    <TextView style="@style/GooseWidgetPreviewTitle" android:text="@string/widget_compact_name" />
+    <TextView style="@style/GooseWidgetPreviewMetric" android:text="@string/noop_compact_preview_metric" />
+    <TextView style="@style/GooseWidgetPreviewDetail" android:text="@string/noop_compact_preview_detail" />
+</LinearLayout>
