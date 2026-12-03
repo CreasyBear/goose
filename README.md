@@ -4,7 +4,7 @@
 
 <h1 align="center">goose</h1>
 
-<p align="center"><strong>A local-first Android companion for your WHOOP strap.</strong></p>
+<p align="center"><strong>The pharmacokinetic fork of NOOP Forge. Watch your WHOOP numbers change with what you take.</strong></p>
 <p align="center">
   <a href="#download"><img src="https://img.shields.io/badge/Android%20only%20at%20this%20stage-1F6A50?style=flat-square" alt="Android only at this stage"></a>
   <br>
