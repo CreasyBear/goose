@@ -47,10 +47,17 @@ public enum CoreBackup {
             var values = hostSettings.map(BackupSettings.decode) ?? [:]
             if let goals = GoalBackupBundle.encode(from: preferences) { values[GoalBackupBundle.settingsKey] = goals }
             let settings = values.isEmpty ? nil : BackupSettings.encode(values)
+            var manifest = BackupArchive.manifestJSON(appVersion: appVersion, appBuild: appBuild, platform: "android")
+            if let hostSettings,
+               let supplied = try JSONSerialization.jsonObject(with: hostSettings) as? [String: Any],
+               let digest = supplied["gooseDoseJournalSha256"] as? String {
+                var fields = try JSONSerialization.jsonObject(with: manifest) as? [String: Any] ?? [:]
+                fields["gooseDoseJournalSha256"] = digest
+                manifest = try JSONSerialization.data(withJSONObject: fields)
+            }
             try BackupArchive.writeVerified(
                 dbURL: snapshot, to: destURL, settingsJSON: settings,
-                manifestJSON: BackupArchive.manifestJSON(appVersion: appVersion, appBuild: appBuild,
-                                                         platform: "android"),
+                manifestJSON: manifest,
                 extraJSON: extraJSON,
                 extraFiles: extraFiles,
                 scratchRoot: URL(fileURLWithPath: scratch, isDirectory: true))
@@ -91,6 +98,16 @@ public enum CoreBackup {
                     return try image.serialized()
                 }
                 try WhoopStore.keepFollowedStrap(followedStrap, inRestoredStoreAt: database.path)
+                // Retain the fully prepared replacement for the Android two-store restore before the live swap.
+                let pending = URL(fileURLWithPath: scratch, isDirectory: true)
+                if FileManager.default.fileExists(atPath: pending.appendingPathComponent("prepare-dose-swap").path) {
+                    let temp = pending.appendingPathComponent("prepared-core.tmp")
+                    try BackupArchive.snapshotLiveDatabase(from: database, to: temp)
+                    if let complaint = DatabaseIntegrity.quickCheckFailure(atPath: temp.path) {
+                        throw NSError(domain: "CoreBackup", code: 1, userInfo: [NSLocalizedDescriptionKey: complaint])
+                    }
+                    try FileManager.default.moveItem(at: temp, to: pending.appendingPathComponent("prepared-core.sqlite"))
+                }
             },
             wantedExtraEntries: wantedExtraEntries,
             applyExtraEntry: { name, data in

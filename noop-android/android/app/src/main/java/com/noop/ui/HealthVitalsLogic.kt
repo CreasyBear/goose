@@ -1,6 +1,7 @@
 package com.noop.ui
 
 import androidx.compose.ui.graphics.Color
+import com.noop.ui.goose.GooseDarkTokens
 import com.noop.R
 import com.noop.analytics.Baselines
 import com.noop.analytics.MetricCfg
@@ -8,7 +9,6 @@ import com.noop.analytics.SkinTempDisplay
 import com.noop.analytics.VitalBands
 import com.noop.data.DailyMetric
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -248,9 +248,9 @@ internal data class Vital(
     /** Colour communicates directional state: favorable/in-range = category colour,
      *  adverse = warning amber, no data = tertiary. */
     val accent: Color = when (direction) {
-        VitalDirection.NO_DATA -> Palette.textTertiary
+        VitalDirection.NO_DATA -> GooseDarkTokens.contentTertiary
         VitalDirection.FAVORABLE, VitalDirection.IN_RANGE -> metricColor
-        VitalDirection.ADVERSE -> Palette.statusWarning
+        VitalDirection.ADVERSE -> GooseDarkTokens.signalWarning
     }
 
     /** The in-range caption that stands in for a StatePill inside the fixed-height tile.
@@ -417,11 +417,6 @@ internal fun spo2MissingCaptionRes(hasRawSpo2: Boolean): Int =
     if (hasRawSpo2) R.string.l10n_health_screen_raw_counts_only_needs_an_import_d0e33552
     else R.string.l10n_health_screen_no_spo_import_or_health_value_408f8c55
 
-internal enum class VitalCaptionMode {
-    AS_OF,
-    RANGE,
-}
-
 /** Build the vitals, banded against the user's OWN trailing baseline once 14 trusted
  *  nights exist (population ranges before that — VitalBands does the deciding).
  *
@@ -560,7 +555,7 @@ internal fun vitalsFor(
             asOfLabel = asOfLabel(todayKey),
             rangeCaption = respRangeCaption,
             banding = VitalBands.band(effectiveD?.respRateBpm, respSeries, 12.0..20.0, Baselines.respCfg),
-            metricColor = Palette.metricCyan,
+            metricColor = GooseDarkTokens.signalStrain,
             sparkline = trail(effectiveD?.respRateBpm) { it.respRateBpm },
             direction = classifyVitalDirection(
                 VitalMetricKind.RESP, effectiveD?.respRateBpm, respSeries, 12.0..20.0, Baselines.respCfg,
@@ -581,7 +576,7 @@ internal fun vitalsFor(
             rangeCaption = spo2RangeCaption,
             // Never band unverified spo2_candidate_82 into clinical 95..100% outOfRange.
             banding = spo2BandForDisplay(effectiveD?.spo2Pct),
-            metricColor = Palette.metricCyan,
+            metricColor = GooseDarkTokens.signalStrain,
             sparkline = trail(effectiveD?.spo2Pct) { it.spo2Pct },
             isEstimate = isSpo2Estimate,
             direction = classifyVitalDirection(
@@ -597,7 +592,7 @@ internal fun vitalsFor(
             asOfLabel = asOfLabel(todayKey),
             rangeCaption = spo2rawRangeCaption,
             banding = VitalBands.band(d?.let(spo2RawMean), emptyList(), 0.0..65535.0, null),
-            metricColor = Palette.metricCyan,
+            metricColor = GooseDarkTokens.signalStrain,
             sparkline = trail(d?.let(spo2RawMean)) { spo2RawMean(it) },
             direction = VitalDirection.NO_DATA,
         ),
@@ -613,7 +608,7 @@ internal fun vitalsFor(
                 d?.restingHr?.toDouble(), rhrSeries, 40.0..60.0,
                 Baselines.restingHRCfg,
             ),
-            metricColor = Palette.metricRose,
+            metricColor = GooseDarkTokens.signalDestructive,
             sparkline = trail(d?.restingHr?.toDouble()) { it.restingHr?.toDouble() },
             direction = classifyVitalDirection(
                 VitalMetricKind.RHR, d?.restingHr?.toDouble(), rhrSeries, 40.0..60.0, Baselines.restingHRCfg,
@@ -630,7 +625,7 @@ internal fun vitalsFor(
             asOfLabel = asOfLabel(todayKey),
             rangeCaption = hrvRangeCaption,
             banding = VitalBands.band(d?.avgHrv, hrvSeries, 40.0..120.0, Baselines.hrvLnCfg, logTransform = true),
-            metricColor = Palette.metricPurple,
+            metricColor = GooseDarkTokens.signalSleep,
             sparkline = trail(d?.avgHrv) { it.avgHrv },
             caveat = if ((d?.day?.let { hrvOverCountByDay[it] } ?: 0.0) >= 0.5) "unverified · over-reports R-R" else null,
             direction = classifyVitalDirection(
@@ -649,7 +644,7 @@ internal fun vitalsFor(
             } else {
                 skinRangeCaption
             },
-            banding = skinResult, metricColor = Palette.metricAmber,
+            banding = skinResult, metricColor = GooseDarkTokens.signalRecoveryMid,
             sparkline = trail(skin) { row ->
                 skinSelector(row)?.takeIf { VitalBands.isAbsoluteSkinTemp(it) == skinIsAbsolute }
             },
@@ -721,18 +716,6 @@ private fun latestVital(
         ?: emptyByKey.getValue(key)
 }
 
-internal fun selectedDayLabel(offset: Int): String = when (offset) {
-    0 -> "Today"
-    1 -> "Yesterday"
-    else -> "2 days ago"
-}
-
-internal fun missingVitalsTitle(offset: Int): String = when (offset) {
-    0 -> "We didn't get today's data"
-    1 -> "We didn't get yesterday's data"
-    else -> "We didn't get data from 2 days ago"
-}
-
 internal fun asOfLabel(day: String?): String? {
     if (day.isNullOrBlank()) return null
     val date = runCatching { LocalDate.parse(day) }.getOrNull() ?: return "as of $day"
@@ -740,6 +723,6 @@ internal fun asOfLabel(day: String?): String? {
     return when (date) {
         today -> "as of today"
         today.minusDays(1) -> "as of yesterday"
-        else -> "as of ${date.format(DateTimeFormatter.ofPattern("d MMM", Locale.US))}"
+        else -> "as of ${formatShortDayLabel(date)}"
     }
 }

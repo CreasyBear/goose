@@ -186,7 +186,7 @@ object CoreFoodPkExtractor {
      */
     private val CAFFEINE_RULES: List<CaffeineBeverageRule> = listOf(
         CaffeineBeverageRule(
-            label = "USDA cold brew reference",
+            label = "Estimated",
             pattern = wordBounded(
                 "cold[\\s-]+brew",
                 "coldbrew",
@@ -196,14 +196,14 @@ object CoreFoodPkExtractor {
             fallbackSingleServingMg = 180.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA matcha reference",
+            label = "Estimated",
             pattern = wordBounded("matcha"),
             mgPer100g = 35.0,
             fallbackSingleServingMg = 70.0,
             isMatcha = true,
         ),
         CaffeineBeverageRule(
-            label = "USDA espresso milk drink reference",
+            label = "Estimated",
             pattern = wordBounded(
                 "latte[\\s-]+macchiato",
                 "caramel[\\s-]+macchiato",
@@ -218,31 +218,31 @@ object CoreFoodPkExtractor {
             fallbackSingleServingMg = 75.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA espresso reference",
+            label = "Estimated",
             pattern = wordBounded("espresso", "ristretto", "cortado", "macchiato"),
             mgPer100g = 212.0,
             fallbackSingleServingMg = 64.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA brewed coffee reference",
+            label = "Estimated",
             pattern = wordBounded("coffee", "drip", "americano", "pour[\\s-]+over", "pourover", "kaffee", "filterkaffee", "eiskaffee"),
             mgPer100g = 40.0,
             fallbackSingleServingMg = 95.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA energy drink reference",
+            label = "Estimated",
             pattern = wordBounded("energy[\\s-]+drink", "red[\\s-]+bull", "redbull", "monster", "celsius"),
             mgPer100g = 32.0,
             fallbackSingleServingMg = 80.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA yerba mate reference",
+            label = "Estimated",
             pattern = wordBounded("yerba[\\s-]+mate", "yerba", "mate[\\s-]+tee"),
             mgPer100g = 35.0,
             fallbackSingleServingMg = 80.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA black tea reference",
+            label = "Estimated",
             pattern = wordBounded(
                 "black[\\s-]+tea",
                 "earl[\\s-]+grey",
@@ -255,7 +255,7 @@ object CoreFoodPkExtractor {
             fallbackSingleServingMg = 48.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA green/oolong tea reference",
+            label = "Estimated",
             pattern = wordBounded(
                 "green[\\s-]+tea",
                 "oolong",
@@ -269,7 +269,7 @@ object CoreFoodPkExtractor {
             fallbackSingleServingMg = 28.0,
         ),
         CaffeineBeverageRule(
-            label = "USDA caffeinated cola reference",
+            label = "Estimated",
             pattern = wordBounded("cola", "colagetränk", "colagetraenk", "coke", "pepsi", "dr\\.?\\s*pepper", "mountain[\\s-]+dew", "mtn[\\s-]+dew"),
             mgPer100g = 10.0,
             fallbackSingleServingMg = 36.0,
@@ -313,7 +313,7 @@ object CoreFoodPkExtractor {
                     takenAtEpochSec = entry.loggedAtEpochSec,
                     sourceKind = DoseSourceKind.FOOD_LOG_MEASURED,
                     externalRefId = externalRefId(entry.entryId, PkCompoundCatalog.ETHANOL.id),
-                    matchedRuleLabel = "Measured alcohol_g from food log",
+                    matchedRuleLabel = "Imported",
                 ),
             )
         }
@@ -350,7 +350,7 @@ object CoreFoodPkExtractor {
         val scaledMg = if (isHalfCaff) rawMg * HALF_CAFF_MULTIPLIER else rawMg
         val clampedMg = scaledMg.coerceIn(MIN_CAFFEINE_MG, MAX_CAFFEINE_MG)
 
-        val ruleSuffix = if (isHalfCaff) " (half-caff 0.5x)" else ""
+        val ruleSuffix = if (isHalfCaff) " · half-caff" else ""
         return FoodDerivedDose(
             compoundId = PkCompoundCatalog.CAFFEINE.id,
             compoundName = PkCompoundCatalog.CAFFEINE.name,

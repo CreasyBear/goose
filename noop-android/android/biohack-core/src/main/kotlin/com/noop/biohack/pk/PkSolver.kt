@@ -347,6 +347,9 @@ object PkSolver {
         }
     }
 
+    internal fun sortMealEpochs(mealEpochsSec: List<Long>): LongArray =
+        if (mealEpochsSec.isEmpty()) LongArray(0) else mealEpochsSec.toLongArray().also { it.sort() }
+
     /**
      * Determines whether a dose was taken in the fed state given explicit [FedState] or
      * proximity to any logged meal timestamp in `[takenAt - 2h, takenAt + 30m]`.
@@ -359,6 +362,23 @@ object PkSolver {
         FedState.FASTED -> false
         FedState.AUTO -> mealEpochsSec.any { mealSec ->
             mealSec in (dose.takenAtEpochSec - FED_LOOKBACK_BEFORE_DOSE_SEC)..(dose.takenAtEpochSec + FED_LOOKAHEAD_AFTER_DOSE_SEC)
+        }
+    }
+
+    internal fun isDoseFedSorted(
+        dose: PkDoseInput,
+        sortedMealEpochsSec: LongArray,
+    ): Boolean = when (dose.fedState) {
+        FedState.FED -> true
+        FedState.FASTED -> false
+        FedState.AUTO -> if (sortedMealEpochsSec.isEmpty()) {
+            false
+        } else {
+            val lo = dose.takenAtEpochSec - FED_LOOKBACK_BEFORE_DOSE_SEC
+            val hi = dose.takenAtEpochSec + FED_LOOKAHEAD_AFTER_DOSE_SEC
+            val idx = sortedMealEpochsSec.binarySearch(lo)
+            val insert = if (idx >= 0) idx else -idx - 1
+            insert < sortedMealEpochsSec.size && sortedMealEpochsSec[insert] <= hi
         }
     }
 
@@ -378,6 +398,30 @@ object PkSolver {
         dose: PkDoseInput,
         mealEpochsSec: List<Long>,
         forcedHalfLifeHours: Double? = null,
+    ): ResolvedDoseKinetics? = resolveDoseKineticsWithPredicate(
+        compound = compound,
+        dose = dose,
+        forcedHalfLifeHours = forcedHalfLifeHours,
+        isFed = { isDoseFed(dose, mealEpochsSec) },
+    )
+
+    internal fun resolveDoseKinetics(
+        compound: PkCompoundSpec,
+        dose: PkDoseInput,
+        sortedMealEpochsSec: LongArray,
+        forcedHalfLifeHours: Double? = null,
+    ): ResolvedDoseKinetics? = resolveDoseKineticsWithPredicate(
+        compound = compound,
+        dose = dose,
+        forcedHalfLifeHours = forcedHalfLifeHours,
+        isFed = { isDoseFedSorted(dose, sortedMealEpochsSec) },
+    )
+
+    private inline fun resolveDoseKineticsWithPredicate(
+        compound: PkCompoundSpec,
+        dose: PkDoseInput,
+        forcedHalfLifeHours: Double?,
+        isFed: () -> Boolean,
     ): ResolvedDoseKinetics? {
         if (forcedHalfLifeHours != null) {
             require(forcedHalfLifeHours.isFinite() && forcedHalfLifeHours > 0.0) {
@@ -394,7 +438,7 @@ object PkSolver {
         return when (val m = compound.model) {
             is KineticModel.Bateman1Comp -> {
                 val effectiveHalfLife = forcedHalfLifeHours ?: dose.overrideHalfLifeHours ?: m.halfLifeHours
-                val fedActive = m.fedEffect != null && isDoseFed(dose, mealEpochsSec)
+                val fedActive = m.fedEffect != null && isFed()
                 val effectiveTmax = if (dose.route == Route.IV_BOLUS) {
                     0.0
                 } else if (fedActive) {
@@ -468,6 +512,185 @@ object PkSolver {
             }
         }
         return sumCentral to sumTotal
+    }
+
+    private data class RateKey(val kaBits: Long, val keBits: Long)
+
+    private class TailBucket(
+        val ka: Double,
+        val ke: Double,
+        var depot: Double = 0.0,
+        var central: Double = 0.0,
+    ) {
+        fun advance(dtHours: Double) {
+            if (dtHours <= 0.0) return
+            if (ka.isInfinite()) {
+                central = (central * exp(-ke * dtHours)).coerceAtLeast(0.0)
+                depot = 0.0
+            } else {
+                val kMin = min(ka, ke)
+                val d = abs(ka - ke) * dtHours
+                val transfer = depot * ka * dtHours * exp(-kMin * dtHours) * expm1OverX(d)
+                central = (central * exp(-ke * dtHours) + transfer).coerceAtLeast(0.0)
+                depot = (depot * exp(-ka * dtHours)).coerceAtLeast(0.0)
+            }
+        }
+    }
+
+    private class ScheduledDoseEntry(
+        val rd: ResolvedDoseKinetics,
+        val startSec: Long,
+        val tailSec: Long,
+    )
+
+    private fun foldDoseIntoTailBucket(
+        rd: ResolvedDoseKinetics,
+        evalEpochSec: Long,
+        bucketsMap: HashMap<RateKey, TailBucket>,
+        bucketsList: ArrayList<TailBucket>,
+    ) {
+        val elapsedHours = (evalEpochSec - rd.dose.takenAtEpochSec) / 3600.0
+        val addDepot: Double
+        val addCentral: Double
+        if (rd.bimodal != null) {
+            addDepot = batemanDepot(
+                doseCanonical = rd.doseCanonical * rd.bimodal.immediateFraction,
+                bioavailability = rd.bimodal.bioavailability,
+                kaPerHour = rd.kaPerHour,
+                elapsedHours = elapsedHours,
+            )
+            addCentral = bimodalCentral(rd.doseCanonical, rd.bimodal, elapsedHours)
+        } else {
+            addDepot = batemanDepot(
+                doseCanonical = rd.doseCanonical,
+                bioavailability = rd.bioavailability,
+                kaPerHour = rd.kaPerHour,
+                elapsedHours = elapsedHours,
+                lagHours = rd.lagHours,
+            )
+            addCentral = batemanCentral(
+                doseCanonical = rd.doseCanonical,
+                bioavailability = rd.bioavailability,
+                kaPerHour = rd.kaPerHour,
+                kePerHour = rd.kePerHour,
+                elapsedHours = elapsedHours,
+                lagHours = rd.lagHours,
+            )
+        }
+        val key = RateKey(rd.kaPerHour.toRawBits(), rd.kePerHour.toRawBits())
+        val bucket = bucketsMap.getOrPut(key) {
+            TailBucket(rd.kaPerHour, rd.kePerHour).also { bucketsList.add(it) }
+        }
+        bucket.depot += addDepot
+        bucket.central += addCentral
+    }
+
+    /**
+     * Evaluates linear superposition `(centralArray, totalArray)` across a non-decreasing
+     * sequence of timestamps [sortedEvalEpochsSec] in `O(M + N log N)` time via exact 2D
+     * `(ka, ke)` ODE state propagation once each dose exits its lag / ER infusion window.
+     */
+    internal fun evaluateSuperpositionSeries(
+        resolvedDoses: List<ResolvedDoseKinetics>,
+        sortedEvalEpochsSec: LongArray,
+    ): Pair<DoubleArray, DoubleArray> {
+        val m = sortedEvalEpochsSec.size
+        for (i in 1 until m) {
+            require(sortedEvalEpochsSec[i] >= sortedEvalEpochsSec[i - 1]) {
+                "timestamps must be sorted non-decreasing at index $i"
+            }
+        }
+        val centralOut = DoubleArray(m)
+        val totalOut = DoubleArray(m)
+        if (m == 0 || resolvedDoses.isEmpty()) return centralOut to totalOut
+
+        val entries = ArrayList<ScheduledDoseEntry>(resolvedDoses.size)
+        for (rd in resolvedDoses) {
+            val startSec = rd.dose.takenAtEpochSec
+            val tailSec = if (rd.bimodal != null) {
+                val endH = max(0.0, rd.bimodal.erLagHours + rd.bimodal.erDurationHours)
+                if (endH <= 0.0) startSec else startSec + kotlin.math.ceil(endH * 3600.0).toLong().coerceAtLeast(0L) + 1L
+            } else {
+                if (rd.lagHours <= 0.0) startSec else startSec + kotlin.math.ceil(rd.lagHours * 3600.0).toLong().coerceAtLeast(0L) + 1L
+            }
+            entries.add(ScheduledDoseEntry(rd, startSec, tailSec))
+        }
+        entries.sortBy { it.startSec }
+
+        val bucketsMap = HashMap<RateKey, TailBucket>(4)
+        val bucketsList = ArrayList<TailBucket>(4)
+        val transientActive = ArrayList<ScheduledDoseEntry>(8)
+        var pStart = 0
+        val n = entries.size
+        var prevT = sortedEvalEpochsSec[0]
+
+        for (i in 0 until m) {
+            val t = sortedEvalEpochsSec[i]
+            if (i > 0 && t > prevT) {
+                val dtHours = (t - prevT) / 3600.0
+                for (bIdx in 0 until bucketsList.size) {
+                    bucketsList[bIdx].advance(dtHours)
+                }
+            }
+            prevT = t
+
+            var k = 0
+            while (k < transientActive.size) {
+                val entry = transientActive[k]
+                if (entry.tailSec <= t) {
+                    foldDoseIntoTailBucket(entry.rd, t, bucketsMap, bucketsList)
+                    transientActive.removeAt(k)
+                } else {
+                    k++
+                }
+            }
+
+            while (pStart < n && entries[pStart].startSec <= t) {
+                val entry = entries[pStart]
+                if (entry.tailSec <= t) {
+                    foldDoseIntoTailBucket(entry.rd, t, bucketsMap, bucketsList)
+                } else {
+                    transientActive.add(entry)
+                }
+                pStart++
+            }
+
+            var sumCentral = 0.0
+            var sumTotal = 0.0
+            for (bIdx in 0 until bucketsList.size) {
+                val b = bucketsList[bIdx]
+                sumCentral += b.central
+                sumTotal += b.depot + b.central
+            }
+            for (tIdx in 0 until transientActive.size) {
+                val rd = transientActive[tIdx].rd
+                val elapsedHours = (t - rd.dose.takenAtEpochSec) / 3600.0
+                if (rd.bimodal != null) {
+                    sumCentral += bimodalCentral(rd.doseCanonical, rd.bimodal, elapsedHours)
+                    sumTotal += bimodalTotal(rd.doseCanonical, rd.bimodal, elapsedHours)
+                } else {
+                    sumCentral += batemanCentral(
+                        doseCanonical = rd.doseCanonical,
+                        bioavailability = rd.bioavailability,
+                        kaPerHour = rd.kaPerHour,
+                        kePerHour = rd.kePerHour,
+                        elapsedHours = elapsedHours,
+                        lagHours = rd.lagHours,
+                    )
+                    sumTotal += batemanTotal(
+                        doseCanonical = rd.doseCanonical,
+                        bioavailability = rd.bioavailability,
+                        kaPerHour = rd.kaPerHour,
+                        kePerHour = rd.kePerHour,
+                        elapsedHours = elapsedHours,
+                        lagHours = rd.lagHours,
+                    )
+                }
+            }
+            centralOut[i] = sumCentral
+            totalOut[i] = sumTotal
+        }
+        return centralOut to totalOut
     }
 
     private fun doseTmaxHours(rd: ResolvedDoseKinetics): Double {

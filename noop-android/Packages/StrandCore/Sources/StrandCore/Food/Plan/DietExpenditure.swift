@@ -38,17 +38,17 @@ public enum DietExpenditure {
     public static func estimate(intakeByDay: [String: Double], completeDays: Set<String>,
                                 weighIns: [(day: String, kg: Double)], strapByDay: [String: Double], today: String,
                                 kcalPerKg: Double = DietTargets.defaultKcalPerKg) -> Outcome {
-        guard let end = WeightSeries.date(forDay: today),
-              let start = Calendar(identifier: .gregorian).date(byAdding: .day, value: -(windowDays - 1), to: end) else {
+        guard let end = HostTimeZone.noon(forDayKey: today),
+              let start = HostTimeZone.calendar.date(byAdding: .day, value: -(windowDays - 1), to: end) else {
             return .missing(completeDays: 0, weighIns: 0)
         }
         func inWindow(_ day: String) -> Bool {
-            guard let date = WeightSeries.date(forDay: day) else { return false }
+            guard let date = HostTimeZone.noon(forDayKey: day) else { return false }
             return date >= start && date <= end
         }
         let days = completeDays.filter { inWindow($0) && $0 < today && (intakeByDay[$0] ?? 0) > 0 }.sorted()
         let weights = weighIns.filter { inWindow($0.day) && $0.kg.isFinite && $0.kg > 0 }
-        let dates = weights.compactMap { WeightSeries.date(forDay: $0.day) }
+        let dates = weights.compactMap { HostTimeZone.noon(forDayKey: $0.day) }
         let span = dates.isEmpty ? 0 : (dates.max()!.timeIntervalSince(dates.min()!) / 86_400)
         guard days.count >= minCompleteDays, weights.count >= minWeighIns, span >= Double(minWeighSpanDays),
               let fit = trend(weights) else {
@@ -67,7 +67,7 @@ public enum DietExpenditure {
     /// Least-squares trend of the weigh-ins in kilograms a day, with the slope's standard error.
     static func trend(_ points: [(day: String, kg: Double)]) -> (slopePerDay: Double, slopeErrorPerDay: Double)? {
         // Whole days: a clock change must not stretch one day by an hour and bend the slope.
-        let xy = points.compactMap { p in WeightSeries.date(forDay: p.day).map { (($0.timeIntervalSince1970 / 86_400).rounded(), p.kg) } }
+        let xy = points.compactMap { p in HostTimeZone.noon(forDayKey: p.day).map { (($0.timeIntervalSince1970 / 86_400).rounded(), p.kg) } }
         guard xy.count >= 3 else { return nil }
         let n = Double(xy.count)
         let mx = xy.map(\.0).reduce(0, +) / n, my = xy.map(\.1).reduce(0, +) / n

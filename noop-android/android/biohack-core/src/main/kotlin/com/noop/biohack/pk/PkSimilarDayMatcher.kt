@@ -90,7 +90,7 @@ object PkSimilarDayMatcher {
 
         val targetCanonicalId = canonicalCompoundId(targetDose.compoundId)
         val targetFamily = targetDose.doseUnit.family
-        val targetZdt = Instant.ofEpochSecond(targetDose.takenAtEpochSec).atZone(zoneId)
+        val targetZdt = Instant.ofEpochSecond(targetDose.takenAtEpochSec).atZone(targetDose.captureZoneOr(zoneId))
         val targetDay = targetZdt.toLocalDate()
         val targetMinuteOfDay = targetZdt.hour * 60 + targetZdt.minute
         val targetBucket = diurnalBucketForMinuteOfDay(targetMinuteOfDay)
@@ -131,7 +131,7 @@ object PkSimilarDayMatcher {
             val candCanonical = DoseQuantity(candidate.doseAmount, candidate.doseUnit).toCanonical()
             if (!candCanonical.isFinite() || candCanonical <= 0.0) continue
 
-            val candZdt = Instant.ofEpochSecond(candidate.takenAtEpochSec).atZone(zoneId)
+            val candZdt = Instant.ofEpochSecond(candidate.takenAtEpochSec).atZone(candidate.captureZoneOr(zoneId))
             val candDay = candZdt.toLocalDate()
             if (candDay == targetDay) continue
 

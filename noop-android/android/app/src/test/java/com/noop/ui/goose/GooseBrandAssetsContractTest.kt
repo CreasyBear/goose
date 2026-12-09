@@ -8,8 +8,9 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.File
 
 /**
- * Verifies Skunk Works Telemetry Goose (Concept B) vector brand assets, cold-launch splash parity,
- * removal of malformed legacy NOOP PNG blobs, and GooseWelcomeScreen hero emblem wiring (`RC-H14`).
+ * Verifies the goose-logo vector brand assets (traced from `assets_src/brand/goose-logo.png` by
+ * `tools/build_goose_brand_icons.py`), cold-launch splash parity, removal of malformed legacy NOOP PNG
+ * blobs, and the Welcome screen's hero mark wiring.
  */
 class GooseBrandAssetsContractTest {
 
@@ -71,7 +72,7 @@ class GooseBrandAssetsContractTest {
     }
 
     @Test
-    fun skunkWorksConceptBLauncherSplashAndNotificationVectorsAreValidAndFreeOfNoopNeon() {
+    fun gooseLogoLauncherSplashAndNotificationVectorsAreValidAndFreeOfNoopNeon() {
         val mainDir = locateAppMainDir()
         val resDir = File(mainDir, "res")
 
@@ -80,8 +81,9 @@ class GooseBrandAssetsContractTest {
         val bgSlateFile = File(resDir, "drawable/ic_launcher_background_slate.xml")
         val monoFile = File(resDir, "drawable/ic_launcher_monochrome.xml")
         val statGooseFile = File(resDir, "drawable/ic_stat_goose.xml")
+        val markFile = File(resDir, "drawable/goose_logo_mark.xml")
 
-        for (f in listOf(fgFile, bgFile, bgSlateFile, monoFile, statGooseFile)) {
+        for (f in listOf(fgFile, bgFile, bgSlateFile, monoFile, statGooseFile, markFile)) {
             val paths = parseVectorPaths(f)
             assertTrue("Non-blank pathData required in ${f.name}", paths.all { it.isNotBlank() })
         }
@@ -89,9 +91,15 @@ class GooseBrandAssetsContractTest {
         val fgText = fgFile.readText(Charsets.UTF_8)
         assertFalse("Legacy NOOP #03E095 loop must be removed from foreground", fgText.contains("03E095", ignoreCase = true))
         assertFalse("Searing #FFFFFF dot must not appear in foreground", fgText.contains("#FFFFFF", ignoreCase = true))
-        assertTrue("Foreground must include machined-titanium ring (#94A3B8)", fgText.contains("#94A3B8", ignoreCase = true))
-        assertTrue("Foreground must include bone-fog delta chevron (#E7ECF2)", fgText.contains("#E7ECF2", ignoreCase = true))
-        assertTrue("Foreground must include sage-emerald heartbeat horizon (#48C78E)", fgText.contains("#48C78E", ignoreCase = true))
+        for (text in listOf(fgText, markFile.readText(Charsets.UTF_8))) {
+            assertTrue("The logo's bone disc (#E7ECF2)", text.contains("#FFE7ECF2", ignoreCase = true))
+            assertTrue("The logo's slate goose (#131820)", text.contains("#FF131820", ignoreCase = true))
+            assertTrue("The logo's sage cheek (#48C78E)", text.contains("#FF48C78E", ignoreCase = true))
+        }
+        // The one-ink marks cut the goose out of the disc, so they must use the even-odd rule.
+        for (f in listOf(monoFile, statGooseFile)) {
+            assertTrue("${f.name} must cut the goose out (evenOdd)", f.readText(Charsets.UTF_8).contains("android:fillType=\"evenOdd\""))
+        }
 
         val bgText = bgFile.readText(Charsets.UTF_8)
         assertTrue("Launcher background must anchor on Nordic Slate #131820", bgText.contains("#131820", ignoreCase = true))
@@ -110,7 +118,7 @@ class GooseBrandAssetsContractTest {
         assertTrue(splashV31.contains("android:windowSplashScreenBackground"))
         assertTrue(splashV31.contains("@drawable/ic_launcher_foreground"))
 
-        val welcomeKt = File(mainDir, "java/com/noop/ui/goose/GooseWelcomeScreen.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseWelcomeScreen must render GooseBrandEmblem hero mark", welcomeKt.contains("GooseBrandEmblem("))
+        val welcomeKt = File(mainDir, "java/com/noop/ui/device/WelcomeScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("WelcomeScreen must render GooseBrandEmblem hero mark", welcomeKt.contains("GooseBrandEmblem("))
     }
 }

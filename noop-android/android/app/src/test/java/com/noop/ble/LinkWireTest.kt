@@ -399,12 +399,15 @@ class LinkWireTest {
     private fun invoke(client: WhoopBleClient, name: String, types: Array<Class<*>>, vararg args: Any?) =
         BleTestAccess.invokeMethod(client, name, types, *args)
 
-    /** Idle the main looper until [done] holds (the auto-continue decision hops through the IO scope). */
+    /**
+     * Run the main looper until [done] holds (the auto-continue decision hops through the IO scope). The fake
+     * clock stays put: advancing it while the IO hop runs fires the 10 s bond watchdog and bounces the link.
+     */
     private fun settle(done: () -> Boolean) {
-        repeat(200) {
-            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
-            if (done()) return
-            Thread.sleep(25)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+        while (!done() && System.nanoTime() < deadline) {
+            ShadowLooper.runUiThreadTasks()
+            Thread.sleep(5)
         }
     }
 
@@ -707,8 +710,6 @@ class LinkWireTest {
     fun `pull-to-sync and manual sync are eligible on a refused-hello link once history is ready`() {
         val refused = LiveState(connected = true, bonded = false, hrLinked = true, historyReady = true)
         assertTrue(WhoopBleClient.canRequestSync(refused.connected, refused.linkEstablished, false))
-        assertTrue(com.noop.ui.todayPullToSyncEnabled(refused.connected, refused.linkEstablished, false, refused.historyReady))
-        assertFalse(com.noop.ui.todayPullToSyncEnabled(refused.connected, refused.linkEstablished, false, false))
     }
 
     private class CapturingOps(val writes: MutableList<ByteArray>) : GattOps {

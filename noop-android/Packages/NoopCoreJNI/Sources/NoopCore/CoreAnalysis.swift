@@ -705,8 +705,14 @@ public enum CoreAnalysis {
         let targetStore = store ?? ShadowSession.storeAndPath?.store
         let storedLevel = targetStore?.coreHostStateString(forKey: MaxHeartRate.measuredLevelKey)
             ?? Host.strings[MaxHeartRate.measuredLevelKey]
-        return MaxHeartRate.resolve(overrideBpm: overrideBpm, age: Double(age),
-                                    measured: MaxHeartRate.Level(stored: storedLevel)?.bpm)
+        return passHRmax(overrideBpm: overrideBpm, age: age, storedLevel: storedLevel)
+    }
+
+    /// The same resolver with the persisted level handed in, so a read off the main actor (Today's live Effort)
+    /// resolves the yardstick without a hop behind a running pass.
+    public nonisolated static func passHRmax(overrideBpm: Int, age: Int, storedLevel: String?) -> MaxHeartRate.Resolved {
+        MaxHeartRate.resolve(overrideBpm: overrideBpm, age: Double(age),
+                             measured: MaxHeartRate.Level(stored: storedLevel)?.bpm)
     }
 
     /// Reset in-memory host caches (for cold-launch simulation in tests).

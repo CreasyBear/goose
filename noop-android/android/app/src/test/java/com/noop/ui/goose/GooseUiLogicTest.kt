@@ -1,5 +1,18 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDayProvenance
+import com.noop.ui.GooseHealthDotTone
+import com.noop.ui.GooseLogic
+import com.noop.ui.GooseSleepSummary
+import com.noop.ui.RecoveryStateReducer
+import com.noop.ui.RecoveryTier
+import com.noop.ui.RecoveryUiState
+import com.noop.ui.device.formatSignedDelta
+import com.noop.ui.recovery.GooseChargeProvenanceText
+import com.noop.ui.sleep.HypnogramStage
+import com.noop.ui.sleep.resolveHypnogramStage
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.VitalBands
 import com.noop.core.CoreRead
 import com.noop.data.DailyMetric
@@ -22,65 +35,9 @@ import org.junit.Test
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
+import com.noop.ui.sleep.GooseSleepProvenanceText
 
 class GooseUiLogicTest {
-
-    @Test
-    fun sharedVitalRowRequiresNightEvidenceBeforeShowingBloodOxygen() {
-        val spo2 = Vital(
-            key = "spo2", label = "Blood O₂", unit = "%", value = 98.0,
-            format = { it.toInt().toString() }, deltaText = "(+1)",
-            rangeCaption = "within 95 -- 100 %", missingCaption = "No overnight SpO₂",
-            banding = VitalBands.Result(VitalBands.Band.IN_RANGE, VitalBands.Basis.POPULATION, 0),
-            metricColor = GooseColors.RecoveryHigh,
-        )
-        val estimate = spo2.copy(isEstimate = true)
-        val unscored = spo2.copy(direction = VitalDirection.NO_DATA)
-        val masked = listOf(
-            resolveVitalRowDisplay(spo2, null),
-            resolveVitalRowDisplay(spo2, "98% · IN RANGE", Spo2NightState.ZERO_VALID),
-            resolveVitalRowDisplay(spo2, null, Spo2NightState.ABSENT),
-            resolveVitalRowDisplay(spo2, null, Spo2NightState.TOGGLE_OFF),
-            resolveVitalRowDisplay(estimate, "98%", Spo2NightState.VALID_CALIBRATED),
-            resolveVitalRowDisplay(unscored, null, Spo2NightState.VALID_CALIBRATED),
-            resolveVitalRowDisplay(spo2.copy(value = null), null, Spo2NightState.IMPORTED_CSV_ONLY),
-        )
-        for (display in masked) {
-            assertEquals("—", display.valueText)
-            assertNull(display.formattedDelta)
-            assertFalse(display.captionLine.contains('%'))
-            assertTrue(display.statusLabel in setOf("NO DATA", "OFF"))
-        }
-        assertEquals("OFF", resolveVitalRowDisplay(spo2, null, Spo2NightState.TOGGLE_OFF).statusLabel)
-        assertEquals("Uncalibrated SpO₂ estimate", resolveVitalRowDisplay(estimate, null).captionLine)
-
-        for (state in listOf(Spo2NightState.VALID_CALIBRATED, Spo2NightState.IMPORTED_CSV_ONLY)) {
-            val display = resolveVitalRowDisplay(spo2, null, state)
-            assertEquals("98%", display.valueText)
-            assertEquals("+1%", display.formattedDelta)
-            assertEquals("within 95–100%", display.captionLine)
-            assertEquals("IN RANGE", display.statusLabel)
-        }
-
-        val hrv = spo2.copy(
-            key = "hrv", label = "HRV", value = 70.0, unit = "ms",
-            direction = VitalDirection.FAVORABLE, rangeCaption = "within 45 -- 80 ms",
-        )
-        val display = resolveVitalRowDisplay(hrv, "Personal baseline")
-        assertEquals("70 ms", display.valueText)
-        assertEquals("+1 ms", display.formattedDelta)
-        assertEquals("Personal baseline", display.captionLine)
-        assertEquals("FAVORABLE", display.statusLabel)
-
-        val rhr = hrv.copy(
-            key = "rhr", label = "Resting HR", value = 65.0, unit = "bpm",
-            direction = VitalDirection.ADVERSE, rangeCaption = "within 40 -- 60 bpm",
-        )
-        val resting = resolveVitalRowDisplay(rhr, "Personal baseline")
-        assertEquals("65 bpm", resting.valueText)
-        assertEquals("+1 bpm", resting.formattedDelta)
-        assertEquals("OUTSIDE", resting.statusLabel)
-    }
 
     @Test
     fun recoveryTierMatchesWhoopThresholds() {
@@ -305,198 +262,6 @@ class GooseUiLogicTest {
     }
 
     @Test
-    fun dailyRhythmCoversMorningDaytimeAndEveningContextualPrompts() {
-        assertEquals(GooseRhythmPhase.Morning, GooseDailyRhythm.phaseForHour(5))
-        assertEquals(GooseRhythmPhase.Morning, GooseDailyRhythm.phaseForHour(10))
-        assertEquals(GooseRhythmPhase.Daytime, GooseDailyRhythm.phaseForHour(11))
-        assertEquals(GooseRhythmPhase.Daytime, GooseDailyRhythm.phaseForHour(19))
-        assertEquals(GooseRhythmPhase.Evening, GooseDailyRhythm.phaseForHour(20))
-        assertEquals(GooseRhythmPhase.Evening, GooseDailyRhythm.phaseForHour(2))
-
-        val sampleDay = CoreRead.Day(
-            day = "2026-11-24",
-            charge = 54.0,
-            effort = 50.0,
-            rest = 90.0,
-            sleepMinutes = 420.0,
-            deepMinutes = 90.0,
-            remMinutes = 100.0,
-            lightMinutes = 230.0,
-            efficiency = 0.94,
-            restingHr = 50,
-            hrv = 68.0,
-            respRate = 14.5,
-            spo2 = null,
-            skinTempDev = null,
-            steps = null,
-            heroSource = listOf("WHOOP"),
-        )
-
-        // Historical day -> completely hidden
-        assertNull(GooseDailyRhythm.resolve(hourOfDay = 14, day = sampleDay, journalCount = 0, isToday = false))
-
-        // Morning unlogged journal -> crisp journal prompt
-        val morningUnlogged = GooseDailyRhythm.resolve(hourOfDay = 7, day = sampleDay, journalCount = 0)
-        assertNotNull(morningUnlogged)
-        assertEquals(GooseRhythmPhase.Morning, morningUnlogged!!.phase)
-        assertEquals(GooseRhythmAction.OpenJournal, morningUnlogged.action)
-        assertTrue(morningUnlogged.detail.contains("journal", ignoreCase = true))
-
-        // Morning logged journal -> readiness guidance without nag action
-        val morningLogged = GooseDailyRhythm.resolve(hourOfDay = 8, day = sampleDay, journalCount = 4)
-        assertNotNull(morningLogged)
-        assertEquals(GooseRhythmPhase.Morning, morningLogged!!.phase)
-        assertNull(morningLogged.action)
-        assertTrue(morningLogged.title.contains("10.0–14.0"))
-        assertEquals("Morning · Overnight complete", morningLogged.detail)
-
-        // Daytime inside optimal target band (effort 50 -> strain 10.5 in 10.0..14.0) -> collapsed quietly
-        assertNull(GooseDailyRhythm.resolve(hourOfDay = 14, day = sampleDay, journalCount = 4))
-
-        // Daytime below optimal target band -> shown cleanly with zero duplicate Log Activity CTA
-        val lowStrainDay = sampleDay.copy(effort = 30.0) // strain 6.3 < 10.0
-        val daytimeBelow = GooseDailyRhythm.resolve(hourOfDay = 14, day = lowStrainDay, journalCount = 4)
-        assertNotNull(daytimeBelow)
-        assertEquals(GooseRhythmPhase.Daytime, daytimeBelow!!.phase)
-        assertNull(daytimeBelow.action)
-        assertEquals("Below 10.0–14.0 target", daytimeBelow.title)
-
-        // Evening wind-down shows sleep need only (zero redundant/contradictory Caffeine suffix on Today)
-        val eveningResidual = GooseDailyRhythm.resolve(
-            hourOfDay = 21,
-            day = sampleDay,
-            journalCount = 4,
-            caffeineResidualMg = 42.0,
-        )
-        assertNotNull(eveningResidual)
-        assertEquals(GooseRhythmPhase.Evening, eveningResidual!!.phase)
-        assertEquals(GooseRhythmAction.OpenSleep, eveningResidual.action)
-        assertTrue(eveningResidual.title.contains("needed"))
-        assertFalse(eveningResidual.title.contains("Caffeine", ignoreCase = true))
-        assertEquals("Evening · Wind down", eveningResidual.detail)
-
-        val eveningClear = GooseDailyRhythm.resolve(
-            hourOfDay = 22,
-            day = sampleDay,
-            journalCount = 4,
-            caffeineResidualMg = 12.0,
-        )
-        assertNotNull(eveningClear)
-        assertEquals(GooseRhythmPhase.Evening, eveningClear!!.phase)
-        assertEquals(GooseRhythmAction.OpenSleep, eveningClear.action)
-        assertTrue(eveningClear.title.contains("needed"))
-        assertFalse(eveningClear.title.contains("Caffeine", ignoreCase = true))
-        assertEquals("Evening · Wind down", eveningClear.detail)
-    }
-
-    @Test
-    fun behavioralBannerResolverEnforcesStrictSixLevelPriority() {
-        val now = 2_000_000L
-        val staleSync = now - 18L * 3600L
-        val freshSync = now - 2L * 3600L
-
-        // 1. SafeModeActive beats everything else
-        assertEquals(
-            GooseBehavioralBanner.SafeModeActive,
-            GooseBehavioralBannerResolver.resolve(
-                GooseBannerInputs(
-                    safeModeActive = true,
-                    storedDayCount = 0,
-                    hasPairedStrap = false,
-                    isDemo = false,
-                    bluetoothOff = true,
-                    lastSyncSec = staleSync,
-                    nowSec = now,
-                    batteryRestricted = true,
-                ),
-            ),
-        )
-
-        // 2. DayZeroEmpty when zero days, no paired strap, and not demo
-        assertEquals(
-            GooseBehavioralBanner.DayZeroEmpty,
-            GooseBehavioralBannerResolver.resolve(
-                GooseBannerInputs(
-                    safeModeActive = false,
-                    storedDayCount = 0,
-                    hasPairedStrap = false,
-                    isDemo = false,
-                    bluetoothOff = true,
-                    lastSyncSec = null,
-                    nowSec = now,
-                    batteryRestricted = true,
-                ),
-            ),
-        )
-
-        // 3. BluetoothOff beats StaleSync and BatteryRestricted when strap paired
-        assertEquals(
-            GooseBehavioralBanner.BluetoothOff,
-            GooseBehavioralBannerResolver.resolve(
-                GooseBannerInputs(
-                    safeModeActive = false,
-                    storedDayCount = 30,
-                    hasPairedStrap = true,
-                    isDemo = false,
-                    bluetoothOff = true,
-                    lastSyncSec = staleSync,
-                    nowSec = now,
-                    batteryRestricted = true,
-                ),
-            ),
-        )
-
-        // 4. StaleSync (>12h) beats BatteryRestricted
-        val staleResult = GooseBehavioralBannerResolver.resolve(
-            GooseBannerInputs(
-                safeModeActive = false,
-                storedDayCount = 30,
-                hasPairedStrap = true,
-                isDemo = false,
-                bluetoothOff = false,
-                lastSyncSec = staleSync,
-                nowSec = now,
-                batteryRestricted = true,
-            ),
-        )
-        assertEquals(GooseBehavioralBanner.StaleSync(18L), staleResult)
-
-        // 5. BatteryRestricted when sync is fresh and BT is on
-        assertEquals(
-            GooseBehavioralBanner.BatteryRestricted,
-            GooseBehavioralBannerResolver.resolve(
-                GooseBannerInputs(
-                    safeModeActive = false,
-                    storedDayCount = 30,
-                    hasPairedStrap = true,
-                    isDemo = false,
-                    bluetoothOff = false,
-                    lastSyncSec = freshSync,
-                    nowSec = now,
-                    batteryRestricted = true,
-                ),
-            ),
-        )
-
-        // 6. Healthy renders nothing
-        assertEquals(
-            GooseBehavioralBanner.Healthy,
-            GooseBehavioralBannerResolver.resolve(
-                GooseBannerInputs(
-                    safeModeActive = false,
-                    storedDayCount = 30,
-                    hasPairedStrap = true,
-                    isDemo = false,
-                    bluetoothOff = false,
-                    lastSyncSec = freshSync,
-                    nowSec = now,
-                    batteryRestricted = false,
-                ),
-            ),
-        )
-    }
-
-    @Test
     fun gooseUiEnforcesTwoLayerSemanticTokensNoRawHex() {
         val candidateDirs = listOf(
             File("src/main/java/com/noop/ui/goose"),
@@ -510,8 +275,11 @@ class GooseUiLogicTest {
             gooseDir,
         )
 
-        val ktFiles = gooseDir!!.listFiles { f -> f.isFile && f.extension == "kt" }?.sortedBy { it.name }.orEmpty()
-        assertTrue("Expected Goose UI Kotlin source files in ${gooseDir.path}", ktFiles.size >= 10)
+        val ktFiles = (
+            gooseDir!!.listFiles { f -> f.isFile && f.extension == "kt" }.orEmpty().toList() +
+                listOf(File(gooseDir.parentFile, "designsystem/GooseCompoundColors.kt")).filter { it.isFile }
+            ).sortedBy { it.name }
+        assertTrue("Expected Goose UI spine Kotlin source files in ${gooseDir.path}", ktFiles.size >= 9)
 
         val rawHexPattern = Regex("""Color\s*\(\s*0[xX]""")
         val screenViolations = mutableListOf<String>()
@@ -963,29 +731,29 @@ class GooseUiLogicTest {
             ),
         ).provenance
 
-        assertEquals("RECOVERY-V1", GooseChargeProvenanceText.versionTag(built))
+        assertEquals("Recovery-v1", GooseChargeProvenanceText.versionTag(built))
         val causes = GooseChargeProvenanceText.lowConfidenceCauseLines(built)
         assertEquals(3, causes.size)
-        assertEquals("HRV WINDOWS 3 / 5", causes[0])
-        assertEquals("STAGING 62% / 80%", causes[1])
-        assertEquals("CORRECTED BEATS 22% / 15% +2", causes[2])
+        assertEquals("HRV windows 3 / 5", causes[0])
+        assertEquals("Staging 62% / 80%", causes[1])
+        assertEquals("Corrected beats 22% / 15% +2", causes[2])
 
         val hrvTerm = built.terms.first { it.id == "hrv" }
-        val drawer = GooseChargeProvenanceText.driverTelemetryLines(hrvTerm)
+        val drawer = GooseChargeProvenanceText.driverTelemetryLines(hrvTerm, temp = TemperatureUnit.CELSIUS)
         assertTrue(drawer.baselineLine!!.contains("61 ±"))
-        assertTrue(drawer.baselineLine!!.contains("23 NIGHTS · TRUSTED"))
-        assertTrue(drawer.zWeightLine!!.contains("WEIGHT"))
+        assertTrue(drawer.baselineLine!!.contains("23 nights · trusted"))
+        assertTrue(drawer.zWeightLine!!.contains("Weight"))
         assertTrue(drawer.sensitivityLine!!.contains("±1σ"))
-        assertEquals("INPUT  MEASURED", drawer.inputLine)
+        assertEquals("Input  Measured", drawer.inputLine)
 
         val shadow = GooseChargeProvenanceText.shadowStripRows(built)
         assertEquals(2, shadow.size)
-        assertEquals("LN RMSSD 7/60", shadow[0].label)
-        assertEquals("WITHIN BAND", shadow[0].status)
-        assertEquals("+0.31σ", shadow[0].sigmaText)
-        assertEquals("MAD DEAD-ZONE", shadow[1].label)
-        assertEquals("BELOW", shadow[1].status)
-        assertEquals("−0.84σ", shadow[1].sigmaText)
+        assertEquals("HRV, 7 vs 60 nights", shadow[0].label)
+        assertEquals("Within usual", shadow[0].status)
+        assertEquals("+0.31 SD", shadow[0].sigmaText)
+        assertEquals("HRV, robust check", shadow[1].label)
+        assertEquals("Below usual", shadow[1].status)
+        assertEquals("−0.84 SD", shadow[1].sigmaText)
         // Shadow strip must never display a 0-100 score
         shadow.forEach { assertFalse(it.sigmaText.contains("%") || it.sigmaText.contains("44")) }
 
@@ -1008,8 +776,8 @@ class GooseUiLogicTest {
                 skin = null,
             ),
         )
-        assertEquals("SINCE RESET 12 NOV", GooseChargeProvenanceText.baselinesPanelTrailing(withSnap))
-        val panelRows = GooseChargeProvenanceText.baselinesPanelRows(withSnap)
+        assertEquals("Since reset 12 Nov", GooseChargeProvenanceText.baselinesPanelTrailing(withSnap))
+        val panelRows = GooseChargeProvenanceText.baselinesPanelRows(withSnap, temp = TemperatureUnit.CELSIUS)
         assertEquals(2, panelRows.size)
         assertEquals("Δ −1.2", panelRows[1].deltaText)
     }
@@ -1032,7 +800,7 @@ class GooseUiLogicTest {
             ),
         ).provenance
         assertEquals(
-            "HRV BASELINE" to "2 / 4 NIGHTS · RESET 20 NOV",
+            "HRV baseline" to "2 / 4 nights · reset 20 Nov",
             GooseChargeProvenanceText.missingChargeRow(calProv),
         )
         val reduced = RecoveryStateReducer.reduce(
@@ -1040,6 +808,7 @@ class GooseUiLogicTest {
             day = null,
             drivers = null,
             provenance = calProv,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(RecoveryUiState.WarmingUp(validNights = 2, target = 4), reduced)
 
@@ -1085,23 +854,23 @@ class GooseUiLogicTest {
             clockOffsetS = 90,
             bandVeto = com.noop.analytics.SleepBandVeto.OFF,
         )
-        assertEquals("V3 · ENGINE 5300", GooseSleepProvenanceText.headerTag(prov))
-        assertEquals("12% · 106 OF 884", GooseSleepProvenanceText.unsureRowValue(prov))
-        assertEquals("50 · 25m", GooseSleepProvenanceText.unscoredRowValue(prov.epochsUnscored))
-        assertEquals("OFF WRIST 10 · HR FLAG 4", GooseSleepProvenanceText.excludedBreakdown(prov))
-        assertEquals("STRAP · CORRECTED +90s", GooseSleepProvenanceText.clockText(prov.clock, prov.clockOffsetS))
-        assertEquals("OFF", GooseSleepProvenanceText.bandVetoText(prov.bandVeto))
+        assertEquals("V3 · version 5300", GooseSleepProvenanceText.headerTag(prov))
+        assertEquals("12% · 106 of 884 intervals", GooseSleepProvenanceText.unsureRowValue(prov))
+        assertEquals("25m · 50 intervals", GooseSleepProvenanceText.unscoredRowValue(prov.epochsUnscored))
+        assertEquals("off wrist 10 · heart rate 4", GooseSleepProvenanceText.excludedBreakdown(prov))
+        assertEquals("Strap, corrected +90s", GooseSleepProvenanceText.clockText(prov.clock, prov.clockOffsetS))
+        assertEquals("Off", GooseSleepProvenanceText.bandVetoText(prov.bandVeto))
 
         assertEquals(
-            "03:12 · LIGHT · UNSURE",
+            "03:12 · Light · low confidence",
             GooseSleepProvenanceText.scrubLabel("03:12", HypnogramStage.LIGHT, com.noop.analytics.SleepEpochKind.UNSURE, 52),
         )
         assertEquals(
-            "03:12 · UNSCORED",
+            "03:12 · Unscored",
             GooseSleepProvenanceText.scrubLabel("03:12", HypnogramStage.UNKNOWN, com.noop.analytics.SleepEpochKind.UNSCORED, null),
         )
         assertEquals(
-            "03:12 · EXCLUDED · OFF WRIST",
+            "03:12 · Not scored · strap off wrist",
             GooseSleepProvenanceText.scrubLabel("03:12", HypnogramStage.LIGHT, com.noop.analytics.SleepEpochKind.EXCLUDED_OFF_WRIST, null),
         )
 
@@ -1115,8 +884,6 @@ class GooseUiLogicTest {
             nightsUsed = 7,
         )
         assertEquals("82", GooseSleepProvenanceText.regularityValue(reg))
-        assertEquals("SRI · OBSERVED WORN EPOCHS", GooseSleepProvenanceText.regularityCaption(reg))
         assertEquals("03:24", GooseSleepProvenanceText.midsleepValue(reg))
-        assertEquals("±38m · 7 NIGHTS", GooseSleepProvenanceText.midsleepCaption(reg))
     }
 }

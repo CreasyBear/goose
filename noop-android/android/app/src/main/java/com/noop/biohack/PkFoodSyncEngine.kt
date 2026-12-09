@@ -39,12 +39,34 @@ data class PkFoodSyncResult(
  */
 object PkFoodSyncEngine {
 
+    internal const val UNRESOLVED = "unresolvedFood:"
+
+    internal fun protectImportedSource(store: BiohackStore, dose: DoseEvent) {
+        if (dose.sourceKind.isFoodDerived && dose.externalRefId != null) {
+            store.saveRecovery(UNRESOLVED + dose.externalRefId, """{"kind":"unresolvedFood"}""")
+        }
+    }
+
     /** ±30 minute overlap window (`1800 s`) for manual/schedule deduplication. */
     const val MANUAL_OVERLAP_WINDOW_SEC: Long = 1_800L
 
     private const val DEMO_SCENARIO_FOOD_REF_PREFIX = "food:demo_h10_food_"
 
     private val CAFFEINE_ALIASES = setOf("coffee", "espresso", "matcha")
+
+    internal fun reconcileDay(
+        day: String, store: BiohackStore, zone: ZoneId,
+        revision: () -> Long = { CoreFood.writeRevision },
+        read: () -> List<CoreFood.Entry>?,
+    ): PkFoodSyncResult {
+        while (true) {
+            val before = revision()
+            val rows = checkNotNull(read()) { "The saved meal could not be read. Try again." }
+            synchronized(CoreFood) {
+                if (revision() == before) return reconcileDay(day, rows, store, zone)
+            }
+        }
+    }
 
     /** Maps a [CoreFood.Entry] to `:biohack-core`'s neutral [FoodLogEntryInput], or null if malformed. */
     fun toFoodLogEntryInput(entry: CoreFood.Entry): FoodLogEntryInput? {
@@ -105,7 +127,31 @@ object PkFoodSyncEngine {
             .mapNotNull { dose -> dose.externalRefId?.let { ref -> ref to dose } }
             .toMap()
 
+        val nativeIds = entries.mapTo(mutableSetOf()) { it.entryId }
         val activeExternalRefs = mutableSetOf<String>()
+        val recoveries = store.recoveries()
+        val unresolved = recoveries.keys.filterTo(mutableSetOf()) { it.startsWith(UNRESOLVED) }
+        // Pending removals own their dose and note snapshots. A pending move owns its old-day reference.
+        val changingSources = mutableSetOf<String>()
+        for ((id, payload) in recoveries) {
+            if (id.startsWith(PendingFoodWrite.PREFIX)) {
+                org.json.JSONObject(payload).optString("source").takeIf { it.isNotEmpty() }?.let(changingSources::add)
+            } else if (id.startsWith("food_remove_")) {
+                val row = org.json.JSONObject(payload)
+                if (row.getString("phase") != "removed") {
+                    val foods = row.getJSONArray("food")
+                    for (i in 0 until foods.length()) changingSources.add(foods.getJSONObject(i).getString("id"))
+                }
+            }
+        }
+        for (ref in existingByRef.keys + unresolved.map { it.removePrefix(UNRESOLVED) }) {
+            val native = foodSourceId(ref) in nativeIds
+            if (native && UNRESOLVED + ref in unresolved) store.deleteRecovery(UNRESOLVED + ref)
+            // A native source keeps its dose only through the sync steps below, so a duplicate can still go.
+            if ((!native && UNRESOLVED + ref in unresolved) || foodSourceId(ref) in changingSources) {
+                activeExternalRefs.add(ref)
+            }
+        }
         var inserted = 0
         var updated = 0
         var skippedSuppressed = 0
@@ -134,13 +180,17 @@ object PkFoodSyncEngine {
                     abs(manual.takenAtEpochSec - derived.takenAtEpochSec) <= MANUAL_OVERLAP_WINDOW_SEC
             }
             if (hasManualOverlap) {
+                // A saved dose with a note stays: the note belongs to it.
+                if (existing != null && store.getDoseNotes(existing.id).isNotEmpty()) activeExternalRefs.add(externalRefId)
                 skippedManualOverlap++
                 continue
             }
 
             // 4. Upsert unmodified food-derived dose (skip disk write when already identical).
             activeExternalRefs.add(externalRefId)
-            val candidateEvent = derived.toDoseEvent()
+            val candidateEvent = derived.toDoseEvent().copy(
+                utcOffsetSeconds = captureOffsetSeconds(derived.takenAtEpochSec, zone),
+            )
             if (existing != null && !existing.userModified && isFoodDoseEquivalent(existing, candidateEvent)) {
                 continue
             }
@@ -179,6 +229,10 @@ object PkFoodSyncEngine {
             )
         } else {
             0
+        }
+
+        for ((id, payload) in recoveries) {
+            if (id.startsWith(PendingFoodWrite.PREFIX)) PendingFoodWrite.acknowledgeReconciledDay(store, id, payload, dayKey)
         }
 
         return PkFoodSyncResult(

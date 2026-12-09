@@ -1,5 +1,6 @@
 package com.noop.biohack.pk
 
+import java.time.ZoneId
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -108,7 +109,8 @@ object PkEngine {
         clearBelowThresholdCanonical: Double?,
     ): PkCurveResult.SystemicMassCurve {
         val hasUnknownDose = doses.any { it.doseUnknown }
-        val resolved = doses.mapNotNull { PkSolver.resolveDoseKinetics(compound, it, mealEpochsSec) }
+        val sortedMeals = PkSolver.sortMealEpochs(mealEpochsSec)
+        val resolved = doses.mapNotNull { PkSolver.resolveDoseKinetics(compound, it, sortedMeals) }
         val effectiveTier = if (resolved.any { it.dose.overrideHalfLifeHours != null }) {
             PkProvenanceTier.USER_OVERRIDE
         } else {
@@ -122,14 +124,14 @@ object PkEngine {
 
         val resolvedLow = if (halfLifeRangeUsed != null) {
             doses.mapNotNull {
-                PkSolver.resolveDoseKinetics(compound, it, mealEpochsSec, forcedHalfLifeHours = halfLifeRangeUsed.start)
+                PkSolver.resolveDoseKinetics(compound, it, sortedMeals, forcedHalfLifeHours = halfLifeRangeUsed.start)
             }
         } else {
             null
         }
         val resolvedHigh = if (halfLifeRangeUsed != null) {
             doses.mapNotNull {
-                PkSolver.resolveDoseKinetics(compound, it, mealEpochsSec, forcedHalfLifeHours = halfLifeRangeUsed.endInclusive)
+                PkSolver.resolveDoseKinetics(compound, it, sortedMeals, forcedHalfLifeHours = halfLifeRangeUsed.endInclusive)
             }
         } else {
             null
@@ -138,34 +140,40 @@ object PkEngine {
         val points = mutableListOf<PkSamplePoint>()
         var peakCentral = 0.0
 
-        fun sampleAt(epochSec: Long): PkSamplePoint {
-            val (central, total) = PkSolver.evaluateSuperpositionAt(resolved, epochSec)
-            if (central > peakCentral) peakCentral = central
-            val (lowBound, highBound) = if (resolvedLow != null && resolvedHigh != null) {
-                val cLow = PkSolver.evaluateSuperpositionAt(resolvedLow, epochSec).first
-                val cHigh = PkSolver.evaluateSuperpositionAt(resolvedHigh, epochSec).first
-                minOf(cLow, central, cHigh) to maxOf(cLow, central, cHigh)
-            } else {
-                central to central
-            }
-            return PkSamplePoint(
-                epochSec = epochSec,
-                centralCanonical = central,
-                totalCanonical = total,
-                isProjected = false,
-                centralLowCanonical = lowBound,
-                centralHighCanonical = highBound,
-            )
-        }
-
         if (endEpochSec >= startEpochSec) {
+            val sampleTimes = ArrayList<Long>()
             var t = startEpochSec
             while (t <= endEpochSec) {
-                points.add(sampleAt(t))
+                sampleTimes.add(t)
                 t += stepSec
             }
-            if (points.lastOrNull()?.epochSec != endEpochSec) {
-                points.add(sampleAt(endEpochSec))
+            if (sampleTimes.lastOrNull() != endEpochSec) {
+                sampleTimes.add(endEpochSec)
+            }
+            val tsArr = sampleTimes.toLongArray()
+            val (centralArr, totalArr) = PkSolver.evaluateSuperpositionSeries(resolved, tsArr)
+            val lowArr = resolvedLow?.let { PkSolver.evaluateSuperpositionSeries(it, tsArr).first }
+            val highArr = resolvedHigh?.let { PkSolver.evaluateSuperpositionSeries(it, tsArr).first }
+            for (idx in tsArr.indices) {
+                val central = centralArr[idx]
+                if (central > peakCentral) peakCentral = central
+                val (lowBound, highBound) = if (lowArr != null && highArr != null) {
+                    val cLow = lowArr[idx]
+                    val cHigh = highArr[idx]
+                    minOf(cLow, central, cHigh) to maxOf(cLow, central, cHigh)
+                } else {
+                    central to central
+                }
+                points.add(
+                    PkSamplePoint(
+                        epochSec = tsArr[idx],
+                        centralCanonical = central,
+                        totalCanonical = totalArr[idx],
+                        isProjected = false,
+                        centralLowCanonical = lowBound,
+                        centralHighCanonical = highBound,
+                    ),
+                )
             }
         }
 
@@ -548,6 +556,7 @@ object PkEngine {
         windowEndDayIso: String,
         mealEpochsSec: List<Long> = emptyList(),
         titrationMarkersByDay: Map<String, String> = emptyMap(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ): PkBiometricOverlaySummary = PkForecast.evaluateBiometricOverlay(
         compound = compound,
         confirmedDoses = confirmedDoses,
@@ -557,6 +566,7 @@ object PkEngine {
         windowEndDayIso = windowEndDayIso,
         mealEpochsSec = mealEpochsSec,
         titrationMarkersByDay = titrationMarkersByDay,
+        zone = zone,
     )
 
     fun adviseTrialProtocol(

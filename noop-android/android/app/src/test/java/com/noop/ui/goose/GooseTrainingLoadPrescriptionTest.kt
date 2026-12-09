@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
 import com.noop.core.CoreTrainingLoad
 import com.noop.core.CoreTrainingReports
 import org.junit.Assert.assertEquals
@@ -210,7 +212,7 @@ class GooseTrainingLoadPrescriptionTest {
             referenceDate = refDate,
         )
         assertEquals("PRODUCTIVE", mapped.trailingVerdict)
-        assertTrue(mapped.cardioLane.guidanceLine.contains("+85 TRIMP"))
+        assertTrue(mapped.cardioLane.guidanceLine.contains("+85 load"))
         assertNotNull(mapped.muscularLane)
         assertTrue(mapped.muscularLane!!.guidanceLine.contains("hard sets"))
         assertEquals(3, mapped.adaptationCells.size)

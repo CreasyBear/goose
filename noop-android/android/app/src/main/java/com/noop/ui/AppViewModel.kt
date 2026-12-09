@@ -82,6 +82,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -90,6 +92,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.TimeZone
@@ -224,22 +227,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** All paired devices (oldest first), read fresh. The screen re-reads after every mutation. */
     suspend fun pairedDevices(): List<com.noop.data.PairedDeviceRow> = noopApp.deviceRegistry.all()
-
-    /** Resolve a displayed score's storage namespace back to its input provider. Missing provenance on
-     *  a legacy computed row returns null rather than guessing from the computed namespace. */
-    internal suspend fun scoreInputProvider(
-        resolvedSource: String,
-        day: String,
-        metricKey: String,
-    ): ScoreInputProvider? {
-        val sourceId = if (resolvedSource.endsWith("-noop")) {
-            repository.scoreInputSource(resolvedSource, day, metricKey) ?: return null
-        } else {
-            resolvedSource
-        }
-        val brand = noopApp.deviceRegistry.all().firstOrNull { it.id == sourceId }?.brand
-        return ScoreInputProvider(sourceId, brand)
-    }
 
     /** Add (or update) a paired device. */
     suspend fun addPairedDevice(row: com.noop.data.PairedDeviceRow) =
@@ -850,12 +837,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Whether strap low/full battery notifications fire. */
     val batteryAlertsEnabled: StateFlow<Boolean> = _batteryAlertsEnabled.asStateFlow()
 
-    // Predictive ~24h-runtime warning: a sub-gate under batteryAlerts (default ON), so the naggier
-    // once-per-discharge-cycle alert can be silenced without losing the 15% safety net.
-    private val _predictiveBatteryAlertsEnabled = MutableStateFlow(NoopPrefs.predictiveBatteryAlerts(appContext))
-    /** Whether the predictive ~24h-runtime warning fires (in addition to batteryAlertsEnabled). */
-    val predictiveBatteryAlertsEnabled: StateFlow<Boolean> = _predictiveBatteryAlertsEnabled.asStateFlow()
-
     // Declared BEFORE the init block for the SAME reason as _illnessWatchEnabled above: the bond
     // collector launched from init runs synchronously on Main.immediate and reads _smartAlarmEnabled on
     // its first (cached) emission. A declaration after init is null there and NPEs the constructor on a
@@ -1266,9 +1247,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         written = NoopPrefs.hcWritebackWritten(appContext),
     )
 
-    internal val gooseSnapshots = com.noop.ui.goose.GooseScreenSnapshotCache()
+    internal val gooseSnapshots = com.noop.ui.GooseScreenSnapshotCache()
+
+    /** The snapshot cache is this ViewModel's, so the memory trim reaches it here; the Application trims its own caches. */
+    private val snapshotTrim = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (NoopApplication.trimsReadCaches(level)) gooseSnapshots.clear()
+        }
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun reconcileDosesOnWrites() = viewModelScope.launch {
+        com.noop.biohack.BiohackMutationSignal.generation.drop(1).debounce(1_000L)
+            .collect { com.noop.widget.DoseDueLoop.requestReconcile(appContext) }
+    }
 
     init {
+        noopApp.registerComponentCallbacks(snapshotTrim)
+        // R5-04: a dose, schedule or supply write re-arms the due loop (widget, reminder, next wake); a burst of
+        // writes is one reconcile.
+        reconcileDosesOnWrites()
+
         // Multi-source coordinator (Phase 1B): reconcile the live source against the registry's active
         // device ONCE at launch. DORMANT for a single-WHOOP install (the default) — it no-ops and the
         // existing WHOOP flow below runs unchanged; it only acts when a non-WHOOP strap is the active
@@ -1350,11 +1352,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val localKey = java.time.LocalDate.now().toString()
                 val todayResolved = resolveTodayRow(days, logicalKey, localKey)
                 _today.value = todayResolved
-                // Bucket 1 zero-config auto-inference: keep 14-day rolling median sleep need synced.
-                val recentSleepMinutes = days.mapNotNull { it.totalSleepMin?.roundToInt() }
-                if (recentSleepMinutes.isNotEmpty()) {
-                    com.noop.alarm.WindDownStore.from(appContext).updateInferredSleepNeed(recentSleepMinutes)
-                }
+                // One sleep need: the core ledger's, so the Planner and the Sleep tab print the same hours. Tonight's
+                // need + debt goes beside it, so the nudge leads the bed-by Today shows (R5-02 B2); a failed read changes neither.
+                // As of the logical day, like Today and the Sleep pages, so the wind-down and bed-by agree before 04:00 (A-R2-01).
+                val logicalDate = java.time.LocalDate.parse(logicalKey)
+                withContext(Dispatchers.IO) { com.noop.core.runCatchingCancellable { com.noop.core.CoreSleepDebt.read(from = logicalDate)?.asOf(logicalDate) } }
+                    .onSuccess { ledger ->
+                        ledger?.takeIf { it.needMin > 0.0 }?.let { com.noop.alarm.WindDownStore.from(appContext).updateInferredSleepNeed(it.needMin) }
+                        com.noop.ui.sleep.GooseSleepPlannerLogic.syncLedgerTonight(appContext, ledger)
+                    }
                 // W6.2 F04: Offload multi-year IllnessWatch evaluation off Dispatchers.Main.
                 val evaluatedAlert = withContext(Dispatchers.Default) {
                     (if (_illnessWatchEnabled.value && todayResolved != null &&
@@ -1398,7 +1404,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         context = appContext,
                         day = todayRow.day,
                         dayStrain21 = todayRow.strain?.let { UnitFormatter.effortValue(it, EffortScale.WHOOP) },
-                        target21 = optimalStrainRange(todayRow.recovery)?.low,
+                        target21 = optimalStrainRange(todayRow.recovery)?.first,
                     )
                 }
                 // Parity plan 2.3: the goal notifications iOS sends after each goals refresh (a goal reached, a
@@ -1687,6 +1693,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                      targetZone: Int? = WorkoutVoicePrefs.targetZone(appContext)) {
         if (_activeWorkout.value != null) return
         _lastWorkout.value = null
+        _endNotice.value = null
         val startMs = System.currentTimeMillis()
         _trackedRecoveryStop.value?.let { stop ->
             if (startMs / 1000L <= stop.endTs + 65L) _trackedRecoveryStop.value = null
@@ -1695,8 +1702,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _activeWorkout.value = ActiveWorkout(startMs = startMs, sport = sport, gpsEnabled = gpsEnabled,
                                              targetZone = targetZone?.takeIf { it in 1..5 })
         runCatching { activeWorkoutStore.saveTargetZone(targetZone) }
-        // Raw-motion donation, if the wearer ticked THIS sport. The core answers null otherwise.
-        runCatching { RawDonationRecorder.begin(sport.name) }
+        // Raw-motion donation, if the wearer opted in and ticked THIS sport. The core answers null otherwise.
+        runCatching {
+            if (NoopPrefs.rawDataDonationEnabled(appContext)) RawDonationRecorder.begin(sport.name, context = appContext)
+        }
         buzz(1, HapticPrefs.WORKOUT)
         startWorkoutVoice()
         // Workouts & GPS test mode (Test Centre): one session-start line tagged .workouts. Zero-cost when off.
@@ -1863,6 +1872,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         persistNonGpsWorkout(updated, force = true)
     }
 
+    private val _endNotice = MutableStateFlow<String?>(null)
+    /** One plain line when an ended session was not saved (too short); cleared when the next one starts. */
+    val endNotice: StateFlow<String?> = _endNotice.asStateFlow()
+
     /** Abort the active workout and discard all in-flight data. */
     fun discardWorkout() {
         val w = _activeWorkout.value ?: return
@@ -1880,15 +1893,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Finish the active workout: score the captured HR window + finalize the GPS route, save a
-     *  WorkoutRow, and (opt-in) write it to Health Connect. A session with no HR AND no track is
-     *  discarded quietly. Double-buzz confirms the save. */
-    fun endWorkout() {
+     *  WorkoutRow, and (opt-in) write it to Health Connect. A session under a minute is
+     *  not kept (see [endNotice]); one with no HR is kept with empty heart-rate fields. Double-buzz confirms the save. */
+    fun endWorkout(): Boolean {
         // Leaves a pending donation when a window recorded; sending is a separate press on the page.
         runCatching {
             RawDonationRecorder.finish(appContext, ble,
                                        if (live.value.whoop5Detected) "whoop5" else "whoop4", null)
         }
-        val w = _activeWorkout.value ?: return
+        val w = _activeWorkout.value ?: return false
         val endMs = System.currentTimeMillis()
         val sameRecoveryDevice = recoveryRecordingDevice == deviceId && activeStrapId == deviceId
         recoveryRecordingDevice = null
@@ -1919,23 +1932,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             WhoopConnectionService.stop(appContext)
         }
         val samples = w.samples
-        if (samples.size < 2 && track.size < 2) {
-            // Workouts & GPS test mode: record WHY a session vanished (too short / no track), tagged .workouts.
-            emitWorkoutsTrace {
-                com.noop.analytics.WorkoutsTrace.sessionLine(
-                    event = "discarded", sportKey = WorkoutEditing.traceSportKey(w.sport.name),
-                    hrSamples = samples.size, gpsPoints = if (w.gpsEnabled) track.size else null,
-                )
-            }
-            _lastWorkout.value = null
-            return
-        }
         // A session under a minute is a start/stop nobody meant to keep. Twin of Swift
         // `AppModel.endWorkout`, and the same floor the manual doors enforce, so a workout is treated
         // identically whether it was tracked or typed in. Discarded at SAVE rather than pruned later:
         // nothing that ever held training data is removed.
         val elapsedSeconds = (endMs - w.startMs) / 1000L
-        if (elapsedSeconds < WorkoutEditing.MIN_MANUAL_SPAN_SECONDS) {
+        if (!WorkoutEditing.keepsEndedSession(elapsedSeconds)) {
             emitWorkoutsTrace {
                 com.noop.analytics.WorkoutsTrace.sessionLine(
                     event = "discarded", sportKey = WorkoutEditing.traceSportKey(w.sport.name),
@@ -1944,12 +1946,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             _lastWorkout.value = null
-            return
+            _endNotice.value = WorkoutEditing.TOO_SHORT_NOTICE
+            return false
         }
         _trackedRecoveryStop.value = null
         val pausedMs = w.pausedDurationMs + (w.pausedAtMs?.let { endMs - it } ?: 0L)
         val activeDurationMs = (endMs - w.startMs - pausedMs).coerceAtLeast(0L)
-        val avg = if (samples.isNotEmpty()) samples.sumOf { it.bpm } / samples.size else null
+        val avg = if (samples.isNotEmpty()) samples.map { it.bpm }.average().roundToInt() else null
         // `w.peakHr` can exceed every sample: a repeated second's higher reading is folded into it, not recorded.
         val peak = if (samples.isNotEmpty()) maxOf(samples.maxOf { it.bpm }, w.peakHr) else null
         // #983: score the SAVED workout with the wearer's measured resting HR, not the hardcoded
@@ -2031,6 +2034,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 writebackHealthConnectNow(everything = false)
             }
         }
+        return true
     }
 
     /** Append the current smoothed bpm to the active workout and recompute its running strain. Called
@@ -2099,9 +2103,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  split night defines neither the displayed bedtime nor the displayed wake. */
     suspend fun updateSleepGroupTimes(
         group: List<com.noop.data.SleepSession>, newStartTs: Long, newEndTs: Long,
-    ) {
-        runCatchingCancellable { repository.updateSleepGroupTimes(group, newStartTs, newEndTs) }
-        rescoreAfterEdit(epochToLocalDayKey(newEndTs))
+    ): String? {
+        val oldEndDay = group.maxOfOrNull { it.endTs }?.let(::epochToLocalDayKey)
+        // The write is not tied to the sheet that asked for it: swiping the sheet away must not leave a night half edited.
+        val refusal = withContext(NonCancellable + Dispatchers.IO) {
+            runCatchingCancellable { repository.updateSleepGroupTimes(group, newStartTs, newEndTs) }
+                .getOrDefault("The new times were not saved.")
+        }
+        if (refusal == null) {
+            viewModelScope.launch {
+                rescoreAfterEdit(epochToLocalDayKey(newEndTs))
+                if (oldEndDay != null && oldEndDay != epochToLocalDayKey(newEndTs)) rescoreAfterEdit(oldEndDay)
+            }
+        }
+        return refusal
     }
 
     /** Delete one sleep session, then re-score the affected day immediately so the dashboard aggregates
@@ -2157,11 +2172,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Manually add a missed nap as its OWN session (#508) — staged from raw, written under the computed
      *  source with userEdited=true so the recompute guard keeps it and it's never folded into main sleep —
      *  then re-score the affected day immediately so the day's aggregates pick up the new session, matching
-     *  Swift SleepView's analyzeRecent() after addManualNap. Swallows persist failures; the Sleep screen
-     *  recomputes from the persisted rows on its next reload. */
-    suspend fun addManualNap(startTs: Long, endTs: Long) {
-        runCatchingCancellable { repository.addManualNap(deviceId, startTs, endTs) }
+     *  Swift SleepView's analyzeRecent() after addManualNap. Returns false when the persist failed, so the sheet can stay open;
+     *  the Sleep screen recomputes from the persisted rows on its next reload. */
+    suspend fun addManualNap(startTs: Long, endTs: Long): Boolean {
+        val saved = runCatchingCancellable { repository.addManualNap(deviceId, startTs, endTs) }.isSuccess
         rescoreAfterEdit(epochToLocalDayKey(endTs))
+        return saved
     }
 
     // --- On-device short-nap detection (PR #569 reimpl under NoopApp). Candidates are detected on the
@@ -2318,10 +2334,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { workoutReadLock.withLock { refreshWorkoutRows() } }
     }
 
+    internal suspend fun readWorkoutHistory(): List<WorkoutRow> =
+        (if (coreReadsReady()) coreWorkouts() else null) ?: roomWorkouts()
+
     private suspend fun refreshWorkoutRows() {
         // Parity plan 1.3: with the Lab switch on, the list is the shared core's (`Repository.workoutRows`);
         // Room's own assembly, with its strap HR fill, runs only when the switch is off or the core cannot answer.
-        val sorted = (if (coreReadsReady()) coreWorkouts() else null) ?: roomWorkouts()
+        val sorted = readWorkoutHistory()
         _workouts.value = sorted
         // Bucket 1 zero-config auto-inference: elevate HRmax from sustained observed workout peak HR.
         profileStore.recordObservedPeakHrFromWorkouts(sorted)
@@ -2346,9 +2365,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         core ?: repository.daysMerged(deviceId)
     }
 
-    private val _whoopBridgeState = MutableStateFlow(com.noop.ui.goose.WhoopBridgeImportState())
-    /** Progress, counts, and last outcome for Goose's WHOOP CSV/ZIP history import. */
-    val whoopBridgeState: StateFlow<com.noop.ui.goose.WhoopBridgeImportState> = _whoopBridgeState.asStateFlow()
+    private val _whoopBridgeState = MutableStateFlow(com.noop.ui.WhoopBridgeImportState())
+    /** Progress, counts, and last outcome for Goose's 900-Day WHOOP CSV/ZIP history bridge. */
+    val whoopBridgeState: StateFlow<com.noop.ui.WhoopBridgeImportState> = _whoopBridgeState.asStateFlow()
 
     /** Refreshes stored WHOOP CSV import vs merged day counts without touching the network. */
     fun refreshWhoopBridgeStats() {
@@ -2408,7 +2427,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }.getOrDefault(0)
                 val earliest = imported.minOfOrNull { it.day } ?: merged.minOfOrNull { it.day } ?: summary.firstDay
                 val latest = imported.maxOfOrNull { it.day } ?: merged.maxOfOrNull { it.day } ?: summary.lastDay
-                com.noop.ui.goose.WhoopBridgeImportState(
+                com.noop.ui.WhoopBridgeImportState(
                     importing = false,
                     lastSummary = summary,
                     storedWhoopDays = merged.size,
@@ -2426,14 +2445,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun resolveDayProvenance(
         dayKey: String,
         heroSources: List<String> = emptyList(),
-    ): com.noop.ui.goose.GooseDayProvenance? = withContext(Dispatchers.IO) {
+    ): com.noop.ui.GooseDayProvenance? = withContext(Dispatchers.IO) {
         val hasImported = runCatchingCancellable {
             repository.dailyMetrics(WhoopRepository.WHOOP_SOURCE, dayKey, dayKey).isNotEmpty()
         }.getOrDefault(false)
         val hasComputed = runCatchingCancellable {
             repository.computedDailyUnion(activeStrapId, dayKey, dayKey).isNotEmpty()
         }.getOrDefault(false)
-        com.noop.ui.goose.GooseLogic.resolveDayProvenance(
+        com.noop.ui.GooseLogic.resolveDayProvenance(
             hasImportedWhoopRow = hasImported,
             hasComputedRow = hasComputed,
             heroSources = heroSources,
@@ -2468,15 +2487,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val core = withContext(Dispatchers.IO) {
             com.noop.core.CoreWorkoutRows.rows(4000, com.noop.prefs.dismissedTrainingWorkouts(appContext))
         } ?: return null
-        return com.noop.core.CoreWorkoutRows.withRoomKeys(core, storedWorkouts().all)
+        return com.noop.core.CoreWorkoutRows.withRoomKeys(core, storedWorkouts().let { it.first + it.second })
     }
 
-    /** Room's stored workout rows across every namespace the Workouts list reads, before any HR fill or dedup. */
-    private class StoredWorkouts(val cardio: List<WorkoutRow>, val lifting: List<WorkoutRow>) {
-        val all get() = cardio + lifting
-    }
-
-    private suspend fun storedWorkouts(): StoredWorkouts {
+    /** Room's stored workout rows across every namespace the Workouts list reads (cardio to lifting), before any HR fill or dedup. */
+    private suspend fun storedWorkouts(): Pair<List<WorkoutRow>, List<WorkoutRow>> {
         val now = System.currentTimeMillis() / 1000
         // #28: read across the strap-id + "my-whoop" union (like HR/sleep), so a re-added/newly-paired
         // strap whose workouts live under "my-whoop" isn't shown an empty Workouts screen.
@@ -2494,7 +2509,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // HR-fill below like the imported Apple sessions — a GPX with no HR borrows the strap's, while a
         // FIT that already carries HR is untouched (fill only fills nulls).
         val activityFiles = repository.workouts(ActivityFileImporter.SOURCE_ID, 0L, now)
-        return StoredWorkouts(whoop + apple + detected + activityFiles, lifting)
+        return Pair(whoop + apple + detected + activityFiles, lifting)
     }
 
     /** The Workouts list as Android assembled it from Room before the shared core, newest first. The whole
@@ -2515,7 +2530,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // have. The fill's own doc promises "display == graph == zones == effort by construction";
         // this is the line that has to pass the same id for that to hold.
         val filled = repository.fillWorkoutHrFromStrap(
-            stored.cardio,
+            stored.first,
             strapDeviceId = deviceId,
             strainMaxHR = profileStore.hrMax.toDouble(),
             strainSex = profileStore.sex,
@@ -2524,7 +2539,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // #687: collapse the SAME activity tracked live under the strap AND imported from Health
         // Connect / Apple Health into one richer entry — they sit under different sources so without
         // this they show as two sessions. Dedup runs on the dismissed-filtered set, before the sort.
-        val filteredRows = WorkoutEditing.filterDismissed(filled + stored.lifting, markers)
+        val filteredRows = WorkoutEditing.filterDismissed(filled + stored.second, markers)
         // Workouts & GPS test mode: when on, run the dedup twin which returns the BYTE-IDENTICAL kept list
         // plus a trace line per collapsed cross-source pair, tagged .workouts. Zero-cost when off (the gate
         // is one SharedPreferences bool read), and the kept list equals dedupCrossSource exactly, so the
@@ -2664,33 +2679,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (scaled > 0) scaled else null
     }
 
-    /** Save a retroactive / edited manual workout, then reload. [replacing] is the original on edit. */
-    fun saveManualWorkout(row: WorkoutRow, replacing: WorkoutRow? = null) {
-        invalidateRecoveryStop(replacing ?: row)
-        viewModelScope.launch {
-            runCatching { repository.saveManualWorkout(row, replacing) }
-            // #598: rescore the just-added workout from the strap's HR for its window NOW, so its average /
-            // peak HR, strain and calories appear immediately instead of waiting for the next analyze tick.
-            // No-ops when there's no strap HR for the window; never overrides a value the user typed.
-            rescoreAfterEdit(epochToLocalDayKey(row.startTs))
-            loadWorkouts()
-            // #1195 follow-up: a manually added/edited workout writes back to Health Connect too, mirroring
-            // the live endWorkout path (iOS already syncs manual workouts to HealthKit via its query-based
-            // export). Opt-in; writes the same session + distance the live path does, under the same
-            // "noop-workout-*" client id (so a re-import skips it, no double-count). On ANY edit, delete the
-            // OLD workout's records first, then write fresh — matching iOS's delete-before-write. Deleting
-            // only when the start MOVED would leave a stale distance record when a same-start edit clears or
-            // drops the distance (writeExercise upserts the session but writes no distance record to
-            // overwrite it), or a moved-start record orphaned.
-            if (_hcWriteback.value) {
-                runCatching {
-                    replacing?.let { HealthConnectWriter.deleteExercise(appContext, it.startTs) }
-                    HealthConnectWriter.writeExercise(appContext, row, WorkoutSport.exerciseTypeForName(row.sport))
-                }
-            }
-        }
-    }
-
     /** Re-label a detected bout to [sport] (becomes a durable manual session), then reload. */
     fun relabelDetected(row: WorkoutRow, sport: String) {
         viewModelScope.launch {
@@ -2707,11 +2695,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Delete one workout (manual delete, or durable dismiss for a detected bout), then reload. */
-    fun deleteWorkout(row: WorkoutRow) {
+    /** Delete one workout (manual delete, or durable dismiss for a detected bout). Returns false when the
+     *  write failed, so the caller can keep its confirm open; the rescore and reload then run on the VM scope. */
+    suspend fun deleteWorkout(row: WorkoutRow): Boolean {
+        if (runCatchingCancellable { repository.deleteWorkout(row) }.isFailure) return false
         invalidateRecoveryStop(row)
         viewModelScope.launch {
-            runCatching { repository.deleteWorkout(row) }
             rescoreAfterEdit(epochToLocalDayKey(row.startTs))
             loadWorkouts()
             // #1195 follow-up: a workout removed in NOOP is removed from Health Connect too, so a session
@@ -2721,6 +2710,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { HealthConnectWriter.deleteExercise(appContext, row.startTs) }
             }
         }
+        return true
     }
 
     /**
@@ -3618,15 +3608,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** Build today's fused multi-device record for [FusedRecordScreen] (v5 Local Multi-Device Fusion).
-     *  Reads each source's banked row for the logical day and runs the pure FusionResolver per metric;
-     *  no core-waterfall change. Suspend so the screen calls it from a LaunchedEffect. */
-    suspend fun fusedRecordForToday(): FusedRecord =
-        // SPINE / #814: the strap + computed reads follow the registry's ACTIVE strap id (the same id the
-        // live read path resolves to), not a hardcoded "my-whoop", so a non-WHOOP active band fuses its OWN
-        // data. A single-WHOOP install resolves to "my-whoop", so this is byte-identical there.
-        FusionDayAdapter.buildFor(repository, logicalDayKeyNow(), activeStrapId = deviceId)
-
     /** Toggle strap low/full battery notifications (#368). The notifier reads NoopPrefs on each
      *  live-state update, so persisting is all that's needed — no stream to re-arm. */
     fun setBatteryAlertsEnabled(enabled: Boolean) {
@@ -3636,7 +3617,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Toggle the predictive ~24h-runtime warning on its own; same persist-only mechanics as above. */
     fun setPredictiveBatteryAlertsEnabled(enabled: Boolean) {
-        _predictiveBatteryAlertsEnabled.value = enabled
         NoopPrefs.setPredictiveBatteryAlerts(appContext, enabled)
     }
 
@@ -3824,6 +3804,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        noopApp.unregisterComponentCallbacks(snapshotTrim)
         gooseSnapshots.clear()
         super.onCleared()
         persistNonGpsWorkout(_activeWorkout.value, force = true)

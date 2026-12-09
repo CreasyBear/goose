@@ -67,6 +67,15 @@ final class CoreReadTests: XCTestCase {
         XCTAssertTrue(trace.allSatisfy { $0.ts % 300 == 0 && $0.bpm > 40 && $0.bpm < 160 })
     }
 
+    func testWeightHistoryUsesRecordedDailyWeightAndPreservesGaps() async throws {
+        let r = try await reader()
+        let day = "2026-10-02"
+        _ = try await r.store.upsertMetricSeries([MetricPoint(day: day, key: "weight", value: 78.4)],
+                                                 deviceId: MetricResolver.healthConnectSource)
+        let points = await CoreRead.series(.weight, from: "2026-10-01", to: "2026-10-03", reader: r)
+        XCTAssertEqual(points, [CoreRead.Point(day: day, value: 78.4)])
+    }
+
     func testJSONHasSortedKeysAndNullsForGaps() {
         let json = CoreRead.json(CoreRead.Point(day: "2026-10-02", value: 1.5))
         XCTAssertEqual(json, #"{"day":"2026-10-02","value":1.5}"#)
@@ -84,7 +93,7 @@ final class CoreReadTests: XCTestCase {
         _ = try await r.store.upsertMetricSeries([MetricPoint(day: "2026-10-03", key: "spo2", value: 96)],
                                                  deviceId: MetricResolver.healthConnectSource)
         let steps = await CoreRead.series(.steps, from: "2026-10-01", to: "2026-10-05", reader: r)
-        XCTAssertEqual(steps, [CoreRead.Point(day: "2026-10-02", value: 7_000), CoreRead.Point(day: "2026-10-04", value: 8_000)])
+        XCTAssertEqual(steps, [CoreRead.Point(day: "2026-10-02", value: 7_000, stepSource: "Phone"), CoreRead.Point(day: "2026-10-04", value: 8_000, stepSource: "Phone")])
         let spo2 = await CoreRead.series(.spo2, from: "2026-10-01", to: "2026-10-05", reader: r)
         XCTAssertEqual(spo2, [CoreRead.Point(day: "2026-10-03", value: 96)])
     }
@@ -104,15 +113,19 @@ final class CoreReadTests: XCTestCase {
                                                               remMin: nil, lightMin: nil, disturbances: nil, restingHr: nil,
                                                               avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil,
                                                               steps: 9_000)], deviceId: r.activeDeviceId)
+        _ = try await r.store.upsertMetricSeries([MetricPoint(day: "2026-10-01", key: "steps_est", value: 4_200)],
+                                                 deviceId: r.activeDeviceId + "-noop")
+        let points = await CoreRead.series(.steps, from: "2026-10-01", to: "2026-10-05", reader: r)
+        XCTAssertEqual(points.map(\.stepSource), ["Estimate", "Phone", "Strap"])
         func counts() async -> [String: Double] {
             Dictionary(uniqueKeysWithValues: await CoreRead.series(.steps, from: "2026-10-01", to: "2026-10-05", reader: r)
                 .map { ($0.day, $0.value) })
         }
         let automatic = await counts()
-        XCTAssertEqual(automatic, ["2026-10-02": 7_000, "2026-10-03": 9_000])
+        XCTAssertEqual(automatic, ["2026-10-01": 4_200, "2026-10-02": 7_000, "2026-10-03": 9_000])
         UserDefaults.standard.set(StepsSource.strap.rawValue, forKey: StepsSource.defaultsKey)
         let strap = await counts()
-        XCTAssertEqual(strap, ["2026-10-03": 9_000])
+        XCTAssertEqual(strap, ["2026-10-01": 4_200, "2026-10-03": 9_000])
         UserDefaults.standard.set(StepsSource.phone.rawValue, forKey: StepsSource.defaultsKey)
         let phone = await counts()
         XCTAssertEqual(phone, ["2026-10-02": 7_000, "2026-10-03": 6_000])

@@ -1,5 +1,14 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.sleep.HypnogramStage
+import com.noop.ui.today.GooseDayChartMath
+import com.noop.ui.trends.GooseMetricKey
+import com.noop.ui.trends.GooseMetricSeriesLoader
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
+import com.noop.ui.strain.GooseWorkoutHrMath
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.DaytimeStress
 import com.noop.analytics.EffortScore
 import com.noop.analytics.HeartRateRecovery
@@ -16,6 +25,8 @@ import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import com.noop.ui.sleep.GooseSleepEpochScrubMath
+import com.noop.ui.sleep.GooseSleepProvenanceText
 
 /**
  * Deterministic JVM falsifier suite proving contracts `C01–C13` with zero Android/Compose dependencies.
@@ -115,7 +126,7 @@ class GooseChartScrubMathTest {
         assertNull(hitOff.numericValue)
 
         // Singleton does not invent 5 minutes of workout zone exposure
-        val slices = GooseWorkoutHrMath.computeActiveZoneSlicesFromSamples(
+        val slices = WorkoutZoneMath.computeActiveZoneSlicesFromSamples(
             samples = listOf(TimedDatum(150L, 150.0)),
             activeWindow = window,
             maxHr = 200,
@@ -324,7 +335,7 @@ class GooseChartScrubMathTest {
         val utc = ZoneId.of("UTC")
 
         // At 1080 -> index 0: HR=60, motion=0.1, RSA=Missing, skin=33, band=2, DEEP scored
-        val r0 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1080L, utc)
+        val r0 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1080L, utc, temp = TemperatureUnit.CELSIUS)
         assertEquals(0, r0.epochIndex)
         assertEquals(HypnogramStage.DEEP, r0.stage)
         assertEquals(60.0, r0.hrState.numericValue!!, epsDomain)
@@ -335,15 +346,15 @@ class GooseChartScrubMathTest {
         assertEquals(0.88, r0.posterior!!, epsDomain)
 
         // At 1100 -> index 1: LIGHT + UNSURE on stage & features
-        val r1 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1100L, utc)
+        val r1 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1100L, utc, temp = TemperatureUnit.CELSIUS)
         assertEquals(1, r1.epochIndex)
         assertEquals(HypnogramStage.LIGHT, r1.stage)
         assertTrue(r1.state is ValueState.Unsure)
         assertTrue(r1.hrState is ValueState.Unsure)
-        assertTrue(r1.hudLine2.contains("UNSURE"))
+        assertTrue(r1.hudLine2.contains("Low confidence"))
 
         // At 1130 -> index 2: EXCLUDED_ON_WRIST -> WEAR FLAG (not OFF WRIST), zero numeric leakage
-        val r2 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1130L, utc)
+        val r2 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1130L, utc, temp = TemperatureUnit.CELSIUS)
         assertEquals(2, r2.epochIndex)
         assertEquals(ValueState.Excluded(ExclusionReason.ON_WRIST_FLAG), r2.state)
         assertNull(r2.hrState.numericValue)
@@ -351,19 +362,19 @@ class GooseChartScrubMathTest {
         assertNull(r2.rsaState.numericValue)
         assertNull(r2.skinCState.numericValue)
         assertNull(r2.bandState.numericValue)
-        assertEquals("WEAR FLAG", r2.exclusionTag)
-        assertTrue(r2.hudLine2.contains("WEAR FLAG"))
-        assertFalse(r2.hudLine2.contains("OFF WRIST"))
+        assertEquals("loose fit", r2.exclusionTag)
+        assertTrue(r2.hudLine2.contains("loose fit"))
+        assertFalse(r2.hudLine2.contains("off wrist"))
 
         // Also check GooseSleepProvenanceText.scrubLabel preserves WEAR FLAG vs OFF WRIST
         assertEquals(
-            "03:12 · EXCLUDED · WEAR FLAG",
+            "03:12 · Not scored · loose fit",
             GooseSleepProvenanceText.scrubLabel("03:12", HypnogramStage.REM, SleepEpochKind.EXCLUDED_ON_WRIST, 62),
         )
 
         // Outside epoch sub-window: 1059 and 1150 -> Missing
-        assertEquals(ValueState.Missing, GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1059L, utc).state)
-        assertEquals(ValueState.Missing, GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1150L, utc).state)
+        assertEquals(ValueState.Missing, GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1059L, utc, temp = TemperatureUnit.CELSIUS).state)
+        assertEquals(ValueState.Missing, GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1150L, utc, temp = TemperatureUnit.CELSIUS).state)
     }
 
     // =========================================================================
@@ -1005,7 +1016,7 @@ class GooseChartScrubMathTest {
         val maxHr = 200
 
         // Supported active intervals [1000,1060)=100 (Z1), [1060,1120)=160 (Z4)
-        val secs = GooseWorkoutHrMath.computeActiveZoneExposureSeconds(
+        val secs = WorkoutZoneMath.computeActiveZoneExposureSeconds(
             intervals = listOf(
                 GooseWorkoutHrMath.SupportedHrInterval(1000L, 1060L, 100.0),
                 GooseWorkoutHrMath.SupportedHrInterval(1060L, 1120L, 160.0),
@@ -1023,7 +1034,7 @@ class GooseChartScrubMathTest {
         assertEquals(120L, secs.sum())
 
         // 30-second active fixture cannot exceed 30 seconds
-        val shortSecs = GooseWorkoutHrMath.computeActiveZoneExposureSeconds(
+        val shortSecs = WorkoutZoneMath.computeActiveZoneExposureSeconds(
             intervals = listOf(GooseWorkoutHrMath.SupportedHrInterval(1000L, 1300L, 160.0)),
             activeWindow = EpochWindow(1000L, 1030L),
             maxHr = maxHr,
@@ -1113,7 +1124,7 @@ class GooseChartScrubMathTest {
             zoneSeconds = listOf(720L, 300L, 360L, 240L, 120L, 60L),
             zoneMinutes = listOf(12.0, 5.0, 6.0, 4.0, 2.0, 1.0),
         )
-        val resolved = GooseWorkoutHrMath.resolveZoneBreakdown(
+        val resolved = WorkoutZoneMath.resolveZoneBreakdown(
             effort = authoritativeEffort,
             fallbackSamples = listOf(TimedDatum(1000L, 175.0), TimedDatum(1120L, 175.0)),
             activeWindow = activeWin,
@@ -1145,7 +1156,7 @@ class GooseChartScrubMathTest {
             zoneSeconds = null,
             zoneMinutes = null,
         )
-        val refusedResolved = GooseWorkoutHrMath.resolveZoneBreakdown(
+        val refusedResolved = WorkoutZoneMath.resolveZoneBreakdown(
             effort = refusedEffort,
             fallbackSamples = listOf(TimedDatum(1000L, 175.0), TimedDatum(1120L, 175.0)),
             activeWindow = activeWin,
@@ -1153,6 +1164,46 @@ class GooseChartScrubMathTest {
         )
         assertTrue(refusedResolved.isAuthoritative)
         assertTrue(refusedResolved.slices.isEmpty())
-        assertEquals("INVALID HR RESERVE", refusedResolved.refusalTag)
+        assertEquals("Heart rate range not set", refusedResolved.refusalTag)
+    }
+
+    // =========================================================================
+    // A secondary axis reserves a left gutter; drawing and scrubbing share the shifted plot
+    // =========================================================================
+    @Test
+    fun secondaryAxisGutterShiftsThePlotAndTheScrubMapping() {
+        val fourDp = 7f
+        val rightGutter = 73.5f
+        val bare = computePlotHorizontalBounds(totalWidthPx = 600f, secTickMaxWidthPx = 0f, fourDpPx = fourDp, rightGutterPx = rightGutter)
+        assertEquals("no secondary axis, no gutter", 0.0, bare.leftPx, epsPx)
+        assertEquals(526.5, bare.rightPx, epsPx)
+
+        val secTickWidth = 61.4f
+        val plot = computePlotHorizontalBounds(600f, secTickWidth, fourDp, rightGutter)
+        assertTrue("the plot starts past the widest secondary tick and its 4 dp gap", plot.leftPx >= secTickWidth + fourDp)
+        assertEquals("the gutter lands on a whole pixel so the padded layers and the scrub agree", 69.0, plot.leftPx, epsPx)
+        assertEquals(526.5, plot.rightPx, epsPx)
+
+        val points = (0 until 7).map { i -> ChartPoint(xKey = "d$i", xFraction = (i + 0.5) / 7.0, value = 50.0 + i) }
+        val prepared = PreparedPointListChart(points)
+        fun index(x: Double) = (prepared.hitAtX(plot, x) as ChartHit.DayCell).canonicalIndex
+        assertEquals(0, index(plot.leftPx))
+        assertEquals(points.lastIndex, index(plot.rightPx))
+        assertEquals("the first bar's slot begins at the plot edge, right of the labels", 0, index(plot.leftPx + plot.widthPx / 7.0 - 0.5))
+        assertEquals("a touch on the tick labels selects nothing", ChartHit.OutsidePlot, prepared.hitAtX(plot, plot.leftPx - 1.0))
+        assertTrue("a chart narrower than its gutters keeps a valid plot", computePlotHorizontalBounds(40f, secTickWidth, fourDp, rightGutter).isValid)
+    }
+
+    @Test
+    fun xAxisLabelsKeepAGapAndTheFirstAndLastWin() {
+        val gap = 14f
+        fun spans(vararg lefts: Float) = lefts.map { it to 80f }
+        assertEquals("labels with room all stay", listOf(0, 1, 2), nonCollidingTickIndices(spans(0f, 100f, 200f), gap))
+        assertEquals("a label inside the gap of the one before it is dropped", listOf(0, 2), nonCollidingTickIndices(spans(0f, 90f, 200f), gap))
+        // Recovery 14D at 1.3x: Nov 23, Nov 26, Nov 30, Dec 3, Dec 6. The newest date stays; Dec 3 gives way to it.
+        assertEquals(listOf(0, 2, 4), nonCollidingTickIndices(spans(0f, 86f, 220f, 331f, 424f), gap))
+        assertEquals("the last label never removes the first", listOf(0), nonCollidingTickIndices(spans(0f, 40f), gap))
+        assertEquals(listOf(0), nonCollidingTickIndices(spans(0f), gap))
+        assertEquals(emptyList<Int>(), nonCollidingTickIndices(emptyList(), gap))
     }
 }

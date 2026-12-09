@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The doses widget's goose mark (R5-04, DESIGN-SPEC-R5 §3.3): a monochrome head and neck, tinted by the widget. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="11dp"
+    android:height="12dp"
+    android:viewportWidth="11"
+    android:viewportHeight="12">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M2.6,12L2.6,6.6C2.6,3.4 4.4,1.2 6.9,1.2C8.3,1.2 9.3,1.9 9.9,2.9L11,3.5L9.8,4.3C9.1,4.1 8.4,4 7.8,4.3C6.6,4.8 5.9,5.9 5.9,7.5L5.9,12Z" />
+</vector>

@@ -1,11 +1,16 @@
 package com.noop.core
 
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
-import com.noop.ui.goose.WorkoutDraft
-import com.noop.ui.goose.rememberWorkoutDraft
+import androidx.compose.runtime.Recomposer
+import androidx.compose.ui.platform.AndroidUiFrameClock
+import androidx.compose.ui.platform.compositionContext
+import com.noop.ui.strain.WorkoutDraft
+import com.noop.ui.strain.rememberWorkoutDraft
 import org.json.JSONObject
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
@@ -20,7 +25,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.noop.ui.AppViewModel
-import com.noop.ui.goose.GooseActivityConfirmation
+import com.noop.ui.strain.ActivityConfirmation
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
@@ -28,9 +33,9 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import com.noop.data.WorkoutRow
 import com.noop.notif.ActivitySuggestionNotifier.forSuggestion
-import com.noop.ui.collectCurrentSnapshot
-import com.noop.ui.ActivitySubmission
-import com.noop.ui.goose.WorkoutSpan
+import com.noop.ui.device.collectCurrentSnapshot
+import com.noop.ui.device.ActivitySubmission
+import com.noop.ui.strain.WorkoutSpan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import com.noop.notif.ActivitySuggestionNotifier
@@ -255,6 +260,7 @@ class ActivitySuggestionsTest {
         val next = initial.copy(scope = initial.scope.copy(activeDeviceId = "another"), generation = initial.generation + 1)
         val checked = CountDownLatch(1)
         val switchAttempt = CountDownLatch(1)
+        val answered = CountDownLatch(1)
         val writes = mutableListOf<CoreReaderSnapshot>()
         val rows = CoreActivity.Result(listOf(item), listOf(item), emptyMap())
         val c = ActivitySuggestions(read = { _, _ -> rows }, reader = object : ActivityReaderScope {
@@ -279,9 +285,13 @@ class ActivitySuggestionsTest {
             if (acquired) lock.unlock()
             switchAttempt.countDown()
             assertFalse("Switch acquired scope between preflight and write", acquired)
+            // The switch lands after the save returns; one landing inside the post-save refresh reports SavedRefreshFailed.
+            assertTrue(answered.await(60, TimeUnit.SECONDS))
             lock.withLock { active = next }
         }
-        assertEquals(ActivitySuggestions.Outcome.Saved, c.answer(displayed, item, "walk", "today"))
+        val saved = c.answer(displayed, item, "walk", "today")
+        answered.countDown()
+        assertEquals(ActivitySuggestions.Outcome.Saved, saved)
         switch.await()
         assertEquals(listOf(initial), writes)
         assertEquals(ActivitySuggestions.Outcome.StaleScope, c.answer(displayed, item, "walk", "sheet"))
@@ -333,7 +343,7 @@ class ActivitySuggestionsTest {
                         events.add("preflight")
                         switcher.start()
                         assertTrue(switchEntered.await(5, TimeUnit.SECONDS))
-                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
                         while (switcher.isAlive && switcher.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
                             Thread.yield()
                         }
@@ -384,12 +394,19 @@ class ActivitySuggestionsTest {
                 entered.countDown()
                 frame.await(5, TimeUnit.SECONDS)
             })
+        val recomposer = Recomposer(Dispatchers.Main)
         try {
             controller.reload()
             val answer = async(Dispatchers.IO) { controller.answer(owner, item, "everyday", "today") }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             val sample = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { activityReaderScopes.first() }
             val displayed = mutableListOf<ActivitySuggestions.Snapshot?>()
+            // Compose binds its main dispatcher and frame clock once per JVM, to the Choreographer of the first test
+            // that composed. Robolectric replaces the Choreographer per test, so after an earlier Compose test neither
+            // frames nor global snapshot writes reach this composition. Drive both from this test's own Choreographer.
+            val clock = Dispatchers.Main + AndroidUiFrameClock(android.view.Choreographer.getInstance())
+            host.get().window.decorView.compositionContext = recomposer
+            kotlinx.coroutines.CoroutineScope(clock).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
             host.get().setContent {
                 val snapshot = controller.collectCurrentSnapshot()
                 SideEffect {
@@ -402,14 +419,16 @@ class ActivitySuggestionsTest {
                 ActivitySuggestions.Outcome.Saved, answer.await())
             assertNull("Cached rows must wait for an IO scope sample", displayed.first())
             assertEquals(owner, sample.await())
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
             while (displayed.last()?.scope != owner && System.nanoTime() < deadline) {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()   // what the stale pump would do
                 mainQueue.idleFor(64, TimeUnit.MILLISECONDS)
             }
             assertEquals(ActivitySuggestions.Snapshot(owner, rows), displayed.last())
         } finally {
             frame.countDown()
             host.pause().stop().destroy()
+            recomposer.cancel()
         }
     }
 
@@ -576,7 +595,7 @@ class ActivitySuggestionsTest {
             c.result.filterNotNull().take(1).collect {
                 switcher.start()
                 assertTrue(trying.await(5, TimeUnit.SECONDS))
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
                 while (switcher.isAlive && switcher.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.yield()
                 blockedDuringPublish = switcher.state == Thread.State.BLOCKED
             }
@@ -727,6 +746,10 @@ class ActivitySuggestionsTest {
         fun __constructor__(application: Application) {}
         @org.robolectric.annotation.Implementation
         fun getActiveStrapId() = "device"
+        // The sheet's overlap check reads the workout list; the constructor is skipped, so supply an empty one.
+        @org.robolectric.annotation.Implementation
+        fun getWorkouts(): kotlinx.coroutines.flow.StateFlow<List<com.noop.data.WorkoutRow>> =
+            kotlinx.coroutines.flow.MutableStateFlow(emptyList())
     }
 
     // The offline unit variant lacks Compose's popup and bottom-sheet accessibility strings.
@@ -762,7 +785,7 @@ class ActivitySuggestionsTest {
             shared.set(null, c)
             runBlocking { c.reload() }
             val vm = AppViewModel(RuntimeEnvironment.getApplication())
-            host.get().setContent { GooseActivityConfirmation(vm, LocalDate.of(1970, 1, 1), "today") }
+            host.get().setContent { ActivityConfirmation(vm, LocalDate.of(1970, 1, 1), "today") }
             fun nodes(): List<SemanticsNode> {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(160, TimeUnit.MILLISECONDS)
@@ -779,41 +802,46 @@ class ActivitySuggestionsTest {
                     n.config.getOrNull(SemanticsActions.OnClick) != null
             }
             fun click(label: String) {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
                 var button = buttons(label).firstOrNull()
                 while (button == null && System.nanoTime() < deadline) button = buttons(label).firstOrNull()
                 checkNotNull(button) { "Missing button: $label" }
                 assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
             }
             click("Adjust")
+            // The sheet's sports sit behind its one Sport row.
+            click("Sport")
             click("Cycling")
-            assertTrue(buttons("Save Changes").isNotEmpty())
+            assertTrue(buttons("Save changes").isNotEmpty())
             assertTrue(CoreRuntime.applyDevicesUpdate(null, listOf(owner.owner, "second")))
             val live = runBlocking { activityReaderScopes.first() }
             assertEquals(owner.owner, live.owner)
             assertNotEquals(owner.generation, live.generation)
             try {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-                while (buttons("Save Changes").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
-                assertTrue("Retired Adjust draft stayed mounted", buttons("Save Changes").isEmpty())
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+                while (buttons("Save changes").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
+                assertTrue("Retired Adjust draft stayed mounted", buttons("Save changes").isEmpty())
             } finally { release.complete(Unit) }
             click("Adjust")
             assertEquals("Fresh generation must publish without a manual reload", live, c.result.value?.scope)
-            assertTrue(buttons("Save Changes").isNotEmpty())
+            assertTrue(buttons("Save changes").isNotEmpty())
+            // The Sport row carries the suggestion's own sport again, not the retired edit.
             assertTrue("Fresh sheet restored the retired sport edit", nodes().any { node ->
-                node.config.getOrNull(SemanticsActions.OnClick) == null &&
-                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Walking" } == true
+                val texts = node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
+                "Sport" in texts && "Walking" in texts
             })
+            click("Sport")
             click("Cycling")
             click("+")
             prompt = false
             runBlocking { c.reload() }
-            assertTrue("Open Inbox suggestion lost its adjustment sheet", buttons("Save Changes").isNotEmpty())
-            click("Save Changes")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (buttons("Save Changes").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
-            assertEquals(Triple("Cycling", candidate.start + 900, candidate.end + 900), savedRow)
-            assertTrue(buttons("Save Changes").isEmpty())
+            assertTrue("Open Inbox suggestion lost its adjustment sheet", buttons("Save changes").isNotEmpty())
+            click("Save changes")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+            while (buttons("Save changes").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
+            // The sheet's one stepper is Duration, in five-minute steps; the start is a date and time field.
+            assertEquals(Triple("Cycling", candidate.start, candidate.end + 300), savedRow)
+            assertTrue(buttons("Save changes").isEmpty())
         } finally {
             host.pause().stop().destroy()
             shared.set(null, previous)

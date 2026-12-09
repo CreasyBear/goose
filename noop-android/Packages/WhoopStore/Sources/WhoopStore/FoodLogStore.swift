@@ -16,9 +16,9 @@ import GRDB
 public typealias FoodNutrientValues = [String: Double]
 
 /// One thing the wearer ate.
-public struct FoodLogEntry: Equatable, Sendable {
+public struct FoodLogEntry: Codable, Equatable, Sendable {
     /// How the entry was made. Kept for the Health record and for later questions about logging habits.
-    public enum Origin: String, Sendable, CaseIterable {
+    public enum Origin: String, Codable, Sendable, CaseIterable {
         case search, barcode, label, coach, quick, recipe, copy, online, voice, photo
     }
 
@@ -229,27 +229,84 @@ extension WhoopStore {
     @discardableResult
     public func saveFoodLogEntries(_ entries: [FoodLogEntry]) async throws -> Bool {
         guard !entries.isEmpty, entries.allSatisfy(Self.isValid) else { return false }
-        try syncWrite { db in
-            var days = Set(entries.map(\.day))
-            let ids = entries.map(\.id)
-            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
-            days.formUnion(try String.fetchAll(db, sql: "SELECT day FROM foodLogEntry WHERE id IN (\(placeholders))",
-                                               arguments: StatementArguments(ids)))
-            for entry in entries {
-                try db.execute(sql: """
-                    INSERT OR REPLACE INTO foodLogEntry
-                      (id, loggedAt, day, meal, foodId, name, brand, grams, portionLabel, per100g, totals, origin,
-                       recipeId, healthId, createdAt, updatedAt, estimatedKeys, photoId)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [
-                        entry.id, entry.loggedAt, entry.day, entry.meal, entry.foodId, entry.name, entry.brand,
-                        entry.grams, entry.portionLabel, entry.per100g.map(Self.encodeNutrients),
-                        Self.encodeNutrients(entry.totals), entry.origin.rawValue, entry.recipeId, entry.healthId,
-                        entry.createdAt, entry.updatedAt, Self.encodeKeys(entry.estimatedKeys), entry.photoId])
-            }
-            for day in days { try Self.rebankFoodLogDay(day, in: db) }
-        }
+        try syncWrite { db in try Self.writeFoodLogEntries(entries, in: db) }
         return true
+    }
+
+    /// Keep the nutrient JSON as stored. Re-encoding floating-point food facts in another runtime
+    /// can change their value by one ULP, and a later Undo must recover the original bytes.
+    public struct FoodRowVersion: Codable, Equatable, Sendable {
+        public var entry: FoodLogEntry
+        let totals: String
+        let per100g: String?
+        let estimatedKeys: String?
+    }
+
+    private static func foodVersion(_ id: String, in db: Database) throws -> FoodRowVersion? {
+        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM foodLogEntry WHERE id = ?", arguments: [id]),
+              let entry = decodeEntry(row) else { return nil }
+        return FoodRowVersion(entry: entry, totals: row["totals"], per100g: row["per100g"], estimatedKeys: row["estimatedKeys"])
+    }
+
+    public func editFoodVersion(_ expected: FoodLogEntry, with update: FoodLogEntry) async throws
+        -> (previous: FoodRowVersion, updated: FoodRowVersion)? {
+        guard expected.id == update.id, Self.isValid(update) else { return nil }
+        return try syncWrite { db in
+            guard let previous = try Self.foodVersion(expected.id, in: db), previous.entry == expected else { return nil }
+            try Self.writeFoodLogEntries([update], in: db)
+            guard let updated = try Self.foodVersion(update.id, in: db) else { throw DatabaseError(message: "Missing edited food") }
+            return (previous, updated)
+        }
+    }
+
+    public func reverseFoodVersion(_ expected: FoodRowVersion, to previous: FoodRowVersion,
+                                   recovering: Bool) async throws -> Bool? {
+        guard expected.entry.id == previous.entry.id, Self.isValid(previous.entry) else { return nil }
+        return try syncWrite { db in
+            guard let current = try Self.foodVersion(expected.entry.id, in: db) else { return nil }
+            if recovering && current == previous { return false }
+            guard current == expected else { return nil }
+            try Self.writeFoodLogEntries([previous.entry], in: db, original: previous)
+            return true
+        }
+    }
+
+    public func restoreFoodLogEntries(_ entries: [FoodLogEntry]) async throws -> Int? {
+        guard !entries.isEmpty, Set(entries.map(\.id)).count == entries.count,
+              entries.allSatisfy(Self.isValid) else { return nil }
+        return try syncWrite { db in
+            var missing: [FoodLogEntry] = []
+            for entry in entries {
+                if let row = try Row.fetchOne(db, sql: "SELECT * FROM foodLogEntry WHERE id = ?", arguments: [entry.id]) {
+                    guard Self.decodeEntry(row) == entry else { return nil }
+                } else {
+                    missing.append(entry)
+                }
+            }
+            if !missing.isEmpty { try Self.writeFoodLogEntries(missing, in: db) }
+            return missing.count
+        }
+    }
+
+    private static func writeFoodLogEntries(_ entries: [FoodLogEntry], in db: Database, original: FoodRowVersion? = nil) throws {
+        var days = Set(entries.map(\.day))
+        let ids = entries.map(\.id)
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        days.formUnion(try String.fetchAll(db, sql: "SELECT day FROM foodLogEntry WHERE id IN (\(placeholders))",
+                                           arguments: StatementArguments(ids)))
+        for entry in entries {
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO foodLogEntry
+                  (id, loggedAt, day, meal, foodId, name, brand, grams, portionLabel, per100g, totals, origin,
+                   recipeId, healthId, createdAt, updatedAt, estimatedKeys, photoId)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    entry.id, entry.loggedAt, entry.day, entry.meal, entry.foodId, entry.name, entry.brand,
+                    entry.grams, entry.portionLabel, original?.per100g ?? entry.per100g.map(Self.encodeNutrients),
+                    original?.totals ?? Self.encodeNutrients(entry.totals), entry.origin.rawValue, entry.recipeId, entry.healthId,
+                    entry.createdAt, entry.updatedAt, original?.estimatedKeys ?? Self.encodeKeys(entry.estimatedKeys), entry.photoId])
+        }
+        for day in days { try Self.rebankFoodLogDay(day, in: db) }
     }
 
     /// Removes entries and re-banks their days. Returns the removed entries, so the caller can delete the

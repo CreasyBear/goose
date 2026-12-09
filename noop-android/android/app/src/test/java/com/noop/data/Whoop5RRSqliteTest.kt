@@ -122,8 +122,8 @@ class Whoop5RRSqliteTest {
                         .use { it.executeUpdate() }
                     Unit
                 }
-                "flagWhoop5RrFill" -> {
-                    statement(WHOOP5_RR_FILL_FLAG_SQL,
+                "flagWhoop5RrFill", "flagWhoop5RrSentinel" -> {
+                    statement(if (method.name == "flagWhoop5RrFill") WHOOP5_RR_FILL_FLAG_SQL else WHOOP5_RR_SENTINEL_FLAG_SQL,
                         listOf("deviceId", "fromTs", "toTs").zip(args.take(3)).toMap())
                         .use { it.executeUpdate() }
                     Unit
@@ -812,6 +812,47 @@ class Whoop5RRSqliteTest {
         sql(WHOOP5_RR_FILL_MIGRATION_SQL)
         assertEquals(listOf(listOf(0L, 500L, 1L), listOf(1L, 500L, 0L), listOf(2L, 500L, 1L),
             listOf(2L, 760L, 0L), listOf(3L, 500L, 0L), listOf(9L, 500L, 1L)), storedFillMarks())
+    }
+
+    // FIX-1: the 333 / 2,400 ms saturation sentinels. Same cases as the Swift `Whoop5RrSentinelTests`.
+    @Test fun whoop5SentinelAtRestIsMarkedOnInsertAndNothingElse() = runBlocking {
+        repo.insert(StreamBatch(
+            hr = listOf(70, 99, 100, 70, 70, 70, 70, 70, 70).mapIndexed { i, bpm -> HrRow(fillT0 + i, bpm) },
+            rr = listOf(
+                RrRow(fillT0, 333, RrSourceChannel.WHOOP5_HISTORICAL),       // low sentinel: marked
+                RrRow(fillT0, 860, RrSourceChannel.WHOOP5_HISTORICAL),       // real beat, same second
+                RrRow(fillT0 + 1, 2400, RrSourceChannel.WHOOP5_STANDARD),    // high sentinel at 99 bpm: marked
+                RrRow(fillT0 + 2, 333, RrSourceChannel.WHOOP5_STANDARD),     // 100 bpm: kept
+                RrRow(fillT0 + 3, 334, RrSourceChannel.WHOOP5_HISTORICAL),   // not a sentinel
+                RrRow(fillT0 + 4, 2399, RrSourceChannel.WHOOP5_HISTORICAL),  // not a sentinel
+                RrRow(fillT0 + 5, 333, RrSourceChannel.WHOOP5_REALTIME),     // channel 6 is never scored
+                RrRow(fillT0 + 6, 2400, RrSourceChannel.WHOOP4_HISTORICAL),  // a WHOOP 4.0
+                RrRow(fillT0 + 7, 333),                                      // no transport label
+                RrRow(fillT0 + 9, 2400, RrSourceChannel.WHOOP5_HISTORICAL),  // no heart rate that second
+            ),
+        ), id)
+        val rows = storedFillMarks()
+        assertEquals("nothing deleted", 10, rows.size)
+        assertEquals(listOf(listOf(0L, 333L), listOf(1L, 2400L)), rows.filter { it[2] == 1L }.map { it.take(2) })
+    }
+
+    @Test fun whoop5SentinelMigrationMarksStoredRowsAndIsIdempotent() {
+        listOf(0 to 70, 1 to 120, 2 to 70, 3 to 70, 4 to 70).forEach { (ts, bpm) ->
+            statement("INSERT INTO hrSample VALUES(:d,:t,:b)", mapOf("d" to id, "t" to fillT0 + ts, "b" to bpm))
+                .use { it.executeUpdate() }
+        }
+        listOf(listOf(0, 333, 5), listOf(1, 333, 7), listOf(2, 2400, 7), listOf(3, 334, 5),
+            listOf(4, 2400, 8)).forEach { (ts, rrMs, ch) ->
+            statement("INSERT INTO rrInterval(deviceId,ts,rrMs,seq,synced,ord,srcChannel,tsSuspect) " +
+                "VALUES(:d,:t,:r,0,0,0,:c,NULL)",
+                mapOf("d" to id, "t" to fillT0 + ts, "r" to rrMs, "c" to ch)).use { it.executeUpdate() }
+        }
+        val expected = listOf(listOf(0L, 333L, 1L), listOf(1L, 333L, 0L), listOf(2L, 2400L, 1L),
+            listOf(3L, 334L, 0L), listOf(4L, 2400L, 0L))
+        sql(WHOOP5_RR_SENTINEL_MIGRATION_SQL)
+        assertEquals(expected, storedFillMarks())
+        sql(WHOOP5_RR_SENTINEL_MIGRATION_SQL)
+        assertEquals(expected, storedFillMarks())
     }
 
     // DAY_STREAM_FINGERPRINT_SQL reads its five R-R figures in one walk. The statement it replaced, verbatim, is

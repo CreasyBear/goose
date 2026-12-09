@@ -23,7 +23,7 @@ class AndroidDiagnosticsTest {
     }
 
     @Test fun standardVendorsAreNotFlagged() {
-        for (vendor in listOf("Google", "Samsung", "Sony", "Motorola")) {
+        for (vendor in listOf("Google", "Sony", "Motorola")) {
             assertEquals("standard", AndroidDiagnostics.oemKillHeuristic(vendor))
         }
     }

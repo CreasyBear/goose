@@ -13,7 +13,6 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
-import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.cornerRadius
@@ -39,7 +38,6 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
 import com.noop.analytics.DaytimeStress
-import com.noop.ui.MainActivity
 import com.noop.ui.uiString
 import java.text.DateFormat
 import java.util.Date
@@ -48,7 +46,7 @@ import java.util.Date
  * Home-screen widget: today's stress as the intraday curve the Stress screen draws (#2040).
  *
  * Renders purely from the [WidgetSnapshotStore] snapshot, like its siblings, so it costs nothing at
- * draw time and survives process death. Tapping opens the app.
+ * draw time and survives process death. Tapping opens Stress.
  *
  * The curve is an IMAGE for the same reason the heart-rate trace is: Glance compiles to RemoteViews,
  * which cannot draw. [StressTrace] decides where the ink goes and [StressTraceRenderer] puts it on a
@@ -61,9 +59,11 @@ import java.util.Date
 class StressGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snap = runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot())
         val dark = WidgetTheme.isDark(context)
-        provideContent { StressWidgetContent(snap, dark) }
+        provideContent {
+            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
+            StressWidgetContent(snap, dark)
+        }
     }
 
     /** Same defence as its siblings: swap Glance's built-in error layout for ours. The widget heals on
@@ -89,7 +89,7 @@ private fun stressTextSecondary(dark: Boolean) = ColorProvider(WidgetTheme.textS
 
 private fun stressCalm(dark: Boolean) = WidgetTheme.stressCalmColor(dark)
 private fun stressSteady(dark: Boolean) = WidgetTheme.stressSteadyColor(dark)
-private fun stressTense(dark: Boolean) = WidgetTheme.stressTenseColor(dark)
+private fun stressTense(dark: Boolean) = WidgetTheme.warningColor(dark)
 
 /** Card padding, both sides. The chart and the axis under it must subtract the SAME figure or the
  *  labels drift out of line with the curve they annotate. */
@@ -119,7 +119,7 @@ private fun StressWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .background(stressSurface(dark))
             .cornerRadius(16.dp)
             .padding(14.dp)
-            .clickable(actionStartActivity<MainActivity>()),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.stress)),
     ) {
         Text(
             text = uiString(R.string.l10n_stress_screen_stress_bad33342),

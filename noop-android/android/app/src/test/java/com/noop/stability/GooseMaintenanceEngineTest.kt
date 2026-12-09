@@ -160,6 +160,29 @@ class GooseMaintenanceEngineTest {
         }
 
     @Test
+    fun `temp sweep removes export staging left by a dead export after a day and nothing else in core-backup`() {
+        val cacheDir = tempFolder.newFolder("cache-f9")
+        val backup = File(cacheDir, "core-backup").apply { mkdirs() }
+        val staleArchive = File(backup, "export-aaa.noopbak").apply { writeText("12345"); setLastModified(nowMs - 2 * dayMs) }
+        val staleExtras = File(backup, "export-extras-aaa").apply { mkdirs() }
+        File(staleExtras, "export-extras").apply { mkdirs() }.let { dir ->
+            File(dir, "prefs.json").apply { writeText("abc"); setLastModified(nowMs - 2 * dayMs) }
+        }
+        staleExtras.setLastModified(nowMs - 2 * dayMs)
+        val liveExport = File(backup, "export-bbb.noopbak").apply { writeText("live"); setLastModified(nowMs - 60_000L) }
+        val restoreStaging = File(backup, "import.noopbak").apply { writeText("restore"); setLastModified(nowMs - 30 * dayMs) }
+
+        val result = GooseMaintenanceEngine.sweepStaleTempFiles(cacheDir = cacheDir, nowMs = nowMs)
+
+        assertEquals(2, result.deletedFiles)
+        assertEquals(8L, result.reclaimedBytes)
+        assertFalse(staleArchive.exists())
+        assertFalse(staleExtras.exists())
+        assertTrue(liveExport.exists())
+        assertTrue(restoreStaging.exists())
+    }
+
+    @Test
     fun `sqlite stores support bounded retention and PRAGMA quick_check maintenance`() = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         val raw = SqliteRawOutbox(ctx, "maint_raw_${UUID.randomUUID()}.db")

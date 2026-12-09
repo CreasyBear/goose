@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.JournalImpactItemUi
+import com.noop.ui.JournalImpactUiReducer
+import com.noop.ui.displayName
+import com.noop.ui.biohack.*
 import android.app.Application
 import com.noop.biohack.CaffeineDoseProposal
 import com.noop.biohack.JournalProposal
@@ -24,6 +29,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import com.noop.ui.today.buildJournalCatalogAliasIndex
+import com.noop.ui.today.mapJournalAnswersById
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
@@ -185,17 +192,14 @@ class GooseJournalCheckInLogicTest {
         assertEquals("Did you use a sauna?", merged[1].proposal.canonical)
     }
 
+    /** R5-07 (H5): the N-of-1 Lab needs no gate; More always opens it, and the old key only rides in backups. */
     @Test
-    fun structuredExperimentsPrefDefaultsOffAndPersistsExplicitToggle() {
-        val ctx = RuntimeEnvironment.getApplication()
-        assertFalse(
-            "Structured Experiments (N-of-1) must default OFF on fresh install",
-            NoopPrefs.structuredExperimentsEnabled(ctx),
-        )
-        NoopPrefs.setStructuredExperimentsEnabled(ctx, true)
-        assertTrue(NoopPrefs.structuredExperimentsEnabled(ctx))
-        NoopPrefs.setStructuredExperimentsEnabled(ctx, false)
-        assertFalse(NoopPrefs.structuredExperimentsEnabled(ctx))
+    fun theLabIsUngatedAndTheRetiredKeyOnlyRestores() {
+        val main = listOf("src/main/java/com/noop", "app/src/main/java/com/noop").map { java.io.File(it) }.first { it.isDirectory }
+        val sources = main.walkTopDown().filter { it.extension == "kt" }.associate { it.relativeTo(main).path to it.readText() }
+        assertEquals(setOf("prefs/NoopPrefs.kt", "data/BackupSettings.kt"), sources.filterValues { "KEY_STRUCTURED_EXPERIMENTS" in it }.keys)
+        assertTrue(sources.getValue("ui/device/SettingsProfile.kt").contains("Triple(\"N-of-1 Lab\", labSubtitle(live.trial), onOpenLab)"))
+        assertFalse(sources.getValue("ui/device/DiagnosticsSystem.kt").contains("Structured experiments"))
     }
 
     @Test
@@ -414,5 +418,16 @@ class GooseJournalCheckInLogicTest {
         assertEquals(2.0, mapped[normJournalKey("Any alcohol?")]?.numericValue)
         assertTrue(mapped.containsKey(normJournalKey("Custom uncataloged question")))
         assertFalse(mapped.containsKey(normJournalKey("Daily note")))
+    }
+
+    @Test fun checkInDoseSavedTwiceUpdatesAndSkipsARemovedDose() {
+        val store = com.noop.biohack.InMemoryBiohackStore()
+        val dose = com.noop.biohack.DoseEvent("journal_caf_d_1", "caffeine", "Coffee", 160.0, 1_796_268_060L, 5.0)
+        store.saveCheckInDose(dose)
+        store.saveCheckInDose(dose.copy(doseMg = 80.0))
+        assertEquals(80.0, store.getDoseById(dose.id)!!.doseMg, 0.0)
+        store.deleteDose(dose.id)
+        store.saveCheckInDose(dose)
+        assertNull(store.getDoseById(dose.id))
     }
 }

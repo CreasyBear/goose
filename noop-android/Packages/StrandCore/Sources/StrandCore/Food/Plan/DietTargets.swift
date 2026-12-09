@@ -194,7 +194,7 @@ public enum DietTargets {
     /// up on a training day and down on a rest day when the plan shifts calories. Fasting days follow a fixed rhythm
     /// from the plan's start: every other day for alternate-day forms, Monday and Thursday for 5:2.
     public static func kcal(on day: String, plan: DietPlan, result: Result, training: DietTrainingDays = .init(),
-                            calendar: Calendar = .current) -> Double {
+                            calendar: Calendar = HostTimeZone.calendar) -> Double {
         if let fastKcal = result.fastingDayKcal, isFastingDay(day, plan: plan, calendar: calendar) { return fastKcal }
         return result.eatingDayKcal + shiftKcal(on: day, plan: plan, result: result, training: training, calendar: calendar)
     }
@@ -203,7 +203,7 @@ public enum DietTargets {
     /// the eating day; rest days give back the same amount spread over them, so the week's average holds, counted
     /// from the training days of that week. A logged strength day outside them gets the extra without a give-back.
     public static func shiftKcal(on day: String, plan: DietPlan, result: Result, training: DietTrainingDays = .init(),
-                                 calendar: Calendar = .current) -> Double {
+                                 calendar: Calendar = HostTimeZone.calendar) -> Double {
         let share = plan.effectiveDayShift
         let count = weekTrainingCount(day, plan: plan, training: training, calendar: calendar)
         guard share > 0, (1...6).contains(count) else { return 0 }
@@ -215,7 +215,7 @@ public enum DietTargets {
     /// A training day's and a rest day's calories in the week of `day`, for the planner and the plan page; nil
     /// without a shift.
     public static func trainingAndRestKcal(plan: DietPlan, result: Result, training: DietTrainingDays = .init(),
-                                           day: String, calendar: Calendar = .current) -> (training: Double, rest: Double)? {
+                                           day: String, calendar: Calendar = HostTimeZone.calendar) -> (training: Double, rest: Double)? {
         let share = plan.effectiveDayShift
         let count = weekTrainingCount(day, plan: plan, training: training, calendar: calendar)
         guard share > 0, (1...6).contains(count) else { return nil }
@@ -227,16 +227,16 @@ public enum DietTargets {
     /// week the training planner leaves empty, one of the plan's weekdays. The one resolver the calories, the
     /// macros, the plate's line and the active-day rule all read.
     public static func isTrainingDay(_ day: String, plan: DietPlan, training: DietTrainingDays = .init(),
-                                     calendar: Calendar = .current) -> Bool {
+                                     calendar: Calendar = HostTimeZone.calendar) -> Bool {
         if training.logged.contains(day) || training.planned.contains(day) { return true }
         guard plannedInWeek(day, training: training, calendar: calendar).isEmpty,
-              let date = WeightSeries.date(forDay: day) else { return false }
+              let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return false }
         return (plan.trainingWeekdays ?? []).contains(calendar.component(.weekday, from: date))
     }
 
     /// How many training days the week of `day` plans: the training planner's, else the plan's weekdays.
     public static func weekTrainingCount(_ day: String, plan: DietPlan, training: DietTrainingDays = .init(),
-                                         calendar: Calendar = .current) -> Int {
+                                         calendar: Calendar = HostTimeZone.calendar) -> Int {
         let planned = plannedInWeek(day, training: training, calendar: calendar)
         if !planned.isEmpty { return planned.count }
         return Set(plan.trainingWeekdays ?? []).filter { (1...7).contains($0) }.count
@@ -244,23 +244,23 @@ public enum DietTargets {
 
     /// The training planner's days in the Monday-to-Sunday week of `day`.
     static func plannedInWeek(_ day: String, training: DietTrainingDays, calendar: Calendar) -> Set<String> {
-        guard !training.planned.isEmpty, let date = WeightSeries.date(forDay: day) else { return [] }
+        guard !training.planned.isEmpty, let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return [] }
         var monday = calendar
         monday.firstWeekday = 2
         guard let week = monday.dateInterval(of: .weekOfYear, for: date) else { return [] }
         return training.planned.filter { d in
-            WeightSeries.date(forDay: d).map { week.contains($0) } ?? false
+            HostTimeZone.noon(forDayKey: d, calendar: calendar).map { week.contains($0) } ?? false
         }
     }
 
-    public static func isFastingDay(_ day: String, plan: DietPlan, calendar: Calendar = .current) -> Bool {
-        guard let date = WeightSeries.date(forDay: day) else { return false }
+    public static func isFastingDay(_ day: String, plan: DietPlan, calendar: Calendar = HostTimeZone.calendar) -> Bool {
+        guard let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return false }
         switch plan.form {
         case .fasting52:
             let weekday = calendar.component(.weekday, from: date)   // 2 Monday, 5 Thursday
             return weekday == 2 || weekday == 5
         case .alternateDay, .alternateDayFull:
-            guard let start = WeightSeries.date(forDay: plan.startDay),
+            guard let start = HostTimeZone.noon(forDayKey: plan.startDay, calendar: calendar),
                   let days = calendar.dateComponents([.day], from: start, to: date).day else { return false }
             return days >= 0 && days % 2 == 1
         default:

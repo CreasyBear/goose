@@ -1,0 +1,66 @@
+{
+  "about": "Synthetic oracle for DeviceRawSourceParityTest (R5-07 D26). Every id, timestamp and interval here is made up; nothing comes from a strap or a person.",
+  "sourceCases": [
+    {
+      "name": "active strap first, then the other registered straps, then the canonical import",
+      "activeDeviceId": "strap-a",
+      "registeredWhoopIds": ["strap-b", "my-whoop", "strap-a", "strap-c"],
+      "imported": ["strap-a", "strap-b", "strap-c", "my-whoop"],
+      "computed": ["strap-a-noop", "strap-b-noop", "strap-c-noop", "my-whoop-noop"]
+    },
+    {
+      "name": "the canonical import as the active device is listed once",
+      "activeDeviceId": "my-whoop",
+      "registeredWhoopIds": ["strap-b"],
+      "imported": ["my-whoop", "strap-b"],
+      "computed": ["my-whoop-noop", "strap-b-noop"]
+    },
+    {
+      "name": "no other registered strap",
+      "activeDeviceId": "strap-a",
+      "registeredWhoopIds": [],
+      "imported": ["strap-a", "my-whoop"],
+      "computed": ["strap-a-noop", "my-whoop-noop"]
+    },
+    {
+      "name": "a strap registered twice is read once",
+      "activeDeviceId": "strap-a",
+      "registeredWhoopIds": ["strap-b", "strap-b"],
+      "imported": ["strap-a", "strap-b", "my-whoop"],
+      "computed": ["strap-a-noop", "strap-b-noop", "my-whoop-noop"]
+    }
+  ],
+  "rrCases": [
+    {
+      "name": "one source passes through untouched, order included",
+      "sources": [
+        {"id": "strap-a", "beats": [{"ts": 1000, "rrMs": 810, "seq": 1}, {"ts": 999, "rrMs": 790, "seq": 0}]}
+      ],
+      "expected": [{"ts": 1000, "rrMs": 810, "seq": 1}, {"ts": 999, "rrMs": 790, "seq": 0}]
+    },
+    {
+      "name": "a beat both sources hold is kept once and the union is time ordered",
+      "sources": [
+        {"id": "strap-a", "beats": [{"ts": 1100, "rrMs": 800, "seq": 0}, {"ts": 1101, "rrMs": 810, "seq": 1}]},
+        {"id": "my-whoop", "beats": [{"ts": 1100, "rrMs": 800, "seq": 0}, {"ts": 1102, "rrMs": 790, "seq": 2}]}
+      ],
+      "expected": [{"ts": 1100, "rrMs": 800, "seq": 0}, {"ts": 1101, "rrMs": 810, "seq": 1}, {"ts": 1102, "rrMs": 790, "seq": 2}]
+    },
+    {
+      "name": "beats in one second order by seq, then interval, then capture order",
+      "sources": [
+        {"id": "strap-a", "beats": [{"ts": 1200, "rrMs": 700, "seq": 1, "ord": 0}]},
+        {"id": "strap-b", "beats": [{"ts": 1200, "rrMs": 650, "seq": 0, "ord": 1}, {"ts": 1200, "rrMs": 720, "seq": 1, "ord": 2}]}
+      ],
+      "expected": [{"ts": 1200, "rrMs": 650, "seq": 0, "ord": 1}, {"ts": 1200, "rrMs": 700, "seq": 1, "ord": 0}, {"ts": 1200, "rrMs": 720, "seq": 1, "ord": 2}]
+    },
+    {
+      "name": "the first source keeps its capture order when a later source repeats the beat",
+      "sources": [
+        {"id": "strap-a", "beats": [{"ts": 1300, "rrMs": 760, "seq": 3, "ord": 5}]},
+        {"id": "my-whoop", "beats": [{"ts": 1300, "rrMs": 760, "seq": 3, "ord": 9}, {"ts": 1299, "rrMs": 770, "seq": 2}]}
+      ],
+      "expected": [{"ts": 1299, "rrMs": 770, "seq": 2}, {"ts": 1300, "rrMs": 760, "seq": 3, "ord": 5}]
+    }
+  ]
+}

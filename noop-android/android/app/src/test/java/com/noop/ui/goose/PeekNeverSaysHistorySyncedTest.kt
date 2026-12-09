@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.device.GooseStrapHistory
 import com.noop.ble.Backfiller
 import com.noop.ble.WhoopBleClient
 import com.noop.ble.offload.OffloadAttempt

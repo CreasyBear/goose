@@ -16,6 +16,7 @@ import com.noop.biohack.pk.PkProvenanceTier
 import com.noop.biohack.pk.Route
 import com.noop.biohack.pk.TitrationStep
 import com.noop.core.CoreRead
+import com.noop.ui.biohack.formatActiveCarryoverSummary
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -87,6 +88,141 @@ class PkSnapshotLoaderTest {
             recordThread()
             return nocturnal
         }
+    }
+
+    @Test fun weeklyDoseOnDayZeroGivesCarryoverOnDayOneAndDaySix() = runBlocking {
+        val day0 = LocalDate.of(2026, 11, 27)
+        val store = InMemoryBiohackStore()
+        store.logDose(
+            DoseEvent(
+                id = "weekly-0", compoundId = "tirzepatide_sc", compoundName = "Tirzepatide (SC Weekly)",
+                doseMg = 5.0, takenAtEpochSec = day0.atTime(8, 0).toEpochSecond(ZoneOffset.UTC),
+                halfLifeHours = 120.0, doseAmount = 5.0, doseUnit = DoseUnit.MG, route = Route.SUBCUTANEOUS,
+            ),
+        )
+        val loader = PkSnapshotLoader(store, FakeTelemetrySource())
+        for (offset in listOf(1L, 6L)) {
+            val snap = loader.load24hSnapshot(day0.plusDays(offset), ZoneOffset.UTC)
+            assertTrue(snap.todayDoses.isEmpty())
+            val summary = formatActiveCarryoverSummary(snap, snap.windowEndEpochSec)
+            assertNotNull("no carryover row on day $offset", summary)
+            assertTrue(summary!!, summary.contains("Day $offset"))
+        }
+    }
+
+    @Test fun unmodelledDoseAppearsOnlyOnItsOwnDayAndOpensById() = runBlocking {
+        val day = LocalDate.of(2026, 12, 3)
+        val epoch = day.atTime(7, 40).toEpochSecond(ZoneOffset.UTC)
+        val dose = DoseEvent("record-2", "journal-blend", "Breakfast blend", 0.0, epoch, 0.0,
+            doseUnknown = true, journalQuantity = JournalQuantity("2", "scoops"), utcOffsetSeconds = 0)
+        val store = InMemoryBiohackStore()
+        store.logDose(dose)
+        val loader = PkSnapshotLoader(store, FakeTelemetrySource())
+        val today = loader.load24hSnapshot(day, ZoneOffset.UTC)
+        assertEquals(listOf(dose), today.todayDoses)
+        assertFalse(dose.compoundId in today.curvesByCompoundId)
+        assertTrue(loader.load24hSnapshot(day.plusDays(1), ZoneOffset.UTC).todayDoses.isEmpty())
+        val detail = checkNotNull(loader.loadDoseActivityDetail(dose.id, day, ZoneOffset.UTC))
+        assertEquals(dose, detail.dose)
+        assertTrue(detail.curve is PkCurveResult.NonKinetic)
+    }
+
+    @Test
+    fun completeCompoundHistoryIncludesUnmatchedTiesAndMovesBeyond900Days() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val db = "previous-doses-${UUID.randomUUID()}.sqlite"
+        try {
+            val recent = 1_800_000_000L
+            val old = recent - 940L * 86400
+            val anchor = DoseEvent("a", "caffeine", "Caffeine", 100.0, recent, 5.0)
+            SqliteBiohackStore(context, db).use { store ->
+                store.logDose(anchor)
+                store.logDose(anchor.copy(id = "tied", doseMg = 450.0, doseAmount = 450.0))
+                store.logDose(anchor.copy(id = "old", takenAtEpochSec = old))
+                val drink = anchor.copy(id = "drink", compoundId = "ethanol", compoundName = "Alcohol")
+                store.logDose(drink)
+                store.logDose(drink.copy(id = "prior-drink", takenAtEpochSec = old))
+            }
+            SqliteBiohackStore(context, db).use { store ->
+                val loader = PkSnapshotLoader(store, FakeTelemetrySource())
+                assertEquals(listOf("tied", "a", "old"), loader.loadDoseHistory("a")!!.second.map { it.id })
+                assertEquals(listOf("drink", "prior-drink"), loader.loadDoseHistory("drink")!!.second.map { it.id })
+                store.updateDose(anchor.copy(takenAtEpochSec = old - 1))
+                assertEquals(listOf("tied", "old", "a"), loader.loadDoseHistory("a")!!.second.map { it.id })
+                store.deleteDose("a")
+                assertNull(loader.loadDoseHistory("a"))
+            }
+        } finally {
+            context.deleteDatabase(db)
+        }
+    }
+
+    @Test fun deniedFoodReadKeepsDerivedRowAndNote() = runBlocking {
+        val day = LocalDate.of(2026, 11, 29)
+        val store = InMemoryBiohackStore()
+        val at = day.atTime(16, 53).toEpochSecond(ZoneOffset.UTC)
+        val input = com.noop.biohack.pk.FoodLogEntryInput("F", at, "Black coffee, brewed", grams = 240.0)
+        PkFoodSyncEngine.reconcileDayInputs(day.toString(), listOf(input), store, ZoneOffset.UTC)
+        val original = store.listAllDoses().single()
+        val note = com.noop.biohack.pk.DoseSessionNote("N", original.id, at, text = "Focused")
+        store.insertDoseNote(note)
+        val generation = BiohackMutationSignal.generation.value
+        val reader = object : PkTelemetrySource by FakeTelemetrySource() {
+            override fun readFoodEntriesForDay(dayKey: String): List<com.noop.biohack.pk.FoodLogEntryInput>? = error("read denied")
+        }
+        PkSnapshotLoader(store, reader, kotlinx.coroutines.Dispatchers.Unconfined).load24hSnapshot(day, ZoneOffset.UTC)
+        assertEquals(listOf(original), store.listAllDoses())
+        assertEquals(listOf(note), store.getDoseNotes(original.id))
+        assertEquals(generation, BiohackMutationSignal.generation.value)
+    }
+
+    @Test fun staleFoodPassCannotOverwriteCorrection() {
+        val sunday = LocalDate.of(2026, 11, 29)
+        val monday = sunday.plusDays(1)
+        val at = sunday.atTime(16, 53).toEpochSecond(ZoneOffset.UTC)
+        val input = com.noop.biohack.pk.FoodLogEntryInput("F", at, "Black coffee, brewed", grams = 240.0)
+        val store = InMemoryBiohackStore()
+        val atWrite = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val revision = java.util.concurrent.atomic.AtomicInteger()
+        val completedEdit = java.util.concurrent.atomic.AtomicBoolean()
+        val firstError = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val writer = object : BiohackStore by store {
+            override fun upsertFoodDerivedDose(event: DoseEvent): FoodDoseUpsertStatus {
+                atWrite.countDown()
+                check(release.await(6, java.util.concurrent.TimeUnit.SECONDS))
+                return store.upsertFoodDerivedDose(event)
+            }
+        }
+        val source = object : PkTelemetrySource by FakeTelemetrySource() {
+            override fun foodReconcileRevisionToken() = revision.get().toString()
+            override fun readFoodEntriesForDay(dayKey: String) =
+                listOf(input).takeIf { dayKey == sunday.toString() && revision.get() == 0 }
+        }
+        val old = kotlin.concurrent.thread {
+            try { runBlocking { PkSnapshotLoader(writer, source, kotlinx.coroutines.Dispatchers.Unconfined)
+                .load24hSnapshot(sunday, ZoneOffset.UTC) } } catch (t: Throwable) { firstError.set(t) }
+        }
+        assertTrue(atWrite.await(6, java.util.concurrent.TimeUnit.SECONDS))
+        val edit = kotlin.concurrent.thread {
+            synchronized(com.noop.core.CoreFood) {
+                revision.incrementAndGet()
+                PkFoodSyncEngine.reconcileDayInputs(monday.toString(), listOf(input.copy(loggedAtEpochSec = at + 86400)),
+                    store, ZoneOffset.UTC)
+                completedEdit.set(true)
+            }
+        }
+        try {
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
+            while (edit.state != Thread.State.BLOCKED && !completedEdit.get() && System.nanoTime() < deadline) Thread.yield()
+        } finally {
+            release.countDown()
+            old.join(6000)
+            edit.join(6000)
+        }
+        assertNull(firstError.get())
+        assertTrue(completedEdit.get())
+        assertEquals(at + 86400, store.listAllDoses().single().takenAtEpochSec)
     }
 
     @Test
@@ -192,6 +328,7 @@ class PkSnapshotLoaderTest {
                 windowDays = 30,
                 includeForecast = true,
                 forecastHorizonDays = 14,
+                zone = ZoneOffset.UTC,
             )
 
             assertNotNull(snapshot)
@@ -559,6 +696,7 @@ class PkSnapshotLoaderTest {
                     endDay = endDay,
                     windowDays = 7,
                     includeForecast = false,
+                    zone = ZoneOffset.UTC,
                 )
                 assertNotNull(overlaySnap)
                 assertEquals(1, overlaySnap!!.confirmedDoses.size)

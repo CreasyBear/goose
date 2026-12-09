@@ -1,5 +1,11 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.device.GoosePrimarySettingId
+import com.noop.ui.device.GooseWelcomeExitMode
+import com.noop.ui.device.GooseWelcomeHandoff
+import com.noop.ui.device.shouldConnectAfterBlePermissionResult
+import com.noop.ui.sleep.sleepNeedMinutes
 import android.content.Context
 import android.provider.Settings
 import com.noop.alarm.SmartAlarmStore
@@ -21,7 +27,6 @@ import com.noop.prefs.TrendChartStyle
 import com.noop.prefs.UnitPrefs
 import com.noop.prefs.UnitSystem
 import com.noop.ui.ClockPrefs
-import com.noop.ui.shouldConnectAfterBlePermissionResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -97,13 +102,15 @@ class GooseZeroConfigSettingsTest {
             "Primary Goose Settings must stay below hard ceiling 12, found ${choices.size}",
             choices.size <= 12,
         )
-        assertEquals(10, choices.size)
+        // R5-07: the profile moved to its own page (More › Profile), so Settings holds five.
+        assertEquals(5, choices.size)
     }
 
     @Test
     fun primaryGooseSettingsUiHasZeroAlgorithmBleTuningForgeChromeOrHiddenAdvancedKnobs() {
-        val gooseDir = File(locateMainJavaDir(), "ui/goose")
-        val settingsSource = stripComments(File(gooseDir, "GooseStrapMoreSettings.kt").readText(Charsets.UTF_8))
+        val deviceDir = File(locateMainJavaDir(), "ui/device")
+        val settingsSource = listOf("SettingsScreen.kt", "SettingsProfile.kt", "SettingsSystemHealth.kt")
+            .joinToString("\n") { stripComments(File(deviceDir, it).readText(Charsets.UTF_8)) }
 
         val bannedTokens = listOf(
             // Algorithm switches (Bucket 2)
@@ -161,41 +168,40 @@ class GooseZeroConfigSettingsTest {
 
         val leaks = bannedTokens.filter { settingsSource.contains(it) }
         assertTrue(
-            "Primary Goose Settings (GooseStrapMoreSettings.kt) leaked banned tokens: $leaks",
+            "Primary Goose Settings (SettingsScreen.kt) leaked banned tokens: $leaks",
             leaks.isEmpty(),
         )
         assertTrue(
-            "Primary Goose Settings must open isolated GooseEngineeringLabScreen for Bucket 3 controls",
-            settingsSource.contains("GooseEngineeringLabScreen("),
+            "Primary Goose Settings must open isolated DiagnosticsScreen for Bucket 3 controls",
+            settingsSource.contains("DiagnosticsScreen("),
         )
     }
 
     @Test
     fun touchedAndNewGooseScreensHaveZeroRawColorsAndZeroRawFontSizeOverrides() {
-        val gooseDir = File(locateMainJavaDir(), "ui/goose")
+        val uiDir = File(locateMainJavaDir(), "ui")
         val guard = GooseTokenBoundaryTest()
         val a2GooseFiles = listOf(
-            "GooseStrapMoreSettings.kt",
-            "GooseEngineeringLabScreen.kt",
-            "GooseWelcomeScreen.kt",
-            "GooseCoachSettingsScreen.kt",
-            "GooseFoodSettingsSheet.kt",
-            "GooseSleepPlannerScreen.kt",
-            "GooseStrapHubScreen.kt",
+            "device/SettingsScreen.kt",
+            "device/DiagnosticsScreen.kt",
+            "device/WelcomeScreen.kt",
+            "device/CoachSettingsScreen.kt",
+            "goose/GooseFoodSettingsSheet.kt",
+            "sleep/SleepPlannerScreen.kt",
+            "device/StrapHubScreen.kt",
         )
 
-        for (fileName in a2GooseFiles) {
-            val file = File(gooseDir, fileName)
-            assertTrue("Expected $fileName to exist", file.isFile)
-            val src = file.readText(Charsets.UTF_8)
+        val gooseDir = File(uiDir, "goose")
+        for (relPath in a2GooseFiles) {
+            val src = waveDSource(gooseDir, relPath)
             val colorViolations = guard.scanFileForRawColorViolations(
-                fileName = fileName,
+                fileName = relPath.substringAfterLast('/'),
                 source = src,
                 allowInsideGoosePrimitives = false,
             )
-            assertTrue("Raw color violations in $fileName: $colorViolations", colorViolations.isEmpty())
+            assertTrue("Raw color violations in $relPath: $colorViolations", colorViolations.isEmpty())
             val spOverrides = guard.countRawFontSizeSpOverrides(src, allowInsideGooseType = false)
-            assertEquals("Expected zero raw fontSize = ...sp overrides in $fileName", 0, spOverrides)
+            assertEquals("Expected zero raw fontSize = ...sp overrides in $relPath", 0, spOverrides)
         }
     }
 
@@ -286,14 +292,14 @@ class GooseZeroConfigSettingsTest {
         assertEquals(225, ProfileStore.inferHrMax(22, 260.0))
         assertTrue(ProfileStore.inferHrMax(95, 90.0) in ProfileStore.HR_MAX_INFER_MIN..ProfileStore.HR_MAX_INFER_MAX)
 
-        // WindDownStore auto-infers 14-day rolling median sleep need (snapped to 5m, fallback 480m)
+        // WindDownStore follows the core ledger's need (fallback 480m)
         val windDown = WindDownStore.from(c)
         assertTrue(windDown.isSleepNeedAutoInferred)
         assertEquals(WindDownStore.DEFAULT_SLEEP_NEED, windDown.sleepNeedMinutes)
         assertEquals(45, WindDownStore.DEFAULT_LEAD)
         assertEquals(45, windDown.leadMinutes)
 
-        val inferred = windDown.updateInferredSleepNeed(listOf(420, 448, 452, 460, 445, 90, 900))
+        val inferred = windDown.updateInferredSleepNeed(450.0)
         assertEquals(450, inferred)
         assertEquals(450, windDown.sleepNeedMinutes)
     }
@@ -359,7 +365,6 @@ class GooseZeroConfigSettingsTest {
         assertFalse(NoopPrefs.ouraOnsetKeying(c))
         assertFalse(NoopPrefs.ouraNotifyMaskFull(c))
         assertFalse(NoopPrefs.spo2CandidateDisplay(c))
-        assertFalse(NoopPrefs.structuredExperimentsEnabled(c))
         assertFalse("KEY_COLD_TIER_COMPACTION seam must remain untouched/OFF", NoopPrefs.coldTierCompactionEnabled(c))
 
         // PuffinExperiment hardware probes strictly default-OFF
@@ -385,8 +390,8 @@ class GooseZeroConfigSettingsTest {
     @Test
     fun coldStartOnboardingDelegatesToGooseWelcomeScreenWithSingleUseHandoff() {
         val uiDir = File(locateMainJavaDir(), "ui")
-        val termsSrc = stripComments(File(uiDir, "TermsGate.kt").readText(Charsets.UTF_8))
-        val onboardingSrc = stripComments(File(uiDir, "OnboardingScreen.kt").readText(Charsets.UTF_8))
+        val termsSrc = stripComments(File(uiDir, "device/TermsGate.kt").readText(Charsets.UTF_8))
+        val onboardingSrc = stripComments(File(uiDir, "device/OnboardingScreen.kt").readText(Charsets.UTF_8))
 
         assertTrue("TermsGate.kt must delegate to GooseWelcomeScreen", termsSrc.contains("GooseWelcomeScreen("))
         assertTrue("OnboardingScreen.kt must delegate to GooseWelcomeScreen", onboardingSrc.contains("GooseWelcomeScreen("))
@@ -485,12 +490,12 @@ class GooseZeroConfigSettingsTest {
 
         // Explicit WindDownStore sleepNeedMinutes override is respected over inferred history
         val windDown = WindDownStore.from(c)
-        windDown.updateInferredSleepNeed(listOf(420, 420, 420, 420, 420, 420, 420))
+        windDown.updateInferredSleepNeed(420.0)
         assertEquals(420, windDown.sleepNeedMinutes)
         assertEquals(0, NoopPrefs.caffeineBedtimeMinutes(c)) // 03:30 - 3h30 = 00:00 (0m)
         windDown.sleepNeedMinutes = 540
         assertFalse(windDown.isSleepNeedAutoInferred)
-        windDown.updateInferredSleepNeed(listOf(420, 420, 420))
+        windDown.updateInferredSleepNeed(420.0)
         assertEquals(540, windDown.sleepNeedMinutes)
 
         // Source-level wiring verification across production callers
@@ -501,7 +506,7 @@ class GooseZeroConfigSettingsTest {
         assertTrue(appVmSrc.contains("recordObservedPeakHrFromWorkouts("))
         assertTrue(appVmSrc.contains("profileStore.effectiveHrMaxForCore"))
 
-        for (rel in listOf("core/CoreLiveEffort.kt", "core/CoreWorkoutEffort.kt", "ble/StrapMaintenanceHost.kt", "ble/WhoopHistoryStore.kt")) {
+        for (rel in listOf("core/CoreWorkoutEffort.kt", "ble/StrapMaintenanceHost.kt", "ble/WhoopHistoryStore.kt")) {
             val src = stripComments(File(mainDir, rel).readText(Charsets.UTF_8))
             assertTrue("$rel must pass effectiveHrMaxForCore", src.contains("effectiveHrMaxForCore"))
         }
@@ -510,9 +515,10 @@ class GooseZeroConfigSettingsTest {
     @Test
     fun l1ToL3_hcWeightNotLockedOutWritebackSyncedAndStrapHubObservesNoopPrefs() {
         val mainDir = locateMainJavaDir()
-        val settingsSrc = stripComments(File(mainDir, "ui/goose/GooseStrapMoreSettings.kt").readText(Charsets.UTF_8))
-        val foodSrc = stripComments(File(mainDir, "ui/goose/GooseFoodSettingsSheet.kt").readText(Charsets.UTF_8))
-        val strapHubSrc = stripComments(File(mainDir, "ui/goose/GooseStrapHubScreen.kt").readText(Charsets.UTF_8))
+        val settingsSrc = listOf("ui/device/SettingsScreen.kt", "ui/device/SettingsProfile.kt")
+            .joinToString("\n") { stripComments(File(mainDir, it).readText(Charsets.UTF_8)) }
+        val foodSrc = stripComments(waveDSource(File(mainDir, "ui/goose"), "GooseFoodSettingsSheet.kt"))
+        val strapHubSrc = stripComments(File(mainDir, "ui/device/StrapHubState.kt").readText(Charsets.UTF_8))
 
         // [L1] Weight stepper is never locked out when useHealthConnectWeight is true
         assertFalse("Weight stepper must not disable editing when fromHc is true", settingsSrc.contains("enabled = !fromHc"))

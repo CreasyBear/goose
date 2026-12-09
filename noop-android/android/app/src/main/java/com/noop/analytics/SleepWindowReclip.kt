@@ -33,8 +33,55 @@ object SleepWindowReclip {
     /** W5.3 S08 reclip: marks uncovered extended leading/trailing edges `"unscored"`, never fabricated `"wake"`. */
     fun reclipPreservingUnscored(stagesJSON: String?, sessionStart: Long, oldEnd: Long, newStart: Long, newEnd: Long): String? {
         if (newEnd <= newStart) return null
+        totalsReclip(stagesJSON, (newEnd - newStart) - (oldEnd - sessionStart))?.let { return it }
         return reclip(stagesJSON, sessionStart, oldEnd, newStart, newEnd, uncoveredStage = "unscored", fillLeadingUncovered = true)
             ?: reclipSegments(JSONArray(), newStart, newEnd, uncoveredStage = "unscored")
+    }
+
+    /**
+     * Totals-only nights (WHOOP CSV / Health Connect imports and the demo: `[{"stage","min"}]` or a minute dict) carry
+     * no timeline, so a window edit cannot place stages. Keep every staged minute; added time is "unscored", removed
+     * time comes off unscored first (undoing an extension restores the night), then awake, light, rem, deep. Without
+     * this the segment clip found no timed segment and the whole night became one unscored block: no sleep left, the
+     * night and its score vanished.
+     * Null for any other shape (timed segments, an already-abstained dict).
+     */
+    private fun totalsReclip(stagesJSON: String?, deltaSeconds: Long): String? {
+        val totals = linkedMapOf("awake" to 0.0, "unscored" to 0.0, "light" to 0.0, "rem" to 0.0, "deep" to 0.0, "asleep" to 0.0)
+        fun add(stage: String, min: Double) {
+            val key = when (stage) { "wake" -> "awake"; "unknown", "none" -> "unscored"; else -> stage }
+            if (key in totals && min.isFinite() && min > 0.0) totals[key] = totals.getValue(key) + min
+        }
+        try {
+            val trimmed = stagesJSON?.trimStart() ?: return null
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                if (arr.length() == 0) return null
+                for (i in 0 until arr.length()) {
+                    val seg = arr.optJSONObject(i) ?: return null
+                    if (seg.has("start") || !seg.has("min")) return null
+                    add(seg.optString("stage"), seg.optDouble("min", 0.0))
+                }
+            } else if (trimmed.startsWith("{")) {
+                val dict = JSONObject(trimmed)
+                if (dict.has("priorSummary")) return null
+                dict.keys().forEach { add(it, dict.optDouble(it, 0.0)) }
+            } else return null
+        } catch (_: Exception) {
+            return null
+        }
+        var change = deltaSeconds / 60.0
+        if (change >= 0) totals["unscored"] = totals.getValue("unscored") + change
+        else for (key in listOf("unscored", "awake", "light", "rem", "deep", "asleep")) {
+            val cut = minOf(totals.getValue(key), -change)
+            totals[key] = totals.getValue(key) - cut
+            change += cut
+        }
+        // Written as the minute dict: the core's day rollup (StrandAnalytics minutes(fromStagesJSON:)) reads timed
+        // segments and dicts, not the [{"stage","min"}] list, so a list here would still drop the day's sleep total.
+        val out = JSONObject()
+        totals.forEach { (stage, min) -> if (min > 0.0) out.put(stage, Math.round(min * 10) / 10.0) }
+        return if (out.length() == 0) null else out.toString()
     }
 
     fun reclip(

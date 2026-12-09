@@ -35,7 +35,7 @@ class CoachStaleTranscriptSurfaceTest {
 
     @Test
     fun `android retires the stale transcript between the restore and the brief`() {
-        val screen = source("android/app/src/main/java/com/noop/ui/goose/GooseCoachScreen.kt")
+        val screen = source("android/app/src/main/java/com/noop/ui/device/CoachScreen.kt")
         val load = screen.indexOf("coachVm.loadPersistedMessagesIfNeeded()")
         val retire = screen.indexOf("coachVm.retireStaleConversationIfNeeded()")
         val brief = screen.indexOf("coachVm.consumeScheduledBriefIfAny(")

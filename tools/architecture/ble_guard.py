@@ -63,8 +63,9 @@ NON_UI_APP_PACKAGES: Tuple[str, ...] = (
     "prefs",
 )
 # Round 9 monotonic ratchet ceiling: exact post-R9 count of `import com.noop.ui.*` statements
-# across `NON_UI_APP_PACKAGES` (down from 68 -> 42).
-NON_UI_TO_UI_IMPORT_CEILING = 42
+# across `NON_UI_APP_PACKAGES` (down from 68 -> 42 -> 41 -> 40: R3-00-SPINE dropped BackupSettings's HostedCardPrefs import;
+# 40 -> 38 after R5-02/R5-04 on rc-h16).
+NON_UI_TO_UI_IMPORT_CEILING = 38
 BLE_PRODUCTION_SOURCE_SETS: Tuple[str, ...] = ("main", "full", "demo", "debug", "release")
 BLE_SUBPROJECTS: Tuple[str, ...] = (
     "ble-clock",

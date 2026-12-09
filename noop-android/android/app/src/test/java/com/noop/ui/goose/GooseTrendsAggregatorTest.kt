@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.TrendsRange
+import com.noop.ui.sleep.HypnogramStage
+import com.noop.ui.sleep.resolveHypnogramStage
+import com.noop.ui.trends.GooseTrendsAggregator
 import com.noop.core.CoreRead
 import com.noop.data.WhoopRepository
 import org.junit.Assert.assertEquals
@@ -47,7 +52,7 @@ class GooseTrendsAggregatorTest {
         assertTrue("5-year ALL buckets (${longBuckets.size}) must stay <= 48", longBuckets.size <= GooseTrendsAggregator.MAX_ALL_BUCKETS)
         assertTrue("5-year ALL should produce ~20-21 quarterly buckets", longBuckets.size in 18..24)
 
-        // Recent days cap lifted to 3650 to retain multi-year imports
+        // Recent days cap lifted to 3650 so 900+ day histories are never clipped
         assertTrue("RECENT_DAYS_CAP must be >= 3650", WhoopRepository.RECENT_DAYS_CAP >= 3650)
     }
 

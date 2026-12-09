@@ -1,5 +1,13 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDrilldownRoute
+import com.noop.ui.GooseDrilldownRouter
+import com.noop.ui.GooseNavEvent
+import com.noop.ui.JournalCohortView
+import com.noop.ui.NativeGooseDestination
+import com.noop.ui.SleepChartViewMode
+import com.noop.ui.trends.GooseMetricKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -284,9 +292,9 @@ class GooseNoForgeBounceGuardTest {
 
         // Production GooseDrilldownRouter source contains zero Utility/Forge escape AND is wired directly into GooseRoot
         val gooseDir = locateGooseDir()
-        val routerFile = File(gooseDir, "GooseDrilldownRouter.kt")
+        val routerFile = File(gooseDir.parentFile, "GooseDrilldownRouter.kt")
         assertTrue(scanDeepDiveDispatchForEscape(routerFile.readText(Charsets.UTF_8)).isEmpty())
-        val rootText = File(gooseDir, "GooseRoot.kt").readText(Charsets.UTF_8)
+        val rootText = File(gooseDir.parentFile, "GooseRoot.kt").readText(Charsets.UTF_8)
         assertTrue("GooseRoot must use production GooseDrilldownRouter", rootText.contains("GooseDrilldownRouter."))
         assertTrue("GooseRoot must use production GooseDrilldownRoute", rootText.contains("GooseDrilldownRoute."))
         assertTrue("GooseRoot must preserve per-entry state via rememberSaveableStateHolder", rootText.contains("rememberSaveableStateHolder"))
@@ -336,12 +344,12 @@ class GooseNoForgeBounceGuardTest {
 
         // Verify live GooseRoot & GooseSleepScrubber wiring (never ignored / plain remember)
         val gooseDir = locateGooseDir()
-        val rootText = File(gooseDir, "GooseRoot.kt").readText(Charsets.UTF_8)
+        val rootText = File(gooseDir.parentFile, "GooseRoot.kt").readText(Charsets.UTF_8)
         assertTrue("GooseRoot must wire target.mode into GooseSleepScreen", rootText.contains("initialViewMode = target.mode"))
         assertTrue("GooseRoot must update SleepNight.mode on toggle", rootText.contains("(prev as? GooseDrilldownRoute.SleepNight)?.copy(mode = newMode)"))
-        val scrubberText = File(gooseDir, "GooseSleepScrubber.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseSleepScrubber must use rememberSaveable for viewMode", scrubberText.contains("rememberSaveable"))
-        assertTrue("GooseSleepScrubber must invoke onViewModeChanged", scrubberText.contains("onViewModeChanged("))
+        val scrubberText = File(requireNotNull(gooseDir.parentFile), "sleep/SleepNightPage.kt").readText(Charsets.UTF_8)
+        assertTrue("SleepNightPage must use rememberSaveable for viewMode", scrubberText.contains("rememberSaveable"))
+        assertTrue("SleepNightPage must invoke onViewModeChanged", scrubberText.contains("onViewModeChanged("))
     }
 
     // =========================================================================

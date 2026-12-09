@@ -31,7 +31,35 @@ internal class WhoopLiveEffectsState(private val a: WhoopClientAssembly) {
  * quiet hours / worn / active-hours-by-bout-end-time), and either re-nudges a continuing bout on the
  * user's cadence or alerts a distinct new bout separated by movement.
  */
+/**
+ * A3: Wrist alerts off silences every strap buzz, and the one strap quiet time holds them all, stress nudges included.
+ * Reads the same MASTER and QUIET prefs the move reminder's engine reads, through [InactivityPrefs.config].
+ */
+internal fun strapBuzzAllowed(context: android.content.Context, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+    val c = InactivityPrefs.config(context)
+    if (!c.notificationsMasterOn) return false
+    val minute = SedentaryDetector.localMinuteOfDay(nowSec, InactivityPrefs.tzOffsetSec(nowSec))
+    return !c.quietHoursEnabled || !SedentaryDetector.windowContains(minute, c.quietStartMinutes, c.quietEndMinutes)
+}
+
+/**
+ * R5-02 B5: the engine's config for a stress check-in. Its auto-nudge gate stands for "someone wants this onset": the
+ * in-app check-in needs only its own switch, so the engine runs whenever that is on and the buzz is gated apart.
+ */
+internal fun checkInEngineConfig(config: StressOnsetDetector.Config): StressOnsetDetector.Config = config.copy(autoNudge = true)
+
+/** Where a stress onset goes: the in-app check-in, the strap buzz, or both. */
+internal data class StressNudgeTargets(val card: Boolean, val buzz: Boolean)
+
+/**
+ * R5-02 B5: the in-app check-in follows its own switch (the Stress quiet hours are the engine's); the strap buzz also
+ * needs Auto nudge and [strapAllowed] (Wrist alerts on, out of the strap quiet hours), and never stops the card.
+ */
+internal fun stressNudgeTargets(config: StressOnsetDetector.Config, strapAllowed: Boolean): StressNudgeTargets =
+    StressNudgeTargets(card = config.enabled, buzz = config.enabled && config.autoNudge && strapAllowed)
+
 internal fun WhoopClientAssembly.maybeBuzzInactivity() {
+    // MASTER and the strap quiet hours are judged inside the engine (InactivityPrefs.config), by the bout's end time.
     if (!InactivityPrefs.enabled(context)) return
     ioScope.launch {
         try {
@@ -79,8 +107,9 @@ internal fun WhoopClientAssembly.maybeBuzzInactivity() {
  */
 internal fun WhoopClientAssembly.maybeNudgeStress() {
     val config = BiofeedbackPrefs.stressConfig(context)
-    // Cheap master gate before any DB work — inert when the feature/auto-nudge is off.
-    if (!config.enabled || !config.autoNudge) return
+    // Cheap gate before any DB work: inert while the check-in is off. Auto nudge, Wrist alerts and the strap quiet
+    // hours gate only the buzz (R5-02 B5); the Stress quiet hours are judged by the engine for both.
+    if (!config.enabled) return
     ioScope.launch {
         try {
             val nowSec = System.currentTimeMillis() / 1000L
@@ -100,7 +129,7 @@ internal fun WhoopClientAssembly.maybeNudgeStress() {
                 // track that, so leave it false — the in-app card is also suppressed by its own UI.
                 sessionActive = false,
                 state = BiofeedbackPrefs.loadStressState(context),
-                config = config,
+                config = checkInEngineConfig(config),
                 nowSec = nowSec,
                 tzOffsetSec = InactivityPrefs.tzOffsetSec(nowSec),
             )
@@ -108,8 +137,9 @@ internal fun WhoopClientAssembly.maybeNudgeStress() {
             BiofeedbackPrefs.saveStressState(context, decision.nextState)
 
             if (decision.shouldNudge) {
-                handler.post { buzz(decision.buzzLoops) }
-                StressNudgeCenter.present(
+                val targets = stressNudgeTargets(config, strapBuzzAllowed(context))
+                if (targets.buzz) handler.post { buzz(decision.buzzLoops) }
+                if (targets.card) StressNudgeCenter.present(
                     fastRMSSD = decision.fastRMSSD,
                     baselineRMSSD = decision.baselineRMSSD,
                 )

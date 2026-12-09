@@ -130,7 +130,7 @@ class LiveWriterTsSourceTest {
                     @Suppress("UNCHECKED_CAST")
                     List((args[0] as List<*>).size) { 1L }
                 }
-                "promoteWhoop5RrSource", "promoteWhoop4HistoricalRr", "flagWhoop5RrFill" -> Unit
+                "promoteWhoop5RrSource", "promoteWhoop4HistoricalRr", "flagWhoop5RrFill", "flagWhoop5RrSentinel" -> Unit
                 else -> throw AssertionError("unexpected DAO call ${method.name}")
             }
         } as WhoopDao

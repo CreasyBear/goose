@@ -527,7 +527,9 @@ internal class SyntheticStrapHistory(
                         val list = args?.get(0) as? List<*> ?: emptyList<Any>()
                         List(list.size) { 1L }
                     }
-                    else -> when (method.returnType) {
+                    // A suspend DAO method erases to Object; read its declared type off the Continuation so a
+                    // List-returning one gets an empty list, as production's non-null signature promises.
+                    else -> when (suspendReturnType(method) ?: method.returnType) {
                         Boolean::class.javaPrimitiveType -> false
                         Int::class.javaPrimitiveType -> 0
                         Long::class.javaPrimitiveType -> 0L
@@ -539,6 +541,14 @@ internal class SyntheticStrapHistory(
                 }
             } as com.noop.data.WhoopDao
             return com.noop.data.WhoopRepository(dao)
+        }
+
+        private fun suspendReturnType(method: java.lang.reflect.Method): Class<*>? {
+            val cont = method.genericParameterTypes.lastOrNull() as? java.lang.reflect.ParameterizedType ?: return null
+            if (cont.rawType != kotlin.coroutines.Continuation::class.java) return null
+            val arg = cont.actualTypeArguments.single()
+            val t = (arg as? java.lang.reflect.WildcardType)?.lowerBounds?.singleOrNull() ?: arg
+            return ((t as? java.lang.reflect.ParameterizedType)?.rawType ?: t) as? Class<*>
         }
     }
 }

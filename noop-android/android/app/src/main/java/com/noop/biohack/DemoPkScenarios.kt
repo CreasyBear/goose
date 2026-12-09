@@ -163,8 +163,9 @@ object DemoPkScenarios {
                 route = Route.ORAL,
                 formulation = Formulation.IMMEDIATE_RELEASE,
                 fedState = FedState.AUTO,
-                note = "Afternoon coffee (synthetic scenario A)",
+                note = "Afternoon coffee",
                 sourceKind = DoseSourceKind.MANUAL,
+                utcOffsetSeconds = captureOffsetSeconds(pmTs, zone),
             ),
         )
         store.insertDoseNote(
@@ -197,20 +198,22 @@ object DemoPkScenarios {
         )
         for ((idx, item) in pastEntries.withIndex()) {
             val d = today.minusDays(item.daysAgo)
+            val ts = d.atTime(item.hour, item.min).atZone(zone).toEpochSecond()
             store.logDose(
                 DoseEvent(
                     id = "demo_h10_caff_hist_${idx + 1}",
                     compoundId = "caffeine",
                     compoundName = "Caffeine",
                     doseMg = item.mg,
-                    takenAtEpochSec = d.atTime(item.hour, item.min).atZone(zone).toEpochSecond(),
+                    takenAtEpochSec = ts,
                     halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
                     doseAmount = item.mg,
                     doseUnit = DoseUnit.MG,
                     route = Route.ORAL,
                     formulation = Formulation.IMMEDIATE_RELEASE,
                     fedState = FedState.AUTO,
-                    note = "Synthetic historical afternoon coffee",
+                    note = "Afternoon coffee",
+                    utcOffsetSeconds = captureOffsetSeconds(ts, zone),
                 ),
             )
             store.saveMetabolicLog(
@@ -246,7 +249,7 @@ object DemoPkScenarios {
                 alcoholUnits = 2.0,
                 rhrNadirOffsetHours = 5.4,
                 confounders = setOf(ConfounderType.ALCOHOL, ConfounderType.LATE_MEAL),
-                notes = "2 x Craft IPA + late dinner (synthetic scenario B)",
+                notes = "2 x Craft IPA + late dinner",
             ),
         )
     }
@@ -293,46 +296,51 @@ object DemoPkScenarios {
                     note = if (week == 4) "Step-up 2.5 -> 5.0 mg" else "Weekly scheduled dose",
                     sourceKind = DoseSourceKind.SCHEDULE,
                     externalRefId = slotKey,
+                    utcOffsetSeconds = captureOffsetSeconds(ts, zone),
                 ),
             )
         }
 
         // Day -11 (Day 3 peak post-5.0 mg shot): Morning Caffeine 100 mg at 07:30 before 09:00 Tempo Run.
         val tempoDay = today.minusDays(11)
+        val tempoCaffTs = tempoDay.atTime(7, 30).atZone(zone).toEpochSecond()
         store.logDose(
             DoseEvent(
                 id = "demo_h10_caff_tempo_day",
                 compoundId = "caffeine",
                 compoundName = "Caffeine",
                 doseMg = 100.0,
-                takenAtEpochSec = tempoDay.atTime(7, 30).atZone(zone).toEpochSecond(),
+                takenAtEpochSec = tempoCaffTs,
                 halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
                 doseAmount = 100.0,
                 doseUnit = DoseUnit.MG,
                 route = Route.ORAL,
                 formulation = Formulation.IMMEDIATE_RELEASE,
                 fedState = FedState.FASTED,
-                note = "Pre-run espresso (synthetic scenario C)",
+                note = "Pre-run espresso",
+                utcOffsetSeconds = captureOffsetSeconds(tempoCaffTs, zone),
             ),
         )
     }
 
     private fun seedScenarioD(store: BiohackStore, today: LocalDate, zone: ZoneId) {
         // Day 0: L-Theanine 200 mg at 21:30.
+        val day0Ts = today.atTime(21, 30).atZone(zone).toEpochSecond()
         store.logDose(
             DoseEvent(
                 id = SCENARIO_D_THEANINE_ID,
                 compoundId = "l_theanine",
                 compoundName = "L-Theanine",
                 doseMg = 200.0,
-                takenAtEpochSec = today.atTime(21, 30).atZone(zone).toEpochSecond(),
+                takenAtEpochSec = day0Ts,
                 halfLifeHours = 1.1,
                 doseAmount = 200.0,
                 doseUnit = DoseUnit.MG,
                 route = Route.ORAL,
                 formulation = Formulation.IMMEDIATE_RELEASE,
                 fedState = FedState.AUTO,
-                note = "Evening L-Theanine (synthetic NULL scenario D)",
+                note = "Evening L-Theanine",
+                utcOffsetSeconds = captureOffsetSeconds(day0Ts, zone),
             ),
         )
 
@@ -354,13 +362,14 @@ object DemoPkScenarios {
         )
         for ((idx, item) in past.withIndex()) {
             val d = today.minusDays(item.daysAgo)
+            val histTs = d.atTime(item.hour, item.min).atZone(zone).toEpochSecond()
             store.logDose(
                 DoseEvent(
                     id = "demo_h10_theanine_hist_${idx + 1}",
                     compoundId = "l_theanine",
                     compoundName = "L-Theanine",
                     doseMg = 200.0,
-                    takenAtEpochSec = d.atTime(item.hour, item.min).atZone(zone).toEpochSecond(),
+                    takenAtEpochSec = histTs,
                     halfLifeHours = 1.1,
                     doseAmount = 200.0,
                     doseUnit = DoseUnit.MG,
@@ -368,6 +377,7 @@ object DemoPkScenarios {
                     formulation = Formulation.IMMEDIATE_RELEASE,
                     fedState = FedState.AUTO,
                     note = "Synthetic historical L-Theanine",
+                    utcOffsetSeconds = captureOffsetSeconds(histTs, zone),
                 ),
             )
             store.saveMetabolicLog(

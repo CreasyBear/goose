@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.today.PkStackBundleResolver
+import com.noop.ui.nutrition.*
+
+import com.noop.ui.biohack.*
 import android.media.ExifInterface
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.lifecycle.Lifecycle
@@ -43,6 +48,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
+import com.noop.ui.today.ActionSheetUndoViewModel
 
 class GooseCaptureHardeningTest {
 
@@ -435,32 +441,32 @@ class GooseCaptureHardeningTest {
         assertTrue(shouldCollapsePlateMetersForIme(imeVisible = true))
 
         val gooseDir = locateGooseDir()
-        val subViewsSrc = File(gooseDir, "GooseFoodSubViews.kt").readText(Charsets.UTF_8)
+        val subViewsSrc = waveDSource(gooseDir, "GooseFoodSubViews.kt")
         assertFalse(
             "P1-1: GooseFoodSubViews must not nest duplicate .imePadding() inside GooseFoodLoggerScreen",
             subViewsSrc.contains(".imePadding()"),
         )
 
-        val foodLoggerSrc = File(gooseDir, "GooseFoodLoggerScreen.kt").readText(Charsets.UTF_8)
+        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
         assertTrue(
             "P1-1: GooseFoodLoggerScreen must gate statusBars/navigationBars/imePadding behind showTopChrome",
             Regex("""if\s*\(\s*showTopChrome\s*\)\s*\{\s*Modifier\.statusBarsPadding\(\)\.navigationBarsPadding\(\)\.imePadding\(\)""").containsMatchIn(foodLoggerSrc),
         )
         assertTrue(
             "P1-1: GooseFoodLoggerScreen must bound inspectedPlateFood height and scroll when IME is open",
-            foodLoggerSrc.contains("Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())"),
+            foodLoggerSrc.contains(".heightIn(max = GooseSpacing.SheetListMax).verticalScroll(rememberScrollState())"),
         )
 
-        val doseLoggerSrc = File(gooseDir, "GooseDoseLoggerScreen.kt").readText(Charsets.UTF_8)
+        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
         assertTrue(
             "P1-1: GooseDoseLoggerScreen must gate statusBars/navigationBars/imePadding behind showTopChrome",
             Regex("""if\s*\(\s*showTopChrome\s*\)\s*\{\s*Modifier\.statusBarsPadding\(\)\.navigationBarsPadding\(\)\.imePadding\(\)""").containsMatchIn(doseLoggerSrc),
         )
 
-        val intakeSheetSrc = File(gooseDir, "GooseIntakeCaptureSheet.kt").readText(Charsets.UTF_8)
+        val intakeSheetSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
         assertTrue(
-            "P1-1: IntakeStagedDoseInspector must bound heightIn(max = 200.dp) with verticalScroll",
-            intakeSheetSrc.contains(".heightIn(max = 200.dp)") && intakeSheetSrc.contains(".verticalScroll(rememberScrollState())"),
+            "P1-1: IntakeStagedDoseInspector must bound heightIn with verticalScroll",
+            intakeSheetSrc.contains(".heightIn(max = GooseSpacing.SheetListMax)") && intakeSheetSrc.contains(".verticalScroll(rememberScrollState())"),
         )
     }
 
@@ -588,7 +594,7 @@ class GooseCaptureHardeningTest {
     @Test
     fun p1_3_voiceAvailabilityMemoAndSearchFocus_avoidsPerKeystrokeBinderIpcAndFocusesSearch() {
         val gooseDir = locateGooseDir()
-        val foodLoggerSrc = File(gooseDir, "GooseFoodLoggerScreen.kt").readText(Charsets.UTF_8)
+        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
         assertTrue(
             "P1-3: voiceInput.isAvailable() must be memoized via remember(voiceInput)",
             foodLoggerSrc.contains("val voiceAvailable = remember(voiceInput) { voiceInput.isAvailable() }"),
@@ -598,10 +604,10 @@ class GooseCaptureHardeningTest {
             foodLoggerSrc.contains("voiceAvailable = voiceInput.isAvailable()"),
         )
         assertTrue(
-            "P1-3: Bottom-rail SEARCH pill must request focus on search OutlinedTextField",
+            "P1-3: Bottom-rail SEARCH tab must request focus on GooseSearchField",
             foodLoggerSrc.contains("searchFocusRequester.requestFocus()") &&
                 foodLoggerSrc.contains("keyboardController?.show()") &&
-                foodLoggerSrc.contains(".focusRequester(focusRequester)"),
+                foodLoggerSrc.contains(".focusRequester(searchFocusRequester)"),
         )
     }
 
@@ -654,10 +660,14 @@ class GooseCaptureHardeningTest {
 
         // 4. Both tab-level undo overlays clear GooseFloatingPillDock (bottom = 88.dp)
         val gooseDir = locateGooseDir()
-        val actionSrc = File(gooseDir, "GooseActionFlows.kt").readText(Charsets.UTF_8)
-        val foodSheetSrc = File(gooseDir, "GooseFoodCaptureSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseActionUndoOverlay must clear floating dock with bottom = 88.dp", actionSrc.contains("bottom = 88.dp"))
-        assertTrue("FoodCaptureUndoOverlay must clear floating dock with bottom = 88.dp", foodSheetSrc.contains("bottom = 88.dp"))
+        val actionSrc = File(requireNotNull(gooseDir.parentFile), "today/QuickLogSheet.kt").readText(Charsets.UTF_8)
+        val foodSheetSrc = waveDSource(gooseDir, "GooseFoodCaptureSheet.kt")
+        assertTrue(
+            "GooseActionUndoOverlay must clear floating dock with bottom = 88.dp",
+            actionSrc.contains("UndoOverlayBottomClearance = GooseSpacing.UndoBottomClearance") &&
+                actionSrc.contains("bottom = UndoOverlayBottomClearance"),
+        )
+        assertTrue("FoodCaptureUndoOverlay must clear floating dock with DockClearance", foodSheetSrc.contains("bottom = GooseSpacing.DockClearance"))
     }
 
     @Test
@@ -890,7 +900,7 @@ class GooseCaptureHardeningTest {
         assertEquals("Unstaged initialCompoundId must stay Empty across rotation or coreRevision refresh", IntakeStagingState.Empty, afterRotateState)
 
         val gooseDir = locateGooseDir()
-        val subViewsSrc = File(gooseDir, "GooseFoodSubViews.kt").readText(Charsets.UTF_8)
+        val subViewsSrc = waveDSource(gooseDir, "GooseFoodSubViews.kt")
         assertTrue(
             "L-1: FoodLabelOcrSubView, FoodQuickMacroSubView, and FoodCoachPhotoSubView must persist form drafts via rememberSaveable",
             subViewsSrc.contains("rememberSaveable(saver = FoodLabelOcrDraft.Saver)") &&
@@ -898,14 +908,14 @@ class GooseCaptureHardeningTest {
                 subViewsSrc.contains("var description by rememberSaveable"),
         )
 
-        val intakeSheetSrc = File(gooseDir, "GooseIntakeCaptureSheet.kt").readText(Charsets.UTF_8)
+        val intakeSheetSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
         assertTrue(
             "L-2: GooseIntakeCaptureSheet must observe CoreReaderState.dataRevision for savedPresets and latch initialCompoundSeeded",
             intakeSheetSrc.contains("CoreReaderState.dataRevision.collectAsStateWithLifecycle()") &&
                 intakeSheetSrc.contains("initialCompoundSeeded"),
         )
 
-        val foodLoggerSrc = File(gooseDir, "GooseFoodLoggerScreen.kt").readText(Charsets.UTF_8)
+        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
         assertTrue(
             "L-3: voiceInput and lifecycle DisposableEffect must key on controller so date switches never hold a stale controller",
             foodLoggerSrc.contains("val voiceInput = remember(context, controller)") &&
@@ -966,7 +976,7 @@ class GooseCaptureHardeningTest {
         assertTrue(queried.showDoseWikiRows)
         assertEquals(listOf("alpha_lipoic_dw"), queried.filteredDoseWiki.map { it.id })
 
-        val pkSrc = File(locateGooseDir(), "GoosePkScreen.kt").readText(Charsets.UTF_8)
+        val pkSrc = waveDSource(locateGooseDir(), "GoosePkScreen.kt")
         assertTrue(
             "P1-5: GoosePkScreen must observe CoreReaderState.dataRevision with lifecycle awareness",
             pkSrc.contains("val coreRevision by CoreReaderState.dataRevision.collectAsStateWithLifecycle()"),
@@ -977,18 +987,16 @@ class GooseCaptureHardeningTest {
     fun p2_1_p2_2_p2_3_p2_4_drawCacheMemoLiveDuplicateGramsSwipeTrackerAndLabSpecs() {
         val gooseDir = locateGooseDir()
 
-        // P2-1: Every drawWithCache in GooseFoodEnergyScreen is wrapped inside remember(...)
-        val foodEnergySrc = File(gooseDir, "GooseFoodEnergyScreen.kt").readText(Charsets.UTF_8)
+        // P2-1: GooseFoodEnergyScreen (EnergyBalanceScreen) delegates drawing to design-system primitives (0 raw drawWithCache)
+        val foodEnergySrc = waveDSource(gooseDir, "GooseFoodEnergyScreen.kt")
         val totalDrawWithCache = Regex("""\.drawWithCache\s*\{""").findAll(foodEnergySrc).count()
-        val rememberedDrawWithCache = Regex("""remember\s*\([^\n]+\)\s*\{\s*Modifier(?:\s*\.[A-Za-z0-9_]+\([^\n]*\))*\s*\.drawWithCache\s*\{""").findAll(foodEnergySrc).count()
-        assertEquals("Expected 5 drawWithCache sites in GooseFoodEnergyScreen", 5, totalDrawWithCache)
-        assertEquals("All 5 drawWithCache sites in GooseFoodEnergyScreen must be wrapped in remember(...)", totalDrawWithCache, rememberedDrawWithCache)
+        assertEquals("Expected 0 screen-private drawWithCache sites in EnergyBalanceScreen", 0, totalDrawWithCache)
 
         // P2-2: Live portion grams propagate immediately for Duplicate while keeping transient blank edits safe
         assertEquals(150.0, resolveLivePortionGrams("150", fallbackGrams = 100.0), 1e-6)
         assertEquals(12.5, resolveLivePortionGrams("12,5", fallbackGrams = 100.0), 1e-6)
         assertEquals(100.0, resolveLivePortionGrams("", fallbackGrams = 100.0), 1e-6)
-        val plateDockSrc = File(gooseDir, "GooseFoodPlateDock.kt").readText(Charsets.UTF_8)
+        val plateDockSrc = waveDSource(gooseDir, "GooseFoodPlateDock.kt")
         assertTrue(
             "P2-2: GooseLoggedFoodEditor must update gramsValue live via onGramsChanged",
             plateDockSrc.contains("onGramsChanged = { nextG, nextLbl ->"),
@@ -1018,10 +1026,10 @@ class GooseCaptureHardeningTest {
             allLabSpecs,
         )
         assertEquals("rhodiola_rosea_dw", resolvedStackSpec.id)
-        val labSrc = File(gooseDir, "GooseLabScreen.kt").readText(Charsets.UTF_8)
+        val labSrc = File(gooseDir.parentFile, "biohack/ExperimentsDayStack.kt").readText(Charsets.UTF_8)
         assertFalse(
-            "P2-4: GooseLabScreen must not recompute allLabSpecs inside displayStack.forEach or omit PkCatalogRegistry",
-            Regex("""displayStack\.forEach\s*\{[\s\S]{0,200}val\s+allLabSpecs""").containsMatchIn(labSrc),
+            "P2-4: the experiments day stack must not recompute allSpecs inside displayStack.forEach or omit PkCatalogRegistry",
+            Regex("""displayStack\.forEach\s*\{[\s\S]{0,200}val\s+allSpecs""").containsMatchIn(labSrc),
         )
         assertTrue(labSrc.contains("PkCatalogRegistry.loadAll(context)"))
     }

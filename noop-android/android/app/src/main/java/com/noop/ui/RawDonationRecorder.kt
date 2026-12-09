@@ -3,6 +3,7 @@ package com.noop.ui
 import android.content.Context
 import com.noop.ble.WhoopBleClient
 import com.noop.core.CoreRawDonation
+import com.noop.prefs.NoopPrefs
 import com.noop.testcentre.ImuSessionFileStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,8 +33,12 @@ object RawDonationRecorder {
     private var recordedMs: Long = 0
     @Volatile private var armed = false
 
-    /** Called when a workout starts. Returns quietly when this sport was not ticked. */
-    fun begin(sport: String, expectedSeconds: Double = 2700.0) {
+    /** Called when a workout starts. Returns quietly when raw-data donation is off or this sport was not ticked. */
+    fun begin(sport: String, expectedSeconds: Double = 2700.0, context: Context? = null) {
+        if (context != null && !NoopPrefs.rawDataDonationEnabled(context)) {
+            reset()
+            return
+        }
         val answer = CoreRawDonation.plan(sport, expectedSeconds)
         val array = runCatching { JSONArray(answer ?: "null") }.getOrNull()
         if (array == null || array.length() == 0) {
@@ -82,10 +87,6 @@ object RawDonationRecorder {
             val store = ImuSessionFileStore(context)
             val payload = payload(store, id)
             CoreRawDonation.record(id, sport, seconds, payload.size, family, firmware)
-            // The bytes stay on the phone until the wearer presses send on the donation page.
-            RawDonationCapture.payloadProvider = { wanted ->
-                if (wanted == id) payload(ImuSessionFileStore(context), id) else ByteArray(0)
-            }
         }
         reset()
     }
@@ -117,14 +118,5 @@ object RawDonationRecorder {
         recordingSince = 0
         recordedMs = 0
         armed = false
-    }
-}
-
-internal object RawDonationCapture {
-    @Volatile var payloadProvider: ((String) -> ByteArray)? = null
-
-    fun payloadBase64(id: String): String {
-        val bytes = payloadProvider?.invoke(id) ?: ByteArray(0)
-        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
     }
 }

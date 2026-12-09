@@ -436,7 +436,7 @@ object Nof1ProtocolEngine {
      * Evaluates a trial in [ProtocolState.VERDICT_AUDIT], enforcing confounder overlap and adherence
      * gates before statistical verdict assignment, and emits a permanent [EvidenceEntry] (`E-ID`).
      *
-     * If [fullHistorySeries] is supplied (e.g. a multi-month series), strictly causal 30-day
+     * If [fullHistorySeries] is supplied (e.g. multi-month/900-day series), strictly causal 30-day
      * rolling median detrending runs over the full series; otherwise it runs over the trial's own
      * combined baseline + active + washout series.
      */

@@ -314,4 +314,64 @@ class PkSimilarDayMatcherTest {
         assertEquals(15, laMatches.single().timeDiffMinutes)
         assertEquals("Similar dose & time", laMatches.single().matchTierLabel)
     }
+
+    @Test
+    fun westwardTimezoneShiftUsesCaptureOffsetSoMorningDosesNeverPairWithPriorNight() {
+        // User logs 06:30 AM morning caffeine at capture zone UTC+0 (offset = 0) across days,
+        // plus an evening 22:30 PM dose on the prior calendar night in UTC+0,
+        // then travels -8 h westward so the current device ZoneId is UTC-8.
+        // Without capture utcOffsetSeconds, 06:30 UTC+0 would look like 22:30 of the *prior day*!
+        val captureZone = ZoneOffset.UTC
+        val currentDeviceZone = ZoneOffset.ofHours(-8)
+
+        fun morningDose(daysBack: Long): DoseEvent {
+            val d = anchorDay.minusDays(daysBack)
+            return DoseEvent(
+                id = "morning_$daysBack",
+                compoundId = "caffeine",
+                compoundName = "Caffeine",
+                doseMg = 120.0,
+                takenAtEpochSec = d.atTime(6, 30).toEpochSecond(captureZone),
+                halfLifeHours = 5.5,
+                doseAmount = 120.0,
+                doseUnit = DoseUnit.MG,
+                utcOffsetSeconds = 0,
+            )
+        }
+
+        val target = morningDose(daysBack = 0L)
+        val morningCandidates = (1L..4L).map { morningDose(it) }
+        val priorNightEveningWrongBucket = DoseEvent(
+            id = "wrong_night_2230",
+            compoundId = "caffeine",
+            compoundName = "Caffeine",
+            doseMg = 120.0,
+            takenAtEpochSec = anchorDay.minusDays(1L).atTime(22, 30).toEpochSecond(captureZone),
+            halfLifeHours = 5.5,
+            doseAmount = 120.0,
+            doseUnit = DoseUnit.MG,
+            utcOffsetSeconds = 0,
+        )
+        val outcomes = (1L..5L).associate { back ->
+            val iso = anchorDay.minusDays(back).toString()
+            iso to PkDayBodyOutcome(dayIso = iso, deepMinutes = 70.0 - back)
+        }
+
+        val matches = PkSimilarDayMatcher.findSimilarDays(
+            targetDose = target,
+            candidateDoses = morningCandidates + priorNightEveningWrongBucket,
+            outcomesByDayIso = outcomes,
+            zoneId = currentDeviceZone,
+            maxMatches = 4,
+        )
+
+        assertEquals(4, matches.size)
+        // 0% of matches may come from the wrong prior-night 22:30 bucket or shifted prior calendar day.
+        assertTrue(matches.none { it.referenceDose.id == "wrong_night_2230" })
+        assertEquals(
+            listOf("morning_1", "morning_2", "morning_3", "morning_4"),
+            matches.map { it.referenceDose.id },
+        )
+        assertTrue(matches.all { it.timeDiffMinutes == 0 })
+    }
 }

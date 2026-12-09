@@ -77,6 +77,25 @@ object SleepGroupEdit {
     }
 
     /**
+     * The stored rows a displayed night is made of: imported rows, plus computed ("-noop") rows for a wake day no
+     * imported row covers, the same merge the core reads its nights from. Reading the imported rows alone found
+     * nothing for a strap-measured night, so Save found no row to edit and closed without changing anything.
+     */
+    fun nightSessions(
+        imported: List<SleepSession>,
+        computed: List<SleepSession>,
+        nightStartTs: Long,
+        nightEndTs: Long,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    ): List<SleepSession> {
+        fun endDay(s: SleepSession) = java.time.Instant.ofEpochSecond(s.endTs).atZone(zone).toLocalDate()
+        val importedDays = imported.mapTo(HashSet(), ::endDay)
+        return (imported + computed.filter { endDay(it) !in importedDays })
+            .filter { it.effectiveStartTs < nightEndTs && it.endTs > nightStartTs }
+            .sortedBy { it.effectiveStartTs }
+    }
+
+    /**
      * The window the editor should open on and validate against: the whole bridged night, first onset to
      * latest wake. The editor previously seeded and coverage-tested from the winning fragment, so on a
      * split night the pickers opened on times that did not match the header the user was correcting, and a

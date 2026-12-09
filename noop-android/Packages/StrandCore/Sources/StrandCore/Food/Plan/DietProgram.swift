@@ -52,7 +52,7 @@ public enum DietProgram {
     public static func goalReachedDay(plan: DietPlan, goalWeightKg: Double?, weighIns: [(day: String, kg: Double)]) -> String? {
         guard let goal = goalWeightKg, plan.goal == .lose || plan.goal == .gain else { return nil }
         let samples = weighIns.filter { $0.day >= plan.startDay }
-            .compactMap { w in WeightSeries.date(forDay: w.day).map { (date: $0, value: w.kg, day: w.day) } }
+            .compactMap { w in HostTimeZone.noon(forDayKey: w.day).map { (date: $0, value: w.kg, day: w.day) } }
             .sorted { $0.date < $1.date }
         let smoothed = WeightTrendSummary.smoothedSeries(samples.map { ($0.date, $0.value) })
         for (point, sample) in zip(smoothed, samples) {
@@ -63,19 +63,19 @@ public enum DietProgram {
     }
 
     /// The phase of `day`. `goalReachedDay` comes from `goalReachedDay(...)`.
-    public static func phase(on day: String, plan: DietPlan, goalReachedDay: String?, calendar: Calendar = .current) -> Phase {
-        if let reached = goalReachedDay, let from = WeightSeries.date(forDay: reached), let date = WeightSeries.date(forDay: day),
+    public static func phase(on day: String, plan: DietPlan, goalReachedDay: String?, calendar: Calendar = HostTimeZone.calendar) -> Phase {
+        if let reached = goalReachedDay, let from = HostTimeZone.noon(forDayKey: reached, calendar: calendar), let date = HostTimeZone.noon(forDayKey: day, calendar: calendar),
            date >= from {
             let days = calendar.dateComponents([.day], from: from, to: date).day ?? 0
             return days < transitionDays ? .transition : .holding
         }
-        guard let date = WeightSeries.date(forDay: day) else { return .main }
+        guard let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return .main }
         // A break the wearer took on a suggestion runs a week from its first day.
-        if let breakFrom = plan.breakFromDay.flatMap(WeightSeries.date(forDay:)) {
+        if let breakFrom = plan.breakFromDay.flatMap { HostTimeZone.noon(forDayKey: $0, calendar: calendar) } {
             let days = calendar.dateComponents([.day], from: breakFrom, to: date).day ?? -1
             if days >= 0 && days < breakDays { return .dietBreak }
         }
-        if plan.goal == .lose, let every = dietBreakEveryWeeks(plan), let start = WeightSeries.date(forDay: plan.startDay) {
+        if plan.goal == .lose, let every = dietBreakEveryWeeks(plan), let start = HostTimeZone.noon(forDayKey: plan.startDay, calendar: calendar) {
             let days = calendar.dateComponents([.day], from: start, to: date).day ?? -1
             // Week 1 starts with the plan; the same weeks `DietForecast` marks as breaks.
             if days >= 0, (days / 7 + 1) % (every + 1) == 0 { return .dietBreak }
@@ -97,7 +97,7 @@ public struct DietTrainingDays: Equatable, Sendable {
 
     /// The weekdays (1 Sunday … 7 Saturday) the wearer usually trains, from logged strength days of the last four
     /// weeks: each weekday trained at least twice, the five most frequent, in week order. The planner proposes them.
-    public static func usualWeekdays(logged: Set<String>, today: Date = Date(), calendar: Calendar = .current) -> [Int] {
+    public static func usualWeekdays(logged: Set<String>, today: Date = Date(), calendar: Calendar = HostTimeZone.calendar) -> [Int] {
         guard let cutoffDate = calendar.date(byAdding: .day, value: -28, to: today) else { return [] }
         let f = DateFormatter()
         f.calendar = calendar; f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = calendar.timeZone
@@ -105,7 +105,7 @@ public struct DietTrainingDays: Equatable, Sendable {
         let cutoff = f.string(from: cutoffDate)
         var counts: [Int: Int] = [:]
         for day in logged where day >= cutoff {
-            if let date = WeightSeries.date(forDay: day) { counts[calendar.component(.weekday, from: date), default: 0] += 1 }
+            if let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) { counts[calendar.component(.weekday, from: date), default: 0] += 1 }
         }
         return counts.filter { $0.value >= 2 }.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .prefix(5).map(\.key).sorted()

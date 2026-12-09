@@ -358,6 +358,15 @@ extension WhoopStore {
                     try db.execute(sql: WhoopStore.whoop5RrFillFlagSQL,
                                    arguments: ["deviceId": deviceId, "fromTs": fromTs, "toTs": toTs])
                 }
+                // FIX-1: the 333 / 2,400 ms saturation sentinels, under the same rule and the same gate.
+                let sentinelTs = streams.rr.filter {
+                    WhoopStore.whoop5RrSentinelValues.contains($0.rrMs)
+                        && ($0.srcChannel == .whoop5Historical || $0.srcChannel == .whoop5Standard)
+                }.map(\.ts)
+                if let fromTs = sentinelTs.min(), let toTs = sentinelTs.max() {
+                    try db.execute(sql: WhoopStore.whoop5RrSentinelFlagSQL,
+                                   arguments: ["deviceId": deviceId, "fromTs": fromTs, "toTs": toTs])
+                }
             }
             if !streams.events.isEmpty {
                 let stmt = try db.cachedStatement(sql: """

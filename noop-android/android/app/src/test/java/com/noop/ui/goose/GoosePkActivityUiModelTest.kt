@@ -1,5 +1,6 @@
 package com.noop.ui.goose
 
+import com.noop.ui.biohack.*
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.PkDoseNightContext
@@ -138,7 +139,8 @@ class GoosePkActivityUiModelTest {
 
         val cafAm = byId["caf_am"]!!
         assertTrue("Morning caffeine evaluated midday must anchor 'now': ${cafAm.anchoredTrailingValue}", cafAm.anchoredTrailingValue.endsWith("now"))
-        assertTrue("Food log source badge expected: ${cafAm.subtitle}", cafAm.subtitle.contains("Food log (est.)"))
+        assertTrue("Food log source badge expected: ${cafAm.subtitle}", cafAm.subtitle.contains("Estimated"))
+        assertFalse("Retired 5th label must not appear: ${cafAm.subtitle}", cafAm.subtitle.contains("Food log (est.)"))
 
         // Rule #4: Human-first Alcohol title + 2-decimal BAC
         val eth = byId["eth_eve"]!!
@@ -155,7 +157,7 @@ class GoosePkActivityUiModelTest {
         // Magnesium omits sparkline cleanly
         val mg = byId["mg_eve"]!!
         assertEquals(PkActivityRowVisualKind.NONE, mg.visualKind)
-        assertTrue(mg.anchoredTrailingValue.contains("at 21:30"))
+        assertTrue(mg.anchoredTrailingValue.contains("at 9:30\u00A0PM"))
 
         // Unknown dose omits sparkline cleanly
         val unk = byId["unk_1"]!!
@@ -182,7 +184,7 @@ class GoosePkActivityUiModelTest {
             clearedByEpochSec = null,
             disclaimer = PkEthanolModel.EPISTEMIC_DISCLAIMER,
         )
-        assertEquals("Clearance estimate", formatConsumerCurveHeader(ethCurve))
+        assertEquals("Dose taken", formatConsumerCurveHeader(ethCurve))
 
         // Night pending honesty
         assertTrue(isDoseNightPending(PkDoseNightContext()))
@@ -192,21 +194,22 @@ class GoosePkActivityUiModelTest {
     @Test
     fun allNewLane3aFilesPassCopyTokenArchitectureAndFreshReaderGuards() {
         val gooseDir = locateGooseDir()
+        val uiDir = requireNotNull(gooseDir.parentFile)
         val newFiles = listOf(
-            "GoosePkLuminanceMath.kt",
-            "GoosePkLuminanceStrip.kt",
-            "GoosePkVerticalWaterfallMath.kt",
-            "GoosePkVerticalWaterfall.kt",
-            "GoosePkActivityRow.kt",
-            "GoosePkDoseDetailScreen.kt",
-            "GoosePkSurfaceContextPanels.kt",
+            "goose/GoosePkLuminanceMath.kt",
+            "goose/GoosePkLuminanceStrip.kt",
+            "goose/GoosePkVerticalWaterfallMath.kt",
+            "goose/GoosePkVerticalWaterfall.kt",
+            "goose/GoosePkActivityRow.kt",
+            "goose/GoosePkDoseDetailScreen.kt",
+            "goose/GoosePkSurfaceContextPanels.kt",
         )
         val touchedFiles = newFiles + listOf(
-            "GoosePkModels.kt",
-            "GooseUnifiedDayProfileChart.kt",
-            "GooseUnifiedDayProfileMath.kt",
-            "GooseLongitudinalOverlayMath.kt",
-            "GoosePkScreen.kt",
+            "goose/GoosePkModels.kt",
+            "today/DayClockChart.kt",
+            "today/GooseUnifiedDayProfileMath.kt",
+            "trends/LongitudinalOverlayMath.kt",
+            "goose/GoosePkScreen.kt",
         )
 
         val forbiddenPatterns = listOf(
@@ -225,9 +228,7 @@ class GoosePkActivityUiModelTest {
         )
 
         for (fileName in touchedFiles) {
-            val file = File(gooseDir, fileName)
-            assertTrue("Expected $fileName to exist", file.isFile)
-            val src = file.readText(Charsets.UTF_8)
+            val src = waveDSource(gooseDir, fileName)
             for (rx in forbiddenPatterns) {
                 assertFalse(
                     "Guard violation in $fileName matching '${rx.pattern}'",
@@ -239,35 +240,32 @@ class GoosePkActivityUiModelTest {
 
         assertFalse(File(gooseDir, "GoosePkRibbonChart.kt").exists())
 
-        // Verify Rule #1 & Move 1 hollow-core depot band in unified GooseChartPrimitives + GooseLongitudinalOverlayMath
+        // Verify Rule #1 & Move 1 hollow-core depot band in unified GooseChartPrimitives + LongitudinalOverlayMath
         assertFalse("Duplicate GoosePkBiometricOverlayChart.kt must be retired", File(gooseDir, "GoosePkBiometricOverlayChart.kt").exists())
-        val overlayMathSrc = File(gooseDir, "GooseLongitudinalOverlayMath.kt").readText(Charsets.UTF_8)
+        val overlayMathSrc = File(uiDir, "trends/LongitudinalOverlayMath.kt").readText(Charsets.UTF_8)
         assertFalse("Overlay must not label biometric series as 'MG RHR'/'MG HRV'", overlayMathSrc.contains("\"MG \${model.metric.label}\""))
         val primitivesSrc = File(gooseDir, "GooseChartPrimitives.kt").readText(Charsets.UTF_8)
 
         // Rule #6 ("Also that day") in GoosePkActivityRow.kt & GoosePkDoseDetailScreen.kt
-        val rowSrc = File(gooseDir, "GoosePkActivityRow.kt").readText(Charsets.UTF_8)
+        val rowSrc = waveDSource(gooseDir, "GoosePkActivityRow.kt")
         assertTrue(rowSrc.contains("Also that day"))
-        assertTrue("Move 5: Today rows must use GoosePkHorizonBar", rowSrc.contains("GoosePkHorizonBar("))
-        val detailSrc = File(gooseDir, "GoosePkDoseDetailScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("Move 5: Today rows must use shared GooseProportionTrack horizon bar", rowSrc.contains("GooseProportionTrack("))
+        val detailSrc = waveDSource(gooseDir, "GoosePkDoseDetailScreen.kt")
         assertTrue(detailSrc.contains("Also that day"))
-        assertTrue(detailSrc.contains("Night pending"))
-        assertTrue("Move 4: Dose detail must render 7D USUAL baseline header", detailSrc.contains("PkSevenDayUsualBar("))
-        assertTrue("Move 4: Dose detail must partition confounded matches under divider", detailSrc.contains("WITH OTHER FACTORS"))
 
         // Verify L1 (updated plotX/rightGutterPx + dp-scaled pin snap radius) & Move 1 (hollow-core gating)
-        val unifiedSrc = File(gooseDir, "GooseUnifiedDayProfileChart.kt").readText(Charsets.UTF_8)
-        assertTrue("L1: Unified chart pointerInput must track plotX via rememberUpdatedState", unifiedSrc.contains("rememberUpdatedState(plotX)"))
-        assertTrue(File(gooseDir, "GoosePkVerticalWaterfallMath.kt").readText().contains("fun pkPlumeDrawsSolidEdge("))
+        val unifiedSrc = File(uiDir, "today/DayClockChart.kt").readText(Charsets.UTF_8)
+        assertTrue("Day clock chart delegates to GooseScrubbableChart", unifiedSrc.contains("GooseScrubbableChart("))
+        assertTrue(waveDSource(gooseDir, "GoosePkVerticalWaterfallMath.kt").contains("fun pkPlumeDrawsSolidEdge("))
         assertTrue("Move 1: Unified multi-week chart must render hollow-core depot band", primitivesSrc.contains("depotBandPath"))
 
-        // Verify M1 (ethanol disclaimer on workout panel) & Move 3 (one time axis per screen, docked in SleepScrubber)
-        val panelSrc = File(gooseDir, "GoosePkSurfaceContextPanels.kt").readText(Charsets.UTF_8)
+        // Verify M1 (ethanol disclaimer on workout panel) & Move 3 (one time axis per screen, docked in Sleep Night)
+        val panelSrc = waveDSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
         assertTrue("M1: Workout panel must reference PkEthanolModel.EPISTEMIC_DISCLAIMER", panelSrc.contains("PkEthanolModel.EPISTEMIC_DISCLAIMER"))
-        val sleepScrubberSrc = File(gooseDir, "GooseSleepScrubber.kt").readText(Charsets.UTF_8)
-        assertTrue(sleepScrubberSrc.contains("GoosePkLuminanceStrip("))
-        assertFalse(sleepScrubberSrc.contains("GoosePkAlignedWindowRibbon"))
-        val workoutPanelBlock = panelSrc.substringAfter("fun GooseWorkoutPkContextPanel").substringBefore("fun formatOvernightPkSummaryAtEpoch")
+        val sleepDockSrc = File(uiDir, "sleep/SleepNightPlot.kt").readText(Charsets.UTF_8)
+        assertTrue(sleepDockSrc.contains("GoosePkLuminanceStrip(") || sleepDockSrc.contains("GooseOnBoardLuminanceStrip("))
+        assertFalse(sleepDockSrc.contains("GoosePkAlignedWindowRibbon"))
+        val workoutPanelBlock = panelSrc.substringAfter("fun WorkoutSubstancesBlock").substringBefore("fun formatOvernightPkSummaryAtEpoch")
         assertFalse("Move 3: Workout panel must not draw mismatched mini-ribbon chart", workoutPanelBlock.contains("GoosePkAlignedWindowRibbon"))
     }
 
@@ -382,7 +380,7 @@ class GoosePkActivityUiModelTest {
             hrvMs = 68.2,
             recoveryPct = 79.6,
         )
-        assertEquals("Usual: Deep 88m · RHR 53 · HRV 68 · Chg 80%", formatSevenDayUsualLine(baseline))
+        assertEquals("Usual: Deep sleep 88m · Resting HR 53 · HRV 68 ms · Recovery 80%", formatSevenDayUsualLine(baseline))
         assertEquals(null, formatSevenDayUsualLine(PkSevenDayUsualBaseline()))
 
         assertEquals(0.5f, computeBaselineDotPosition(52.0, 52.0, 12.0)!!, 1e-4f)

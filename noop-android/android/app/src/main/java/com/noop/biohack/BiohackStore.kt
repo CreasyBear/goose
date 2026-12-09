@@ -41,6 +41,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -212,6 +213,9 @@ data class BiohackRestoreSummary(
 class BiohackBackupException(message: String, cause: Throwable? = null) :
     IllegalArgumentException(message, cause)
 
+internal fun foodSourceId(ref: String?): String? =
+    ref?.takeIf { it.startsWith("food:") }?.removePrefix("food:")?.substringBeforeLast(':')
+
 /**
  * 100% local, zero-network persistence contract for Goose Biohack Lab:
  * stacks, dose logs, timestamped session notes, food-sync suppressions, recurring PK schedules,
@@ -222,8 +226,17 @@ interface BiohackStore {
     fun listStack(): List<StackCompound>
     fun upsertStackCompound(item: StackCompound)
     fun logDose(event: DoseEvent)
+    fun logDoseStack(recipe: StackRecipe, events: List<DoseEvent>): Boolean
+    fun originalDose(id: String): DoseEvent?
     fun updateDose(event: DoseEvent)
     fun deleteDose(id: String): Boolean
+    fun deleteDoseForUndo(id: String, operationId: String, journalOnly: Boolean = false): Boolean
+    fun restoreDeletedDose(id: String, operationId: String): Boolean
+    fun doseRetired(id: String): Boolean
+    fun capturedStock(id: String): Pair<PkInventoryItem, Double>?
+    fun saveRecovery(id: String, payload: String)
+    fun deleteRecovery(id: String)
+    fun recoveries(): Map<String, String>
     fun getDoseById(id: String): DoseEvent?
     fun findDoseByExternalRef(externalRefId: String): DoseEvent?
     fun upsertFoodDerivedDose(event: DoseEvent): FoodDoseUpsertStatus
@@ -238,6 +251,7 @@ interface BiohackStore {
         dayStartEpochSec: Long,
         dayEndEpochSec: Long,
         activeExternalRefs: Set<String>,
+        removedFoodIds: Set<String>? = null,
     ): Int
     fun confirmScheduledDose(scheduleId: String, slotKey: String, doseEvent: DoseEvent): Boolean
     fun confirmScheduledStack(items: List<ScheduledDoseConfirmation>): Int
@@ -264,6 +278,11 @@ interface BiohackStore {
         return dosesForWindow(queryStart, endEpochSec)
     }
     fun listAllDoses(): List<DoseEvent>
+    /** F2: live doses whose external ref starts with [prefix], in (takenAt, id) order; an index range on SQLite. */
+    fun dosesWithExternalRefPrefix(prefix: String): List<DoseEvent> =
+        listAllDoses().filter { it.externalRefId?.startsWith(prefix) == true }
+    /** Live rows in (takenAt, id) order, preserving literal units and absent historical fields. */
+    fun doseExportPayloads(): List<String>
     /**
      * Returns up to [limit] most recent doses ordered newest-first (`takenAt DESC, id DESC`),
      * backed by `idx_doses_takenAt` on SQLite so callers never scan a full lifetime table.
@@ -284,6 +303,7 @@ interface BiohackStore {
     fun getCompoundOverride(compoundId: String): PkCompoundOverride?
     fun upsertCompoundOverride(override: PkCompoundOverride)
     fun deleteCompoundOverride(compoundId: String): Boolean
+    fun restoreCompoundOverride(id: String, applied: PkCompoundOverride?, previous: PkCompoundOverride?)
     fun listPresets(compoundId: String? = null): List<PkPreset>
     fun upsertPreset(preset: PkPreset)
     fun deletePreset(id: String): Boolean
@@ -551,14 +571,20 @@ object BiohackJsonCodec {
         put("id", d.id)
         put("compoundId", d.compoundId)
         put("compoundName", d.compoundName)
+        d.stack?.let { stack ->
+            put("doseStack", JSONObject().put("name", stack.recipe.name).put("signature", stack.recipe.signature)
+                .put("version", stack.version).put("members", JSONArray(stack.memberIds)))
+        }
         put("doseMg", d.doseMg)
         put("takenAtEpochSec", d.takenAtEpochSec)
         put("halfLifeHours", d.halfLifeHours)
-        put("doseAmount", d.doseAmount)
-        put("doseUnit", d.doseUnit.name)
-        put("route", d.route.name)
-        put("formulation", d.formulation.name)
-        put("fedState", d.fedState.name)
+        if (d.journalQuantity == null) {
+            put("doseAmount", d.doseAmount)
+            put("doseUnit", d.doseUnit.name)
+            put("route", d.route.name)
+            put("formulation", d.formulation.name)
+            put("fedState", d.fedState.name)
+        }
         if (d.scheduleId != null) put("scheduleId", d.scheduleId)
         put("doseUnknown", d.doseUnknown)
         if (d.note.isNotEmpty()) put("note", d.note)
@@ -566,6 +592,8 @@ object BiohackJsonCodec {
         put("sourceKind", d.sourceKind.name)
         if (d.externalRefId != null) put("externalRefId", d.externalRefId)
         put("userModified", d.userModified)
+        d.utcOffsetSeconds?.let { put("utcOffsetSeconds", it) }
+        d.journalQuantity?.let { put("journalQuantity", JSONObject().put("amount", it.amount).put("unit", it.unit)) }
     }.toString()
 
     fun decodeDose(json: String): DoseEvent {
@@ -622,6 +650,13 @@ object BiohackJsonCodec {
             sourceKind = sourceKind,
             externalRefId = externalRefId,
             userModified = userModified,
+            stack = o.optJSONObject("doseStack")?.let { group ->
+                val members = group.getJSONArray("members")
+                DoseStack(StackRecipe(group.getString("name"), group.getString("signature")), group.getInt("version"),
+                    (0 until members.length()).map(members::getString)).also { require(o.getString("id") in it.memberIds) }
+            },
+            utcOffsetSeconds = if (o.isNull("utcOffsetSeconds")) null else o.getInt("utcOffsetSeconds"),
+            journalQuantity = o.optJSONObject("journalQuantity")?.let { JournalQuantity(it.getString("amount"), it.getString("unit")) },
         )
     }
 
@@ -1469,11 +1504,12 @@ object BiohackJsonCodec {
     const val BACKUP_FORMAT_V1 = "goose-biohack-vault-v1"
     const val BACKUP_FORMAT_V2 = "goose-biohack-vault-v2"
     const val BACKUP_FORMAT_V3 = "goose-biohack-vault-v3"
-    const val BACKUP_FORMAT = "goose-biohack-vault-v4"
+    const val BACKUP_FORMAT_V4 = "goose-biohack-vault-v4"
+    const val BACKUP_FORMAT = "goose-biohack-vault-v5"
     const val BACKUP_SCHEMA_VERSION_V1 = 1
     const val BACKUP_SCHEMA_VERSION_V2 = 2
     const val BACKUP_SCHEMA_VERSION_V3 = 3
-    const val BACKUP_SCHEMA_VERSION = 4
+    const val BACKUP_SCHEMA_VERSION = 5
 
     internal data class ParsedBiohackVault(
         val schemaVersion: Int,
@@ -1493,6 +1529,9 @@ object BiohackJsonCodec {
         val foodSuppressions: List<PkFoodSuppression> = emptyList(),
         val presets: List<PkPreset> = emptyList(),
         val inventory: List<PkInventoryItem> = emptyList(),
+        val captures: List<DoseCaptureRecord> = emptyList(),
+        val rawDoses: Map<String, String> = emptyMap(),
+        val recoveries: Map<String, String> = emptyMap(),
     )
 
     fun exportVaultJson(
@@ -1511,6 +1550,9 @@ object BiohackJsonCodec {
         foodSuppressions: List<PkFoodSuppression> = emptyList(),
         presets: List<PkPreset> = emptyList(),
         inventory: List<PkInventoryItem> = emptyList(),
+        capturePayloads: List<JSONObject> = emptyList(),
+        rawDoses: Map<String, String> = emptyMap(),
+        recoveries: Map<String, String> = emptyMap(),
     ): String {
         val sortedStack = stack.sortedBy { it.id }
         val sortedDoses = doses.sortedWith(compareBy<DoseEvent> { it.takenAtEpochSec }.thenBy { it.id })
@@ -1551,7 +1593,7 @@ object BiohackJsonCodec {
 
         val payload = JSONObject().apply {
             put("stack", JSONArray().apply { sortedStack.forEach { put(JSONObject(encodeStack(it))) } })
-            put("doses", JSONArray().apply { sortedDoses.forEach { put(JSONObject(encodeDose(it))) } })
+            put("doses", JSONArray().apply { sortedDoses.forEach { put(JSONObject(rawDoses[it.id] ?: encodeDose(it))) } })
             put("protocols", JSONArray().apply { sortedProtocols.forEach { put(JSONObject(encodeTrial(it))) } })
             put("observations", observationsArr)
             put("evidenceLedger", JSONArray().apply { sortedEvidence.forEach { put(JSONObject(encodeEvidence(it))) } })
@@ -1564,6 +1606,8 @@ object BiohackJsonCodec {
             put("doseNotes", JSONArray().apply { sortedDoseNotes.forEach { put(JSONObject(encodeDoseNote(it))) } })
             put("foodSuppressions", JSONArray().apply { sortedSuppressions.forEach { put(JSONObject(encodeFoodSuppression(it))) } })
             put("presets", JSONArray().apply { sortedPresets.forEach { put(JSONObject(encodePreset(it))) } })
+            put("doseCaptures", JSONArray(capturePayloads))
+            put("recoveries", JSONObject(recoveries))
             put("inventory", JSONArray().apply { sortedInventory.forEach { put(JSONObject(encodeInventory(it))) } })
         }
 
@@ -1596,6 +1640,7 @@ object BiohackJsonCodec {
             format != BACKUP_FORMAT_V1 &&
             format != BACKUP_FORMAT_V2 &&
             format != BACKUP_FORMAT_V3 &&
+            format != BACKUP_FORMAT_V4 &&
             format != BACKUP_FORMAT
         ) {
             throw BiohackBackupException("Unsupported Biohack vault format: '$format'")
@@ -1611,6 +1656,7 @@ object BiohackJsonCodec {
         if (schemaVersion != BACKUP_SCHEMA_VERSION_V1 &&
             schemaVersion != BACKUP_SCHEMA_VERSION_V2 &&
             schemaVersion != BACKUP_SCHEMA_VERSION_V3 &&
+            schemaVersion != 4 &&
             schemaVersion != BACKUP_SCHEMA_VERSION
         ) {
             throw BiohackBackupException("Unsupported Biohack vault schemaVersion: $schemaVersion")
@@ -1636,7 +1682,18 @@ object BiohackJsonCodec {
 
         return try {
             val stack = decodeArray(payload.optJSONArray("stack")) { decodeStack(it.toString()) }
-            val doses = decodeArray(payload.optJSONArray("doses")) { decodeDose(it.toString()) }
+            val rawDoses = decodeArray(payload.optJSONArray("doses")) { it.getString("id") to it.toString() }
+            val doses = rawDoses.map { decodeDose(it.second) }
+            val captures = if (schemaVersion >= 5) decodeArray(payload.getJSONArray("doseCaptures"), DoseCaptureRecord::decode) else emptyList()
+            require(rawDoses.map { it.first }.distinct().size == doses.size) { "Duplicate dose ID" }
+            require(captures.distinctBy { it.original.id }.size == captures.size) { "Duplicate capture ID" }
+            val liveIds = rawDoses.map { it.first }.toSet()
+            require(captures.all { (it.original.id in liveIds) == (it.retirement == null) }) { "Capture and journal disagree" }
+            val originals = captures.associate { it.original.id to it.original.stack }
+            require(doses.all { originals[it.id] == it.stack }) { "Stack and journal disagree" }
+            for (group in originals.values.filterNotNull().distinct()) {
+                require(group.memberIds.all { originals[it] == group }) { "A stack member is missing from the backup." }
+            }
             val protocols = decodeArray(payload.optJSONArray("protocols")) { decodeTrial(it.toString()) }
             val obsArr = payload.optJSONArray("observations") ?: payload.optJSONArray("dailyLogs")
             val obsCount = obsArr?.length()
@@ -1677,6 +1734,11 @@ object BiohackJsonCodec {
                 foodSuppressions = foodSuppressions,
                 presets = presets,
                 inventory = inventory,
+                captures = captures,
+                rawDoses = rawDoses.toMap(),
+                recoveries = payload.optJSONObject("recoveries")?.let { rows ->
+                    rows.keys().asSequence().associateWith { rows.getString(it) }
+                }.orEmpty(),
             )
         } catch (e: BiohackBackupException) {
             throw e
@@ -1767,6 +1829,20 @@ object BiohackJsonCodec {
         for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
         return diff == 0
     }
+}
+
+internal fun captureOffsetSeconds(
+    epochSec: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+): Int = zone.rules.getOffset(Instant.ofEpochSecond(epochSec)).totalSeconds
+
+internal fun stampCaptureOffsetIfMissing(
+    event: DoseEvent,
+    zone: ZoneId = ZoneId.systemDefault(),
+): DoseEvent = if (event.utcOffsetSeconds != null) {
+    event
+} else {
+    event.copy(utcOffsetSeconds = captureOffsetSeconds(event.takenAtEpochSec, zone))
 }
 
 /**
@@ -1862,33 +1938,46 @@ internal object BiohackStoreValidation {
      * Resolves an updated [DoseEvent] so editing via UI forms that omit v3 provenance fields
      * never strips `FOOD_LOG_*` or `SCHEDULE` provenance / `externalRefId` deduplication keys.
      */
-    fun resolveUpdatedDose(existing: DoseEvent?, incoming: DoseEvent): DoseEvent = when {
-        existing != null && existing.sourceKind.isFoodDerived -> incoming.copy(
-            sourceKind = if (incoming.sourceKind.isFoodDerived) incoming.sourceKind else existing.sourceKind,
-            externalRefId = incoming.externalRefId ?: existing.externalRefId,
-            userModified = true,
-        )
-        existing != null && existing.sourceKind == DoseSourceKind.SCHEDULE -> {
-            val sameCompound = existing.compoundId.equals(incoming.compoundId, ignoreCase = true)
-            if (sameCompound && incoming.sourceKind == DoseSourceKind.MANUAL && incoming.externalRefId == null) {
-                incoming.copy(
-                    sourceKind = existing.sourceKind,
-                    externalRefId = existing.externalRefId,
-                    scheduleId = incoming.scheduleId ?: existing.scheduleId,
-                    userModified = true,
-                )
-            } else if (sameCompound) {
-                incoming.copy(
-                    externalRefId = incoming.externalRefId ?: existing.externalRefId,
-                    scheduleId = incoming.scheduleId ?: existing.scheduleId,
-                    userModified = true,
-                )
-            } else {
-                incoming.copy(userModified = true)
+    fun resolveUpdatedDose(existing: DoseEvent?, incoming: DoseEvent): DoseEvent {
+        val base = when {
+            existing != null && existing.sourceKind.isFoodDerived -> incoming.copy(
+                sourceKind = if (incoming.sourceKind.isFoodDerived) incoming.sourceKind else existing.sourceKind,
+                externalRefId = incoming.externalRefId ?: existing.externalRefId,
+                userModified = true,
+            )
+            existing != null && existing.sourceKind == DoseSourceKind.SCHEDULE -> {
+                val sameCompound = existing.compoundId.equals(incoming.compoundId, ignoreCase = true)
+                if (sameCompound && incoming.sourceKind == DoseSourceKind.MANUAL && incoming.externalRefId == null) {
+                    incoming.copy(
+                        sourceKind = existing.sourceKind,
+                        externalRefId = existing.externalRefId,
+                        scheduleId = incoming.scheduleId ?: existing.scheduleId,
+                        userModified = true,
+                    )
+                } else if (sameCompound) {
+                    incoming.copy(
+                        externalRefId = incoming.externalRefId ?: existing.externalRefId,
+                        scheduleId = incoming.scheduleId ?: existing.scheduleId,
+                        userModified = true,
+                    )
+                } else {
+                    incoming.copy(userModified = true)
+                }
             }
+            incoming.sourceKind.isFoodDerived -> incoming.copy(userModified = true)
+            else -> incoming
         }
-        incoming.sourceKind.isFoodDerived -> incoming.copy(userModified = true)
-        else -> incoming
+        val preservedOffset = if (
+            incoming.utcOffsetSeconds == null &&
+            existing != null &&
+            existing.utcOffsetSeconds != null &&
+            existing.takenAtEpochSec == incoming.takenAtEpochSec
+        ) {
+            existing.utcOffsetSeconds
+        } else {
+            base.utcOffsetSeconds
+        }
+        return base.copy(utcOffsetSeconds = preservedOffset, stack = existing?.stack)
     }
 
     /**
@@ -1943,6 +2032,8 @@ class InMemoryBiohackStore : BiohackStore {
     private val lock = Any()
     private val stack = LinkedHashMap<String, StackCompound>()
     private val doses = LinkedHashMap<String, DoseEvent>()
+    private val captures = LinkedHashMap<String, DoseCaptureRecord>()
+    private val rawRows = LinkedHashMap<String, String>()
     private val doseNotes = LinkedHashMap<String, DoseSessionNote>()
     private val foodSuppressions = LinkedHashMap<String, PkFoodSuppression>()
     private val schedules = LinkedHashMap<String, DoseSchedule>()
@@ -1957,19 +2048,14 @@ class InMemoryBiohackStore : BiohackStore {
     private val panels = LinkedHashMap<String, BiomarkerPanel>()
     private val twinStates = LinkedHashMap<String, String>()
 
-    private fun adjustInventoryForDoseLocked(event: DoseEvent, sign: Double) {
+    private fun captureDoseLocked(event: DoseEvent) {
         val key = BiohackStoreValidation.normalizeCompoundKey(event.compoundId)
-        val current = inventory[key] ?: return
-        val compoundPresets = presets.values.filter {
-            BiohackStoreValidation.normalizeCompoundKey(it.compoundId) == key
+        val before = inventory[key]?.takeUnless { event.sourceKind.isFoodDerived }
+        val record = DoseCaptureRecord.atCapture(event, before, listPresets(key))
+        captures[event.id] = record
+        if (before != null && record.applied > 0.0) {
+            inventory[key] = before.copy(remainingAmount = before.remainingAmount - record.applied)
         }
-        val delta = BiohackStoreValidation.computeInventoryDecrement(event, current, compoundPresets)
-        if (delta <= 0.0) return
-        val nextRemaining = (current.remainingAmount + sign * delta).coerceAtLeast(0.0)
-        inventory[key] = current.copy(
-            remainingAmount = nextRemaining,
-            updatedAtEpochSec = System.currentTimeMillis() / 1_000L,
-        )
     }
 
     override fun listStack(): List<StackCompound> = synchronized(lock) { stack.values.toList() }
@@ -1978,35 +2064,99 @@ class InMemoryBiohackStore : BiohackStore {
         BiohackMutationSignal.noteCommitted()
     }
     override fun logDose(event: DoseEvent) = synchronized(lock) {
-        val isNew = !doses.containsKey(event.id)
-        doses[event.id] = event
-        if (isNew && !event.sourceKind.isFoodDerived) {
-            adjustInventoryForDoseLocked(event, sign = -1.0)
+        val stamped = stampCaptureOffsetIfMissing(event)
+        captures[stamped.id]?.let { record -> record.verifyReplay(stamped); return@synchronized }
+        doses[stamped.id]?.let { existing ->
+            require(existing == stamped) { "A different dose already uses this ID." }
+            return@synchronized
         }
+        captureDoseLocked(stamped)
+        doses[stamped.id] = stamped
         BiohackMutationSignal.noteCommitted()
     }
+    override fun originalDose(id: String) = synchronized(lock) { captures[id]?.original }
+
+    override fun logDoseStack(recipe: StackRecipe, events: List<DoseEvent>) = synchronized(lock) {
+        val stampedEvents = events.map { stampCaptureOffsetIfMissing(it) }
+        val fresh = prepareDoseStack(recipe, stampedEvents, captures::get, doses::get) {
+            captures.values.mapNotNull { it.original.stack }
+        }
+        for (dose in fresh) {
+            captureDoseLocked(dose)
+            doses[dose.id] = dose
+        }
+        if (fresh.isNotEmpty()) BiohackMutationSignal.noteCommitted()
+        fresh.isNotEmpty()
+    }
+
     override fun updateDose(event: DoseEvent) = synchronized(lock) {
-        val existing = doses[event.id]
-        val effective = BiohackStoreValidation.resolveUpdatedDose(existing, event)
+        val existing = requireNotNull(doses[event.id]) { "This dose is no longer saved." }
+        val effective = stampCaptureOffsetIfMissing(BiohackStoreValidation.resolveUpdatedDose(existing, event))
+        rawRows[event.id]?.let { rawRows[event.id] = correctedDosePayload(it, existing, effective) }
         doses[effective.id] = effective
         BiohackMutationSignal.noteCommitted()
     }
-    override fun deleteDose(id: String): Boolean = synchronized(lock) {
-        val removed = doses.remove(id) ?: return@synchronized false
-        if (removed.sourceKind.isFoodDerived && !removed.externalRefId.isNullOrBlank()) {
-            foodSuppressions[removed.externalRefId!!] = PkFoodSuppression(
-                externalRefId = removed.externalRefId!!,
-                reason = BiohackStore.SUPPRESSION_REASON_USER_DELETED,
-                suppressedAtEpochSec = System.currentTimeMillis() / 1_000L,
-            )
-        } else {
-            adjustInventoryForDoseLocked(removed, sign = +1.0)
+    override fun deleteDose(id: String): Boolean = deleteDoseForUndo(id, java.util.UUID.randomUUID().toString())
+    override fun deleteDoseForUndo(id: String, operationId: String, journalOnly: Boolean): Boolean = synchronized(lock) {
+        val removed = doses[id] ?: return@synchronized false
+        val key = BiohackStoreValidation.normalizeCompoundKey(removed.compoundId)
+        // A dose logged before the capture ledger has no record: credit what logging it would have debited.
+        val capture = captures[id] ?: inventory[key]?.takeUnless { removed.sourceKind.isFoodDerived }?.let { current ->
+            val debit = BiohackStoreValidation.computeInventoryDecrement(removed, current, listPresets(removed.compoundId))
+                .takeIf { it.isFinite() } ?: 0.0
+            DoseCaptureRecord(removed, current.copy(remainingAmount = current.remainingAmount + debit), debit)
+        }
+        val originalKey = capture?.original?.compoundId?.let(BiohackStoreValidation::normalizeCompoundKey) ?: key
+        val credit = if (journalOnly) null else capture?.creditedStock(inventory[originalKey])
+        val suppression = removed.externalRefId?.takeIf { removed.sourceKind.isFoodDerived }?.let {
+            PkFoodSuppression(it, BiohackStore.SUPPRESSION_REASON_USER_DELETED, System.currentTimeMillis() / 1_000L)
+        }
+        val retired = (capture ?: DoseCaptureRecord(removed, null, 0.0)).copy(
+            retirement = operationId, deletedDose = removed, deletedNotes = getDoseNotes(id),
+            journalOnly = journalOnly, deletedRaw = rawRows[id], deletionSuppression = suppression,
+            previousSuppression = suppression?.let { foodSuppressions[it.externalRefId] },
+        )
+        captures[id] = retired
+        doses.remove(id)
+        rawRows.remove(id)
+        if (suppression != null) foodSuppressions[suppression.externalRefId] = suppression else {
+            if (credit != null) inventory[originalKey] = credit
         }
         val noteIds = doseNotes.values.filter { it.doseId == id }.map { it.id }
         noteIds.forEach { doseNotes.remove(it) }
         BiohackMutationSignal.noteCommitted()
         true
     }
+    override fun restoreDeletedDose(id: String, operationId: String): Boolean = synchronized(lock) {
+        val record = captures[id]?.takeIf { it.retirement == operationId } ?: return@synchronized false
+        val dose = checkNotNull(record.deletedDose)
+        val key = BiohackStoreValidation.normalizeCompoundKey(record.original.compoundId)
+        val debit = record.reappliedStock(inventory[key])
+        check(id !in doses && dose.externalRefId?.let { findDoseByExternalRef(it) } == null) { "This dose ID is in use." }
+        record.deletionSuppression?.let { owned ->
+            check(foodSuppressions[owned.externalRefId] == owned) { "This food dose has a newer removal." }
+        }
+        if (debit != null) inventory[key] = debit
+        doses[id] = dose
+        record.deletedRaw?.let { rawRows[id] = it }
+        record.deletionSuppression?.let { owned ->
+            if (foodSuppressions[owned.externalRefId] == owned) {
+                if (record.previousSuppression == null) foodSuppressions.remove(owned.externalRefId)
+                else foodSuppressions[owned.externalRefId] = record.previousSuppression
+            }
+        }
+        record.deletedNotes.forEach { doseNotes[it.id] = it }
+        captures[id] = record.copy(retirement = null, deletedDose = null, deletedNotes = emptyList(), deletedRaw = null, journalOnly = false, previousSuppression = null, deletionSuppression = null)
+        BiohackMutationSignal.noteCommitted()
+        true
+    }
+    override fun capturedStock(id: String) = synchronized(lock) { captures[id]?.stockEffect }
+    override fun doseRetired(id: String) = synchronized(lock) { captures[id]?.retirement != null }
+    private val recoveryRows = mutableMapOf<String, String>()
+    override fun saveRecovery(id: String, payload: String) = synchronized(lock) { recoveryRows[id] = payload }
+    override fun deleteRecovery(id: String) { synchronized(lock) { recoveryRows.remove(id) } }
+    override fun recoveries(): Map<String, String> = synchronized(lock) { recoveryRows.toMap() }
+
     override fun getDoseById(id: String): DoseEvent? = synchronized(lock) { doses[id] }
     override fun findDoseByExternalRef(externalRefId: String): DoseEvent? = synchronized(lock) {
         if (externalRefId.isBlank()) return@synchronized null
@@ -2049,13 +2199,16 @@ class InMemoryBiohackStore : BiohackStore {
         dayStartEpochSec: Long,
         dayEndEpochSec: Long,
         activeExternalRefs: Set<String>,
+        removedFoodIds: Set<String>?,
     ): Int = synchronized(lock) {
         val orphanIds = doses.values
             .filter { d ->
                 d.takenAtEpochSec in dayStartEpochSec..dayEndEpochSec &&
                     d.sourceKind.isFoodDerived &&
                     !d.userModified &&
-                    (d.externalRefId == null || d.externalRefId !in activeExternalRefs)
+                    (d.externalRefId == null || d.externalRefId !in activeExternalRefs) &&
+                    (removedFoodIds == null || foodSourceId(d.externalRefId) in removedFoodIds) &&
+                    PkFoodSyncEngine.UNRESOLVED + d.externalRefId !in recoveryRows
             }
             .map { it.id }
         for (id in orphanIds) {
@@ -2070,7 +2223,8 @@ class InMemoryBiohackStore : BiohackStore {
     override fun confirmScheduledStack(items: List<ScheduledDoseConfirmation>): Int = synchronized(lock) {
         var inserted = 0
         for (item in items) {
-            val alreadyExists = doses.containsKey(item.doseEvent.id) ||
+            val alreadyExists = captures[item.doseEvent.id]?.let { !it.isUndoneSlot(item.slotKey) } == true ||
+                doses.containsKey(item.doseEvent.id) ||
                 doses.values.any { it.externalRefId == item.slotKey }
             if (!alreadyExists) {
                 val confirmed = item.doseEvent.copy(
@@ -2079,7 +2233,7 @@ class InMemoryBiohackStore : BiohackStore {
                     externalRefId = item.slotKey,
                 )
                 doses[confirmed.id] = confirmed
-                adjustInventoryForDoseLocked(confirmed, sign = -1.0)
+                captureDoseLocked(confirmed)
                 inserted++
             }
         }
@@ -2108,6 +2262,9 @@ class InMemoryBiohackStore : BiohackStore {
     }
     override fun listAllDoses(): List<DoseEvent> = synchronized(lock) {
         doses.values.sortedWith(compareBy<DoseEvent> { it.takenAtEpochSec }.thenBy { it.id })
+    }
+    override fun doseExportPayloads(): List<String> = synchronized(lock) {
+        listAllDoses().map { rawRows[it.id] ?: BiohackJsonCodec.encodeDose(it) }
     }
     override fun recentDoses(limit: Int): List<DoseEvent> = synchronized(lock) {
         val safeLimit = limit.coerceAtLeast(0)
@@ -2149,6 +2306,13 @@ class InMemoryBiohackStore : BiohackStore {
         compoundOverrides[validated.compoundId] = validated
         BiohackMutationSignal.noteCommitted()
     }
+    override fun restoreCompoundOverride(id: String, applied: PkCompoundOverride?, previous: PkCompoundOverride?) {
+        synchronized(lock) {
+            if (getCompoundOverride(id) == applied && applied != previous) {
+                if (previous == null) deleteCompoundOverride(id) else upsertCompoundOverride(previous)
+            }
+        }
+    }
     override fun deleteCompoundOverride(compoundId: String): Boolean = synchronized(lock) {
         (compoundOverrides.remove(BiohackStoreValidation.normalizeCompoundKey(compoundId)) != null).also { if (it) BiohackMutationSignal.noteCommitted() }
     }
@@ -2174,12 +2338,21 @@ class InMemoryBiohackStore : BiohackStore {
     }
     override fun upsertInventory(item: PkInventoryItem) = synchronized(lock) {
         val key = BiohackStoreValidation.normalizeCompoundKey(item.compoundId)
+        if (inventory[key] != item) invalidateStock(key)
         inventory[key] = item.copy(compoundId = key)
         BiohackMutationSignal.noteCommitted()
     }
     override fun deleteInventory(compoundId: String): Boolean = synchronized(lock) {
-        (inventory.remove(BiohackStoreValidation.normalizeCompoundKey(compoundId)) != null).also { if (it) BiohackMutationSignal.noteCommitted() }
+        val key = BiohackStoreValidation.normalizeCompoundKey(compoundId)
+        invalidateStock(key)
+        (inventory.remove(key) != null).also { if (it) BiohackMutationSignal.noteCommitted() }
     }
+    private fun invalidateStock(key: String) {
+        captures.replaceAll { _, record ->
+            if (record.stockBefore?.compoundId == key) record.copy(counterReplaced = true) else record
+        }
+    }
+
     override fun listTrials(): List<TrialRecord> = synchronized(lock) {
         trials.values.sortedByDescending { it.protocol.frozenAtEpochSec }
     }
@@ -2240,6 +2413,9 @@ class InMemoryBiohackStore : BiohackStore {
             foodSuppressions = foodSuppressions.values.toList(),
             presets = presets.values.toList(),
             inventory = inventory.values.toList(),
+            recoveries = recoveryRows,
+            capturePayloads = captures.values.sortedBy { it.original.id }.map { it.json() },
+            rawDoses = rawRows,
         )
     }
 
@@ -2247,14 +2423,20 @@ class InMemoryBiohackStore : BiohackStore {
         // Parse & verify SHA-256 strictly BEFORE acquiring lock or mutating any row.
         val parsed = BiohackJsonCodec.parseAndVerifyVaultJson(json)
         synchronized(lock) {
+            // The vault file wins: its doses, notes, supply and capture records replace what is on the phone.
+            val kept = parsed.captures.mapTo(HashSet()) { it.original.id }
+            parsed.doses.forEach { d -> if (d.id !in kept) captures.remove(d.id) }
+            // A dose the file says was removed is removed here too, with its notes.
+            parsed.captures.filter { it.retirement != null }.forEach { r ->
+                doses.remove(r.original.id); rawRows.remove(r.original.id); doseNotes.values.removeAll { it.doseId == r.original.id }
+            }
+            // Supply is the file's number: doses newer than the file must not give back more than they took.
+            parsed.inventory.forEach { invalidateStock(BiohackStoreValidation.normalizeCompoundKey(it.compoundId)) }
+            parsed.captures.forEach { captures[it.original.id] = it }
+            rawRows.putAll(parsed.rawDoses)
             parsed.stack.forEach { stack[it.id] = it }
             parsed.doses.forEach { d ->
-                if (!d.externalRefId.isNullOrBlank()) {
-                    val conflictingIds = doses.values
-                        .filter { it.id != d.id && it.externalRefId == d.externalRefId }
-                        .map { it.id }
-                    conflictingIds.forEach { doses.remove(it) }
-                }
+                PkFoodSyncEngine.protectImportedSource(this, d)
                 doses[d.id] = d
             }
             parsed.doseNotes.forEach { note ->
@@ -2328,6 +2510,9 @@ class InMemoryBiohackStore : BiohackStore {
     }
 
     override fun clearAll() = synchronized(lock) {
+        captures.clear()
+        recoveryRows.clear()
+        rawRows.clear()
         stack.clear()
         doseNotes.clear()
         doses.clear()
@@ -2356,8 +2541,9 @@ class SqliteBiohackStore(
     private val dbName: String = DEFAULT_DB_NAME,
 ) : BiohackStore, AutoCloseable {
 
-    private val dbFile = context.applicationContext.getDatabasePath(dbName)
-    private val helper = OpenHelper(context.applicationContext, dbName)
+    internal val ownerContext = context.applicationContext
+    private val dbFile = ownerContext.getDatabasePath(dbName)
+    private val helper = OpenHelper(ownerContext, dbName)
     private val lock = Any()
 
     /** Test-only toggle simulating Android API 26–29 (SQLite < 3.27 without `VACUUM INTO`). */
@@ -2441,28 +2627,65 @@ class SqliteBiohackStore(
     }
 
     override fun logDose(event: DoseEvent) = synchronized(lock) {
+        val stamped = stampCaptureOffsetIfMissing(event)
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            val isNew = getDoseByIdLocked(db, event.id) == null
-            upsertDosePreservingNotesLocked(db, event)
-            if (isNew && !event.sourceKind.isFoodDerived) {
-                adjustInventoryForDoseLocked(db, event, sign = -1.0)
+            val record = DoseCaptureLedger.get(db, stamped.id)
+            if (record != null) {
+                record.verifyReplay(stamped)
+                return@synchronized
             }
+            getDoseByIdLocked(db, stamped.id)?.let { existing ->
+                require(existing == stamped) { "A different dose already uses this ID." }
+                return@synchronized
+            }
+            db.insertOrThrow(TABLE_DOSES, null, doseContentValues(stamped))
+            captureDoseLocked(db, stamped)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         BiohackMutationSignal.noteCommitted()
+    }
+
+    override fun originalDose(id: String) = synchronized(lock) { DoseCaptureLedger.get(helper.readableDatabase, id)?.original }
+
+    override fun logDoseStack(recipe: StackRecipe, events: List<DoseEvent>) = synchronized(lock) {
+        val stampedEvents = events.map { stampCaptureOffsetIfMissing(it) }
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        val inserted = try {
+            val fresh = prepareDoseStack(recipe, stampedEvents, { DoseCaptureLedger.get(db, it) }, { getDoseByIdLocked(db, it) }) {
+                db.rawQuery("""SELECT payload FROM pk_dose_captures WHERE instr(payload, '"doseStack":') > 0""", null).use { rows ->
+                    buildList { while (rows.moveToNext()) DoseCaptureRecord.decode(JSONObject(rows.getString(0))).original.stack?.let(::add) }
+                }
+            }
+            for (dose in fresh) {
+                db.insertOrThrow(TABLE_DOSES, null, doseContentValues(dose))
+                captureDoseLocked(db, dose)
+            }
+            db.setTransactionSuccessful()
+            fresh.isNotEmpty()
+        } finally {
+            db.endTransaction()
+        }
+        if (inserted) BiohackMutationSignal.noteCommitted()
+        inserted
     }
 
     override fun updateDose(event: DoseEvent) = synchronized(lock) {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            val existing = getDoseByIdLocked(db, event.id)
-            val effective = BiohackStoreValidation.resolveUpdatedDose(existing, event)
-            upsertDosePreservingNotesLocked(db, effective)
+            val existing = requireNotNull(getDoseByIdLocked(db, event.id)) { "This dose is no longer saved." }
+            val effective = stampCaptureOffsetIfMissing(BiohackStoreValidation.resolveUpdatedDose(existing, event))
+            val original = db.rawQuery("SELECT payload FROM $TABLE_DOSES WHERE id = ?", arrayOf(event.id)).use {
+                check(it.moveToFirst())
+                it.getString(0)
+            }
+            val values = doseContentValues(effective).apply { put("payload", correctedDosePayload(original, existing, effective)) }
+            check(db.update(TABLE_DOSES, values, "id = ?", arrayOf(event.id)) == 1)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -2470,30 +2693,92 @@ class SqliteBiohackStore(
         BiohackMutationSignal.noteCommitted()
     }
 
-    override fun deleteDose(id: String): Boolean = synchronized(lock) {
+    override fun deleteDose(id: String): Boolean = deleteDoseForUndo(id, java.util.UUID.randomUUID().toString())
+    override fun deleteDoseForUndo(id: String, operationId: String, journalOnly: Boolean): Boolean = synchronized(lock) {
         val db = helper.writableDatabase
         db.beginTransaction()
         val changed = try {
-            val existing = getDoseByIdLocked(db, id)
-            if (existing != null && existing.sourceKind.isFoodDerived && !existing.externalRefId.isNullOrBlank()) {
-                suppressExternalRefLocked(
-                    db = db,
-                    externalRefId = existing.externalRefId!!,
-                    reason = BiohackStore.SUPPRESSION_REASON_USER_DELETED,
-                    suppressedAtEpochSec = System.currentTimeMillis() / 1_000L,
-                )
+            val existing = getDoseByIdLocked(db, id) ?: return@synchronized false
+            // A dose logged before the capture ledger has no record: credit what logging it would have debited.
+            val stored = DoseCaptureLedger.get(db, id)
+            val current = getInventoryLocked(db, stored?.original?.compoundId ?: existing.compoundId)
+            val legacy = if (stored == null && !existing.sourceKind.isFoodDerived && current != null) {
+                val debit = BiohackStoreValidation.computeInventoryDecrement(existing, current, listPresetsLocked(db, existing.compoundId))
+                    .takeIf { it.isFinite() } ?: 0.0
+                DoseCaptureRecord(existing, current.copy(remainingAmount = current.remainingAmount + debit), debit)
+            } else null
+            val record = stored ?: legacy
+            if (!journalOnly) record?.creditedStock(current)?.let { upsertInventoryLocked(db, it) }
+            val suppression = existing.externalRefId?.takeIf { existing.sourceKind.isFoodDerived }?.let {
+                PkFoodSuppression(it, BiohackStore.SUPPRESSION_REASON_USER_DELETED, System.currentTimeMillis() / 1_000L)
             }
+            val originalPayload = db.rawQuery("SELECT payload FROM $TABLE_DOSES WHERE id = ?", arrayOf(id)).use {
+                it.moveToFirst()
+                it.getString(0)
+            }
+            DoseCaptureLedger.put(db, (record ?: DoseCaptureRecord(existing, null, 0.0)).copy(
+                retirement = operationId, deletedDose = existing, deletedNotes = getDoseNotes(id), deletedRaw = originalPayload,
+                journalOnly = journalOnly, deletionSuppression = suppression,
+                previousSuppression = suppression?.let { owned -> listFoodSuppressions().find { it.externalRefId == owned.externalRefId } },
+            ))
+            if (suppression != null) suppressExternalRefLocked(db, suppression.externalRefId, suppression.reason, suppression.suppressedAtEpochSec)
             db.delete(TABLE_PK_DOSE_NOTES, "dose_id = ?", arrayOf(id))
             val removed = db.delete(TABLE_DOSES, "id = ?", arrayOf(id)) > 0
-            if (removed && existing != null && !existing.sourceKind.isFoodDerived) {
-                adjustInventoryForDoseLocked(db, existing, sign = +1.0)
-            }
             db.setTransactionSuccessful()
             removed
         } finally {
             db.endTransaction()
         }
         changed.also { if (it) BiohackMutationSignal.noteCommitted() }
+    }
+
+    override fun restoreDeletedDose(id: String, operationId: String): Boolean = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val record = DoseCaptureLedger.get(db, id)?.takeIf { it.retirement == operationId } ?: return@synchronized false
+            val dose = checkNotNull(record.deletedDose)
+            val debit = record.reappliedStock(getInventoryLocked(db, record.original.compoundId))
+            record.deletionSuppression?.let { owned ->
+                check(listFoodSuppressions().find { it.externalRefId == owned.externalRefId } == owned) {
+                    "This food dose has a newer removal."
+                }
+            }
+            db.insertOrThrow(TABLE_DOSES, null, doseContentValues(dose).apply { record.deletedRaw?.let { put("payload", it) } })
+            if (debit != null) upsertInventoryLocked(db, debit)
+            record.deletionSuppression?.let { owned ->
+                val removed = db.delete(TABLE_PK_FOOD_SUPPRESSIONS, "external_ref_id = ? AND reason = ? AND suppressed_at = ?",
+                    arrayOf(owned.externalRefId, owned.reason, owned.suppressedAtEpochSec.toString()))
+                if (removed > 0) record.previousSuppression?.let { before ->
+                    suppressExternalRefLocked(db, before.externalRefId, before.reason, before.suppressedAtEpochSec)
+                }
+            }
+            record.deletedNotes.forEach { db.insertOrThrow(TABLE_PK_DOSE_NOTES, null, doseNoteContentValues(it)) }
+            DoseCaptureLedger.put(db, record.copy(retirement = null, deletedDose = null, deletedNotes = emptyList(), deletedRaw = null, journalOnly = false, previousSuppression = null, deletionSuppression = null))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        BiohackMutationSignal.noteCommitted()
+        true
+    }
+    override fun capturedStock(id: String) = synchronized(lock) {
+        DoseCaptureLedger.get(helper.readableDatabase, id)?.stockEffect
+    }
+    override fun doseRetired(id: String) = synchronized(lock) { DoseCaptureLedger.get(helper.readableDatabase, id)?.retirement != null }
+    override fun saveRecovery(id: String, payload: String) {
+        synchronized(lock) {
+            helper.writableDatabase.replaceOrThrow("pk_intake_recovery", null, ContentValues().apply {
+                put("id", id)
+                put("payload", payload)
+            })
+        }
+    }
+    override fun deleteRecovery(id: String) { synchronized(lock) { helper.writableDatabase.delete("pk_intake_recovery", "id = ?", arrayOf(id)) } }
+    override fun recoveries(): Map<String, String> = synchronized(lock) {
+        helper.readableDatabase.rawQuery("SELECT id, payload FROM pk_intake_recovery ORDER BY id", null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+        }
     }
 
     override fun getDoseById(id: String): DoseEvent? = synchronized(lock) {
@@ -2579,9 +2864,10 @@ class SqliteBiohackStore(
         dayStartEpochSec: Long,
         dayEndEpochSec: Long,
         activeExternalRefs: Set<String>,
+        removedFoodIds: Set<String>?,
     ): Int = synchronized(lock) {
         val readDb = helper.readableDatabase
-        val orphanIds = mutableListOf<String>()
+        val orphanIds = mutableListOf<Pair<String, String?>>()
         readDb.rawQuery(
             "SELECT id, external_ref_id FROM $TABLE_DOSES " +
                 "WHERE takenAt >= ? AND takenAt <= ? AND source_kind LIKE 'FOOD_LOG_%' AND user_modified = 0",
@@ -2590,8 +2876,9 @@ class SqliteBiohackStore(
             while (c.moveToNext()) {
                 val rowId = c.getString(0)
                 val extRef = if (c.isNull(1)) null else c.getString(1)
-                if (extRef == null || extRef !in activeExternalRefs) {
-                    orphanIds.add(rowId)
+                if ((extRef == null || extRef !in activeExternalRefs) &&
+                    (removedFoodIds == null || foodSourceId(extRef) in removedFoodIds)) {
+                    orphanIds.add(rowId to extRef)
                 }
             }
         }
@@ -2600,9 +2887,15 @@ class SqliteBiohackStore(
         db.beginTransaction()
         val changed = try {
             var deleted = 0
-            for (rowId in orphanIds) {
-                db.delete(TABLE_PK_DOSE_NOTES, "dose_id = ?", arrayOf(rowId))
-                deleted += db.delete(TABLE_DOSES, "id = ?", arrayOf(rowId))
+            for ((rowId, ref) in orphanIds) {
+                // A vault import, edit or move can finish after the read and before this transaction.
+                val count = db.delete(TABLE_DOSES, "id = ? AND user_modified = 0 AND source_kind LIKE 'FOOD_LOG_%' " +
+                    "AND takenAt BETWEEN ? AND ? AND COALESCE(external_ref_id, '') = ? " +
+                    "AND NOT EXISTS (SELECT 1 FROM pk_intake_recovery WHERE id = ?)",
+                    arrayOf(rowId, dayStartEpochSec.toString(), dayEndEpochSec.toString(), ref.orEmpty(),
+                        PkFoodSyncEngine.UNRESOLVED + ref))
+                if (count > 0) db.delete(TABLE_PK_DOSE_NOTES, "dose_id = ?", arrayOf(rowId))
+                deleted += count
             }
             db.setTransactionSuccessful()
             deleted
@@ -2627,6 +2920,7 @@ class SqliteBiohackStore(
                     sourceKind = DoseSourceKind.SCHEDULE,
                     externalRefId = item.slotKey,
                 )
+                if (DoseCaptureLedger.get(db, normalized.id)?.let { !it.isUndoneSlot(item.slotKey) } == true) continue
                 val rowId = db.insertWithOnConflict(
                     TABLE_DOSES,
                     null,
@@ -2634,7 +2928,7 @@ class SqliteBiohackStore(
                     SQLiteDatabase.CONFLICT_IGNORE,
                 )
                 if (rowId != -1L) {
-                    adjustInventoryForDoseLocked(db, normalized, sign = -1.0)
+                    captureDoseLocked(db, normalized)
                     inserted++
                 }
             }
@@ -2739,6 +3033,23 @@ class SqliteBiohackStore(
 
     override fun listAllDoses(): List<DoseEvent> = synchronized(lock) {
         queryPayloads(TABLE_DOSES, "takenAt ASC, id ASC").map(BiohackJsonCodec::decodeDose)
+    }
+
+    override fun dosesWithExternalRefPrefix(prefix: String): List<DoseEvent> = synchronized(lock) {
+        require(prefix.isNotEmpty())
+        // [prefix, prefix with its last char + 1) on idx_doses_external_ref: every ref that starts with prefix.
+        val upper = prefix.dropLast(1) + (prefix.last() + 1)
+        val out = mutableListOf<DoseEvent>()
+        helper.readableDatabase.rawQuery(
+            "SELECT payload FROM $TABLE_DOSES WHERE external_ref_id >= ? AND external_ref_id < ? ORDER BY takenAt ASC, id ASC",
+            arrayOf(prefix, upper),
+        ).use { c ->
+            while (c.moveToNext()) out.add(BiohackJsonCodec.decodeDose(c.getString(0)))
+        }
+        out
+    }
+    override fun doseExportPayloads(): List<String> = synchronized(lock) {
+        queryPayloads(TABLE_DOSES, "takenAt ASC, id ASC")
     }
 
     override fun recentDoses(limit: Int): List<DoseEvent> = synchronized(lock) {
@@ -2945,6 +3256,13 @@ class SqliteBiohackStore(
         BiohackMutationSignal.noteCommitted()
     }
 
+    override fun restoreCompoundOverride(id: String, applied: PkCompoundOverride?, previous: PkCompoundOverride?) {
+        synchronized(lock) {
+            if (getCompoundOverride(id) == applied && applied != previous) {
+                if (previous == null) deleteCompoundOverride(id) else upsertCompoundOverride(previous)
+            }
+        }
+    }
     override fun deleteCompoundOverride(compoundId: String): Boolean = synchronized(lock) {
         val normId = BiohackStoreValidation.normalizeCompoundKey(compoundId)
         (helper.writableDatabase.delete(TABLE_PK_COMPOUND_OVERRIDES, "LOWER(compound_id) = ?", arrayOf(normId)) > 0).also { if (it) BiohackMutationSignal.noteCommitted() }
@@ -3042,19 +3360,19 @@ class SqliteBiohackStore(
         db.insertWithOnConflict(TABLE_PK_INVENTORY, null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    private fun adjustInventoryForDoseLocked(db: SQLiteDatabase, event: DoseEvent, sign: Double) {
-        val current = getInventoryLocked(db, event.compoundId) ?: return
-        val compoundPresets = listPresetsLocked(db, event.compoundId)
-        val delta = BiohackStoreValidation.computeInventoryDecrement(event, current, compoundPresets)
-        if (delta <= 0.0) return
-        val nextRemaining = (current.remainingAmount + sign * delta).coerceAtLeast(0.0)
-        upsertInventoryLocked(
-            db,
-            current.copy(
-                remainingAmount = nextRemaining,
-                updatedAtEpochSec = System.currentTimeMillis() / 1_000L,
-            ),
-        )
+    private fun captureDoseLocked(db: SQLiteDatabase, event: DoseEvent) {
+        val before = getInventoryLocked(db, event.compoundId)?.takeUnless { event.sourceKind.isFoodDerived }
+        val record = DoseCaptureRecord.atCapture(event, before, listPresetsLocked(db, event.compoundId))
+        DoseCaptureLedger.put(db, record)
+        if (before != null && record.applied > 0.0) {
+            upsertInventoryLocked(db, before.copy(remainingAmount = before.remainingAmount - record.applied))
+        }
+    }
+
+    private fun invalidateStock(db: SQLiteDatabase, id: String) {
+        DoseCaptureLedger.list(db, BiohackStoreValidation.normalizeCompoundKey(id))
+            .filter { it.stockBefore != null && !it.counterReplaced }
+            .forEach { DoseCaptureLedger.put(db, it.copy(counterReplaced = true)) }
     }
 
     override fun listInventory(): List<PkInventoryItem> = synchronized(lock) {
@@ -3078,6 +3396,7 @@ class SqliteBiohackStore(
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
+            if (getInventoryLocked(db, item.compoundId) != item) invalidateStock(db, item.compoundId)
             upsertInventoryLocked(db, item)
             db.setTransactionSuccessful()
         } finally {
@@ -3088,7 +3407,17 @@ class SqliteBiohackStore(
 
     override fun deleteInventory(compoundId: String): Boolean = synchronized(lock) {
         val normKey = BiohackStoreValidation.normalizeCompoundKey(compoundId)
-        (helper.writableDatabase.delete(TABLE_PK_INVENTORY, "LOWER(compound_id) = ?", arrayOf(normKey)) > 0).also { if (it) BiohackMutationSignal.noteCommitted() }
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        val removed = try {
+            invalidateStock(db, normKey)
+            val changed = db.delete(TABLE_PK_INVENTORY, "LOWER(compound_id) = ?", arrayOf(normKey)) > 0
+            db.setTransactionSuccessful()
+            changed
+        } finally {
+            db.endTransaction()
+        }
+        removed.also { if (it) BiohackMutationSignal.noteCommitted() }
     }
 
     override fun listTrials(): List<TrialRecord> = synchronized(lock) {
@@ -3196,6 +3525,9 @@ class SqliteBiohackStore(
             foodSuppressions = listFoodSuppressions(),
             presets = listPresets(),
             inventory = listInventory(),
+            recoveries = recoveries(),
+            capturePayloads = DoseCaptureLedger.list(helper.readableDatabase).map { it.json() },
+            rawDoses = queryPayloads(TABLE_DOSES, "id ASC").associateBy { JSONObject(it).getString("id") },
         )
     }
 
@@ -3206,6 +3538,18 @@ class SqliteBiohackStore(
             val db = helper.writableDatabase
             db.beginTransaction()
             try {
+                // The vault file wins: its doses, notes, supply and capture records replace what is on the phone.
+                val kept = parsed.captures.mapTo(HashSet()) { it.original.id }
+                parsed.doses.forEach { d -> if (d.id !in kept) db.delete("pk_dose_captures", "id = ?", arrayOf(d.id)) }
+                // A dose the file says was removed is removed here too, with its notes.
+                parsed.captures.filter { it.retirement != null }.forEach { r ->
+                    db.delete(TABLE_PK_DOSE_NOTES, "dose_id = ?", arrayOf(r.original.id))
+                    db.delete(TABLE_DOSES, "id = ?", arrayOf(r.original.id))
+                }
+                // Supply is the file's number: doses newer than the file must not give back more than they took.
+                parsed.inventory.forEach { invalidateStock(db, it.compoundId) }
+                // Pending actions are not imported: an Undo offer from another phone means nothing here.
+                parsed.captures.forEach { DoseCaptureLedger.put(db, it) }
                 parsed.stack.forEach { item ->
                     val values = ContentValues().apply {
                         put("id", item.id)
@@ -3214,16 +3558,9 @@ class SqliteBiohackStore(
                     db.insertWithOnConflict(TABLE_STACK, null, values, SQLiteDatabase.CONFLICT_REPLACE)
                 }
                 parsed.doses.forEach { event ->
-                    // If another row carries the same non-null external_ref_id under a different id,
-                    // replace it cleanly before upserting so the partial unique index never fails.
-                    if (!event.externalRefId.isNullOrBlank()) {
-                        db.delete(
-                            TABLE_DOSES,
-                            "external_ref_id = ? AND id <> ?",
-                            arrayOf(event.externalRefId, event.id),
-                        )
-                    }
-                    upsertDosePreservingNotesLocked(db, event)
+                    PkFoodSyncEngine.protectImportedSource(this, event)
+                    val values = doseContentValues(event).apply { put("payload", parsed.rawDoses.getValue(event.id)) }
+                    if (db.update(TABLE_DOSES, values, "id = ?", arrayOf(event.id)) == 0) db.insertOrThrow(TABLE_DOSES, null, values)
                 }
                 parsed.doseNotes.forEach { note ->
                     if (getDoseByIdLocked(db, note.doseId) != null) {
@@ -3392,6 +3729,8 @@ class SqliteBiohackStore(
         db.beginTransaction()
         try {
             listOf(
+                "pk_dose_captures",
+                "pk_intake_recovery",
                 TABLE_STACK,
                 TABLE_PK_DOSE_NOTES,
                 TABLE_DOSES,
@@ -3416,7 +3755,12 @@ class SqliteBiohackStore(
         BiohackMutationSignal.noteCommitted()
     }
 
-    override fun close() = helper.close()
+    internal fun <T> replaceDatabase(action: () -> T): T = synchronized(lock) {
+        helper.close()
+        action()
+    }
+
+    override fun close() = synchronized(lock) { helper.close() }
 
     private fun upsertPayload(table: String, id: String, payload: String) {
         val db = helper.writableDatabase
@@ -3448,6 +3792,7 @@ class SqliteBiohackStore(
             super.onOpen(db)
             if (!db.isReadOnly) {
                 ensureTwinStateTable(db)
+                backfillMissingDoseUtcOffsets(db)
             }
         }
 
@@ -3481,6 +3826,7 @@ class SqliteBiohackStore(
             createV2PkTablesAndIndexes(db)
             createV3PkTablesAndIndexes(db)
             createV4PkTablesAndIndexes(db)
+            DoseCaptureLedger.create(db)
             ensureTwinStateTable(db)
         }
 
@@ -3494,6 +3840,7 @@ class SqliteBiohackStore(
             if (oldVersion < 4) {
                 createV4PkTablesAndIndexes(db)
             }
+            if (oldVersion < 5) DoseCaptureLedger.create(db)
         }
 
         private fun createV4PkTablesAndIndexes(db: SQLiteDatabase) {
@@ -3716,7 +4063,7 @@ class SqliteBiohackStore(
 
     companion object {
         const val DEFAULT_DB_NAME = "goose_biohack.sqlite"
-        internal const val DB_VERSION = 4
+        internal const val DB_VERSION = 5
         private const val TABLE_STACK = "stack_items"
         private const val TABLE_DOSES = "dose_logs"
         private const val TABLE_TRIALS = "trials"
@@ -3744,6 +4091,41 @@ class SqliteBiohackStore(
                     ")",
             )
         }
+
+        internal fun backfillMissingDoseUtcOffsets(
+            db: SQLiteDatabase,
+            zone: ZoneId = ZoneId.systemDefault(),
+        ) {
+            val pending = mutableListOf<Pair<String, String>>()
+            db.rawQuery("SELECT id, takenAt, payload FROM $TABLE_DOSES", null).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    val takenAt = c.getLong(1)
+                    val obj = try {
+                        JSONObject(c.getString(2))
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    if (!obj.has("utcOffsetSeconds") || obj.isNull("utcOffsetSeconds")) {
+                        // Legacy backfill assumes the device is still in each dose's capture timezone at upgrade time.
+                        obj.put("utcOffsetSeconds", captureOffsetSeconds(takenAt, zone))
+                        pending.add(id to obj.toString())
+                    }
+                }
+            }
+            if (pending.isEmpty()) return
+            db.beginTransaction()
+            try {
+                val values = ContentValues(1)
+                for ((id, updatedPayload) in pending) {
+                    values.put("payload", updatedPayload)
+                    db.update(TABLE_DOSES, values, "id = ?", arrayOf(id))
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
     }
 }
 
@@ -3753,13 +4135,46 @@ class SqliteBiohackStore(
  */
 object BiohackStoreProvider {
     @Volatile
-    private var instance: BiohackStore? = null
+    private var instance: SqliteBiohackStore? = null
 
-    fun get(context: Context): BiohackStore = instance ?: synchronized(this) {
-        instance ?: SqliteBiohackStore(context.applicationContext).also { store ->
-            ensureDefaultStack(store)
-            instance = store
+    fun get(context: Context): BiohackStore {
+        val owner = context.applicationContext
+        instance?.takeIf { it.ownerContext === owner }?.let { return it }
+        return synchronized(this) {
+            instance?.takeIf { it.ownerContext === owner } ?: SqliteBiohackStore(owner).also { store ->
+                ensureDefaultStack(store)
+                instance?.close()
+                instance = store
+            }
         }
+    }
+
+    internal suspend fun saveDose(context: Context, dose: DoseEvent, editing: Boolean) = withContext(Dispatchers.IO) {
+        val store = get(context)
+        if (editing) store.updateDose(dose) else store.logDose(dose)
+    }
+
+    internal suspend fun deleteDose(context: Context, id: String, ticket: String, journalOnly: Boolean) =
+        withContext(Dispatchers.IO) {
+            check(get(context).deleteDoseForUndo(id, ticket, journalOnly)) { "The dose could not be deleted." }
+        }
+
+    internal suspend fun <T> changeJournal(context: Context, change: (BiohackStore) -> T): T =
+        withContext(Dispatchers.IO) { change(get(context)) }
+
+    internal suspend fun <T> readPendingRecovery(context: Context, read: (BiohackStore, CoroutineDispatcher) -> List<T>): List<T> =
+        withContext(Dispatchers.IO) {
+            val file = context.getDatabasePath(SqliteBiohackStore.DEFAULT_DB_NAME)
+            if (!file.isFile) return@withContext emptyList()
+            val pending = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.version >= 5 && db.rawQuery("SELECT 1 FROM pk_intake_recovery LIMIT 1", null).use { it.moveToFirst() }
+            }
+            if (pending) read(get(context), Dispatchers.IO) else emptyList()
+        }
+
+    internal fun <T> replaceMountedDatabase(action: () -> T): T = synchronized(this) {
+        val mounted = instance
+        if (mounted == null) action() else mounted.replaceDatabase(action)
     }
 
     fun ensureDefaultStack(store: BiohackStore) {
@@ -3776,6 +4191,10 @@ object BiohackStoreProvider {
     /**
      * Seeds strictly synthetic fixtures for Demo flavor exploration (zero real user rows).
      */
+    /** A seeded dose is kept only when its planned time has passed: one still ahead of the clock is dropped, never moved. */
+    internal fun demoDoseHasHappened(plannedEpochSec: Long, nowSec: Long = java.time.Instant.now().epochSecond): Boolean =
+        plannedEpochSec <= nowSec - 300L
+
     fun seedSyntheticDemoIfEmpty(store: BiohackStore, today: LocalDate) {
         ensureDefaultStack(store)
         val zone = ZoneId.systemDefault()
@@ -3939,22 +4358,22 @@ object BiohackStoreProvider {
         if (store.listBiomarkerPanels().isEmpty()) {
             val syntheticCsv = """
                 date,marker,value,unit,lab
-                2026-05-12,ApoB,104,mg/dL,Synthetic Baseline Panel
-                2026-05-12,hs-CRP,1.4,mg/L,Synthetic Baseline Panel
-                2026-05-12,Ferritin,82,ng/mL,Synthetic Baseline Panel
-                2026-05-12,Vitamin D,38,ng/mL,Synthetic Baseline Panel
-                2026-05-12,Free Testosterone,132,pg/mL,Synthetic Baseline Panel
-                2026-05-12,HbA1c,5.3,%,Synthetic Baseline Panel
-                2026-05-12,Omega-3 Index,6.2,%,Synthetic Baseline Panel
-                2026-05-12,AM Cortisol,15.8,ug/dL,Synthetic Baseline Panel
-                2026-10-20,ApoB,76,mg/dL,Synthetic Follow-Up Panel
-                2026-10-20,hs-CRP,0.4,mg/L,Synthetic Follow-Up Panel
-                2026-10-20,Ferritin,114,ng/mL,Synthetic Follow-Up Panel
-                2026-10-20,Vitamin D,64,ng/mL,Synthetic Follow-Up Panel
-                2026-10-20,Free Testosterone,156,pg/mL,Synthetic Follow-Up Panel
-                2026-10-20,HbA1c,5.0,%,Synthetic Follow-Up Panel
-                2026-10-20,Omega-3 Index,9.4,%,Synthetic Follow-Up Panel
-                2026-10-20,AM Cortisol,13.2,ug/dL,Synthetic Follow-Up Panel
+                2026-05-12,ApoB,104,mg/dL,Baseline panel
+                2026-05-12,hs-CRP,1.4,mg/L,Baseline panel
+                2026-05-12,Ferritin,82,ng/mL,Baseline panel
+                2026-05-12,Vitamin D,38,ng/mL,Baseline panel
+                2026-05-12,Free Testosterone,132,pg/mL,Baseline panel
+                2026-05-12,HbA1c,5.3,%,Baseline panel
+                2026-05-12,Omega-3 Index,6.2,%,Baseline panel
+                2026-05-12,AM Cortisol,15.8,ug/dL,Baseline panel
+                2026-10-20,ApoB,76,mg/dL,Follow-up panel
+                2026-10-20,hs-CRP,0.4,mg/L,Follow-up panel
+                2026-10-20,Ferritin,114,ng/mL,Follow-up panel
+                2026-10-20,Vitamin D,64,ng/mL,Follow-up panel
+                2026-10-20,Free Testosterone,156,pg/mL,Follow-up panel
+                2026-10-20,HbA1c,5.0,%,Follow-up panel
+                2026-10-20,Omega-3 Index,9.4,%,Follow-up panel
+                2026-10-20,AM Cortisol,13.2,ug/dL,Follow-up panel
             """.trimIndent()
             BiomarkerVault.parseCsv(syntheticCsv).forEach(store::saveBiomarkerPanel)
         }
@@ -3975,7 +4394,6 @@ object BiohackStoreProvider {
                     ),
                     route = Route.SUBCUTANEOUS,
                     formulation = Formulation.IMMEDIATE_RELEASE,
-                    note = "Synthetic demo titration schedule",
                 ),
             )
             // 4 weekly doses at 2.5 mg (weeks 1-4) + 2 weekly doses at 5.0 mg (weeks 5-6)
@@ -3996,41 +4414,40 @@ object BiohackStoreProvider {
                         formulation = Formulation.IMMEDIATE_RELEASE,
                         fedState = FedState.FASTED,
                         scheduleId = demoScheduleId,
-                        note = "Synthetic demo weekly dose",
                     ),
                 )
             }
             // Today synthetic caffeine (08:30 120 mg + 13:30 80 mg)
-            store.logDose(
+            val caffeineAmAt = today.atTime(8, 30).atZone(zone).toEpochSecond()
+            if (demoDoseHasHappened(caffeineAmAt)) store.logDose(
                 DoseEvent(
                     id = "demo_caffeine_am",
                     compoundId = "caffeine",
                     compoundName = "Caffeine",
                     doseMg = 120.0,
-                    takenAtEpochSec = today.atTime(8, 30).atZone(zone).toEpochSecond(),
+                    takenAtEpochSec = caffeineAmAt,
                     halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
                     doseAmount = 120.0,
                     doseUnit = DoseUnit.MG,
                     route = Route.ORAL,
                     formulation = Formulation.IMMEDIATE_RELEASE,
                     fedState = FedState.AUTO,
-                    note = "Synthetic demo espresso",
                 ),
             )
-            store.logDose(
+            val caffeinePmAt = today.atTime(13, 30).atZone(zone).toEpochSecond()
+            if (demoDoseHasHappened(caffeinePmAt)) store.logDose(
                 DoseEvent(
                     id = "demo_caffeine_pm",
                     compoundId = "caffeine",
                     compoundName = "Caffeine",
                     doseMg = 80.0,
-                    takenAtEpochSec = today.atTime(13, 30).atZone(zone).toEpochSecond(),
+                    takenAtEpochSec = caffeinePmAt,
                     halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
                     doseAmount = 80.0,
                     doseUnit = DoseUnit.MG,
                     route = Route.ORAL,
                     formulation = Formulation.IMMEDIATE_RELEASE,
                     fedState = FedState.AUTO,
-                    note = "Synthetic demo matcha",
                 ),
             )
             // Yesterday evening synthetic ethanol (1 US standard drink = 14 g)
@@ -4047,7 +4464,6 @@ object BiohackStoreProvider {
                     route = Route.ORAL,
                     formulation = Formulation.IMMEDIATE_RELEASE,
                     fedState = FedState.FED,
-                    note = "Synthetic demo standard drink",
                 ),
             )
         }

@@ -19,11 +19,11 @@ public enum FoodRepeat {
     /// The meal for the time of day `now`, if it is a habit and today has none of that kind yet. Snacks are never
     /// offered: they are too varied to call a habit. `history` holds the entries of the days before `today`.
     public static func suggestion(history: [FoodLogEntry], todayEntries: [FoodLogEntry], today: String, now: Date,
-                                  calendar: Calendar = .current) -> Suggestion? {
+                                  calendar: Calendar = HostTimeZone.calendar) -> Suggestion? {
         let kind = FoodLog.MealKind.around(now, calendar: calendar)
         guard kind != .snack,
               !FoodLog.meals(todayEntries, calendar: calendar).contains(where: { $0.kind == kind }),
-              let todayDate = WeightSeries.date(forDay: today),
+              let todayDate = HostTimeZone.noon(forDayKey: today, calendar: calendar),
               let start = calendar.date(byAdding: .day, value: -window, to: todayDate) else { return nil }
         let first = StoreReader.localDayKey(start)
         var seen: [[String]: (days: Set<String>, latest: (day: String, entries: [FoodLogEntry]))] = [:]

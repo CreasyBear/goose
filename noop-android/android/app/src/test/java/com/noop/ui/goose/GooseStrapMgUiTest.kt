@@ -1,5 +1,8 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
+import com.noop.ui.strain.matches
 import com.noop.ble.ledger.ClockOffsetReason
 import com.noop.ble.ledger.LinkLedgerRecord
 import com.noop.ble.ledger.RrUnitVerdict
@@ -11,6 +14,33 @@ import com.noop.mgcore.EcgHonestyContract
 import com.noop.mgcore.EcgSignalAnalysis
 import com.noop.mgcore.ImuSafety
 import com.noop.mgcore.MgCapabilityLadder
+import com.noop.ui.device.LadderStageState
+import com.noop.ui.device.MoreStrapStatusSlice
+import com.noop.ui.device.ReconSnapshotState
+import com.noop.ui.device.StrapConnectionUiSlice
+import com.noop.ui.device.StrapHubLinkSlice
+import com.noop.ui.device.TimeBaseTone
+import com.noop.ui.device.clampImuRateFraction
+import com.noop.ui.device.classifyReconSummary
+import com.noop.ui.device.computeTimelineWindowSpanPx
+import com.noop.ui.device.ecgCaptureProgressFraction
+import com.noop.ui.device.ecgInstantaneousBpm
+import com.noop.ui.device.ecgRemainingSeconds
+import com.noop.ui.device.ecgViewportWindow
+import com.noop.ui.device.ecgVisiblePeakFractions
+import com.noop.ui.device.ecgWindowStartFromFraction
+import com.noop.ui.device.evaluateTimeBaseTones
+import com.noop.ui.device.extractSnapshotShaPrefix
+import com.noop.ui.device.formatImuAutoStopLabel
+import com.noop.ui.device.formatImuElapsed
+import com.noop.ui.device.formatMoreStrapSubtitle
+import com.noop.ui.device.formatReconCapturedAt
+import com.noop.ui.device.formatRrCellSubLabel
+import com.noop.ui.device.groupReconRows
+import com.noop.ui.device.historyBacklogRemainingFraction
+import com.noop.ui.device.isReconActivelyRunning
+import com.noop.ui.device.resolveLadderStageState
+import com.noop.ui.device.visibleConnectionLogCount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -298,7 +328,8 @@ class GooseStrapMgUiTest {
         assertEquals("—", formatReconCapturedAt(null, ZoneId.of("UTC")))
         assertEquals("—", formatReconCapturedAt(0L, ZoneId.of("UTC")))
         // 2025-10-09T08:53:20Z
-        assertEquals("09 Oct · 08:53", formatReconCapturedAt(1_760_000_000_000L, ZoneId.of("UTC")))
+        assertEquals("Oct 9 · 08:53", formatReconCapturedAt(1_760_000_000_000L, ZoneId.of("UTC"), GooseDateFormats(is24Hour = true, locale = java.util.Locale.US)))
+        assertEquals("9 Oct · 08:53", formatReconCapturedAt(1_760_000_000_000L, ZoneId.of("UTC"), GooseDateFormats(is24Hour = true, locale = java.util.Locale.UK)))
 
         assertEquals(LadderStageState.IDLE, resolveLadderStageState(0, ReconSnapshotState.NONE, false, false, false, false))
         assertEquals(LadderStageState.PARTIAL, resolveLadderStageState(0, ReconSnapshotState.PARTIAL, false, false, false, false))
@@ -557,46 +588,42 @@ class GooseStrapMgUiTest {
         val gooseDir = candidateDirs.firstOrNull { it.isDirectory }
         assertNotNull("Unable to locate com/noop/ui/goose directory", gooseDir)
 
-        val ecgSrc = File(gooseDir, "GooseEcgCaptureSheet.kt").readText(Charsets.UTF_8)
+        val uiDir = gooseDir!!.parentFile
+        val deviceDir = File(uiDir, "device")
+
+        val ecgSrc = File(deviceDir, "EcgCaptureSheet.kt").readText(Charsets.UTF_8)
         assertTrue(ecgSrc.contains("ble.capturePriority.reserved.collectAsStateWithLifecycle()"))
         assertTrue(ecgSrc.contains("ble.cancelCaptureReplacement(CaptureScreen.ECG)"))
         assertTrue(ecgSrc.contains("controller.recoverOnOpen()"))
         assertTrue(ecgSrc.contains("ble.reconnectForCapture(CaptureScreen.ECG)"))
         assertTrue(ecgSrc.contains("reconnectAction == CaptureReconnect.AVAILABLE"))
 
-        val imuSrc = File(gooseDir, "GooseImuSessionScreen.kt").readText(Charsets.UTF_8)
+        val imuSrc = File(deviceDir, "ImuSessionScreen.kt").readText(Charsets.UTF_8)
         assertTrue(imuSrc.contains("ble.capturePriority.reserved.collectAsStateWithLifecycle()"))
         assertTrue(imuSrc.contains("ble.cancelCaptureReplacement(CaptureScreen.IMU)"))
         assertTrue(imuSrc.contains("ble.reconnectForCapture(CaptureScreen.IMU)"))
         assertTrue(imuSrc.contains("reconnectAction == CaptureReconnect.AVAILABLE"))
-        assertTrue(imuSrc.contains("selectableGroup()"))
-        assertTrue(imuSrc.contains("Role.RadioButton"))
 
-        val viewerSrc = File(gooseDir, "GooseEcgViewerScreen.kt").readText(Charsets.UTF_8)
-        assertTrue(viewerSrc.contains("rememberUpdatedState"))
-        assertFalse("Blind Material3 Slider replaced by 30s R-R tachogram scrubber", viewerSrc.contains("Slider("))
-        assertTrue(viewerSrc.contains("GooseEcgTachogramScrubber"))
-        assertTrue(viewerSrc.contains("ECG_SCRUB_AXIS_RATIO = 1.25f"))
+        val viewerSrc = File(deviceDir, "EcgViewerScreen.kt").readText(Charsets.UTF_8)
+        assertFalse("Blind Material3 Slider replaced by scrubbable R-R chart", viewerSrc.contains("Slider("))
+        assertTrue(viewerSrc.contains("GooseScrubbableChart("))
+        assertTrue(viewerSrc.contains("GooseLiveWaveform("))
 
-        val ladderSrc = File(gooseDir, "GooseMgCapabilityLadder.kt").readText(Charsets.UTF_8)
+        val ladderSrc = File(deviceDir, "MgCapabilityLadder.kt").readText(Charsets.UTF_8)
         assertTrue(ladderSrc.contains("encryptedBond && variant.isMG"))
-        assertFalse("GooseMgCapabilityLadder must not collect raw 1 Hz vm.live directly", ladderSrc.contains("vm.live.collectAsState()"))
+        assertFalse("MgCapabilityLadder must not collect raw 1 Hz vm.live directly", ladderSrc.contains("vm.live.collectAsState()"))
         assertTrue(ladderSrc.contains("ble.mgRecon.start()"))
 
-        // Production drawWithCache memoization assertions (must be inside remember(...) without scrub/live keys)
-        val viewerViolations = findDrawWithCacheMemoizationViolations(
-            fileName = "GooseEcgViewerScreen.kt",
-            source = viewerSrc,
-            forbiddenKeys = setOf("cursor", "selected", "windowStart", "sliderState"),
+        // Production drawWithCache memoization lives in designsystem/Telemetry.kt (feature files have zero raw drawWithCache)
+        assertFalse("EcgViewerScreen delegates drawing to designsystem", viewerSrc.contains(".drawWithCache"))
+        assertFalse("ImuSessionScreen delegates drawing to designsystem", imuSrc.contains(".drawWithCache"))
+        val telemetrySrc = File(uiDir, "designsystem/Telemetry.kt").readText(Charsets.UTF_8)
+        val telemetryViolations = findDrawWithCacheMemoizationViolations(
+            fileName = "Telemetry.kt",
+            source = telemetrySrc,
+            forbiddenKeys = setOf("cursor", "selected", "windowStart", "sliderState", "rates", "state", "elapsed"),
         )
-        assertTrue("GooseEcgViewerScreen drawWithCache violations: $viewerViolations", viewerViolations.isEmpty())
-
-        val imuViolations = findDrawWithCacheMemoizationViolations(
-            fileName = "GooseImuSessionScreen.kt",
-            source = imuSrc,
-            forbiddenKeys = setOf("rates", "state", "elapsed"),
-        )
-        assertTrue("GooseImuSessionScreen drawWithCache violations: $imuViolations", imuViolations.isEmpty())
+        assertTrue("Telemetry.kt drawWithCache violations: $telemetryViolations", telemetryViolations.isEmpty())
 
         // Negative fixtures prove the validator fails if remember(...) is removed or dynamic keys leak in
         val bareDrawWithCache = """

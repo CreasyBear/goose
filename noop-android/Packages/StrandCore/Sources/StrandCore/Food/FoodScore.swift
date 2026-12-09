@@ -54,8 +54,8 @@ public enum FoodScore {
     /// Nil when fewer than `minimumDays` of the `window` days ending on `lastDay` carry a log.
     /// `facts` maps a food id to what the entry itself does not say; BLS ids carry their group in the code.
     public static func week(entries: [FoodLogEntry], lastDay: String, facts: [String: FoodFacts] = [:],
-                            male: Bool?, calendar: Calendar = .current) -> Result? {
-        guard let end = WeightSeries.date(forDay: lastDay),
+                            male: Bool?, calendar: Calendar = HostTimeZone.calendar) -> Result? {
+        guard let end = HostTimeZone.noon(forDayKey: lastDay, calendar: calendar),
               let start = calendar.date(byAdding: .day, value: -(window - 1), to: end) else { return nil }
         let first = StoreReader.localDayKey(start)
         let week = entries.filter { $0.day >= first && $0.day <= lastDay }

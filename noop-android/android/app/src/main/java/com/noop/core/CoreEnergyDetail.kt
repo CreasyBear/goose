@@ -26,6 +26,23 @@ object CoreEnergyDetail {
         val intake: Map<String, Double> = emptyMap(), val usualTotal: Double? = null,
     )
 
+    data class DailyBurn(val day: String, val total: Double?, val active: Double?)
+
+    fun burns(context: Context, from: String, to: String, dismissedWorkouts: List<String>): List<DailyBurn> {
+        if (!CoreRuntime.available) return emptyList()
+        CoreUserInputs.ensure(context)
+        val profile = ProfileStore.from(context)
+        val args = JSONObject().withGoalProfile(profile).withGoalHostSettings(context).put("sex", profile.sex)
+            .put("lastSync", goalLastSync(context)).put("dismissedWorkouts", JSONArray(dismissedWorkouts))
+            .put("from", from).put("to", to)
+        val json = CoreRuntime.call("energy.burns", args.toString()) ?: return emptyList()
+        val rows = JSONObject(json).optJSONArray("burns") ?: return emptyList()
+        return (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            DailyBurn(row.getString("day"), CoreMath.optDouble(row, "total"), CoreMath.optDouble(row, "active"))
+        }
+    }
+
     fun read(context: Context, day: String?, comparison: String, dismissedWorkouts: List<String>): Detail? {
         if (!CoreRuntime.available) return null
         CoreUserInputs.ensure(context)
@@ -34,19 +51,6 @@ object CoreEnergyDetail {
             .put("lastSync", goalLastSync(context)).put("dismissedWorkouts", JSONArray(dismissedWorkouts))
             .put("day", day ?: "").put("comparison", comparison)
         return parse(CoreRuntime.call("energy.detail", args.toString()) ?: return null)
-    }
-
-    /** Today's summary for the Today card; null without a profile or a figure. */
-    fun today(context: Context, dismissedWorkouts: List<String>): Summary? {
-        if (!CoreRuntime.available) return null
-        CoreUserInputs.ensure(context)
-        val profile = ProfileStore.from(context)
-        val args = JSONObject().withGoalProfile(profile).withGoalHostSettings(context).put("sex", profile.sex)
-            .put("lastSync", goalLastSync(context)).put("dismissedWorkouts", JSONArray(dismissedWorkouts))
-        val json = CoreRuntime.call("energy.today", args.toString()) ?: return null
-        if (json == "null") return null
-        return parse(JSONObject().put("today", "").put("day", "").put("summaries", JSONArray())
-                         .put("selected", JSONObject(json)).toString())?.selected
     }
 
     internal fun parse(json: String): Detail? {

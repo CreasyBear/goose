@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.math.roundToInt
 
 /**
  * The "logical day" key the dashboard treats as Today.
@@ -169,3 +170,19 @@ internal const val LOGICAL_DAY_ROLLOVER_HOUR: Int = 4
 
 /** Exposed for symmetry / call-site readability (start of the rollover window). */
 internal val LOGICAL_DAY_ROLLOVER_TIME: LocalTime = LocalTime.of(LOGICAL_DAY_ROLLOVER_HOUR, 0)
+
+/** "6h 42m" from a minutes count, matching CoupledView.hoursMinutes. */
+internal fun hoursMinutes(minutes: Double): String {
+    val total = minutes.roundToInt().coerceAtLeast(0)
+    return "${total / 60}h ${total % 60}m"
+}
+
+/** Pure recovery->optimal-strain band (low to high on 0-21 scale), or null when recovery is unknown. */
+internal fun optimalStrainRange(recovery: Double?): Pair<Int, Int>? {
+    val r = recovery ?: return null
+    return when {
+        r >= 67 -> 14 to 18
+        r >= 34 -> 10 to 14
+        else -> 4 to 10
+    }
+}

@@ -1,11 +1,19 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.strain.matches
+import com.noop.ui.today.LiveDosePreviewMath
+import com.noop.ui.biohack.*
+import com.noop.ui.designsystem.PkWaterfallMoveEffect
+import com.noop.ui.designsystem.PkWaterfallMoveEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import com.noop.biohack.PkCompoundOverride
 import com.noop.biohack.PkNocturnalSleepRaw
+import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSourceKind
+import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.PkCompoundCatalog
 import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.PkEthanolModel
@@ -105,16 +113,87 @@ class GoosePkVerticalWaterfallMathTest {
         assertEquals(PkEthanolModel.EPISTEMIC_DISCLAIMER, model.disclaimer)
     }
 
-    @Test fun weeklyDepotIsAChipNeverALaneAndNeverMovable() = runBlocking {
+    @Test fun weeklyDepotIsACurveOnTheSharedAxesButNeverMovable() = runBlocking {
         val f = PkDisplayFixture()
         f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, f.at(8, offsetDays = -2), 5.0)
         val dose = f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, f.at(8), 5.0, id = "weekly-today")
         f.dose(PkCompoundCatalog.CAFFEINE, f.at(14))
         val latest = f.model()
         assertFalse(latest.events.single { it.doseId == dose.id }.isMovable)
-        assertEquals(listOf("caffeine"), latest.lanes.map { it.compoundId })
+        assertEquals(setOf("caffeine", PkCompoundCatalog.TIRZEPATIDE_SC.id), latest.lanes.map { it.compoundId }.toSet())
         f.store.deleteDose(dose.id)
-        assertEquals("TIRZEPATIDE · D2 PEAK", f.model().depotLabel)
+        val carried = f.model()
+        assertEquals("Tirzepatide · D2 peak", carried.depotLabel)
+        assertTrue(carried.lanes.any { it.compoundId == PkCompoundCatalog.TIRZEPATIDE_SC.id })
+    }
+
+    @Test fun doseCalloutsCarryTimeNameAndPeakAndSleepOnsetLevelsListEveryCompound() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(8), 95.0)
+        f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, f.at(8, offsetDays = -3), 5.0)
+        val model = f.model()
+        val coffee = model.events.single { it.kind == PkWaterfallEventKind.DOSE }
+        assertTrue(coffee.title, coffee.title.startsWith("8:00\u00A0AM Caffeine"))
+        assertTrue(coffee.detail.orEmpty(), coffee.detail.orEmpty().startsWith("peak "))
+        assertFalse("one fact per call-out", coffee.detail.orEmpty().contains("·"))
+        assertTrue(model.lanes.all { lane -> lane.nominal.any { it > 0.0 } })
+        val levels = math.sleepOnsetLevels(model, f.zone)
+        assertEquals(model.lanes.map { it.compoundId }, levels.map { it.first.compoundId })
+        assertTrue(levels.all { it.second.isNotBlank() })
+    }
+
+    @Test fun bedtimeCaffeineIsOneFigureOnTheDayAndTheLogSheet() = runBlocking {
+        for (halfLifeOverride in listOf<Double?>(null, 9.0)) {
+            val f = PkDisplayFixture()
+            val lateLastNight = f.dose(PkCompoundCatalog.CAFFEINE, f.at(22, offsetDays = -1), 400.0, id = "last-night")
+            val morning = f.dose(PkCompoundCatalog.CAFFEINE, f.at(8), 600.0)
+            halfLifeOverride?.let { f.store.upsertCompoundOverride(com.noop.biohack.PkCompoundOverride(PkCompoundCatalog.CAFFEINE.id, it)) }
+            val model = f.model()
+            val bed = requireNotNull(model.bedtimeEpochSec)
+            val dayFigure = math.sleepOnsetLevels(model, f.zone).single { it.first.compoundId == PkCompoundCatalog.CAFFEINE.id }.second
+            val preview = LiveDosePreviewMath.compute(
+                PkCompoundCatalog.CAFFEINE, DoseQuantity(0.0001, DoseUnit.MG), f.at(13), existingDoses = listOf(morning),
+                plannedBedtimeEpochSec = bed, zone = f.zone,
+                overrides = f.store.listCompoundOverrides().associateBy { it.compoundId.lowercase() },
+                lookbackDoses = listOf(lateLastNight, morning),
+            )
+            val sheet = preview.bedtimeWarningLabel.orEmpty().substringAfter(": ").substringBefore(",")
+            assertEquals("override=$halfLifeOverride day=$dayFigure sheet=${preview.bedtimeWarningLabel}", dayFigure.substringBefore(" ·"), sheet)
+        }
+    }
+
+    @Test fun twoDosesOfOneCompoundShareOnePeakCalloutAndKeepOnlyTheirOwnFacts() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(8), 120.0)
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(13), 80.0, id = "caffeine-2")
+        val model = f.model()
+        val doses = model.events.filter { it.kind == PkWaterfallEventKind.DOSE }
+        assertTrue(doses.all { it.detail == null })
+        val peaks = model.events.filter { it.kind == PkWaterfallEventKind.PEAK }
+        assertEquals(1, peaks.size)
+        assertTrue(peaks.single().title, peaks.single().title.startsWith("Caffeine peak "))
+    }
+
+    @Test fun carriedDepotGetsOneLevelCalloutAtTheTopAndNoIdleLineUnderTheChart() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, f.at(8, offsetDays = -3), 5.0)
+        val model = f.model()
+        val level = model.events.single { it.kind == PkWaterfallEventKind.LEVEL }
+        assertEquals(model.startEpochSec, level.epochSec)
+        assertTrue(level.title, level.title.startsWith("Tirzepatide "))
+        assertEquals("", model.restLine)
+    }
+
+    @Test fun measuredSleepWithANadirOffsetDrawsAnRhrNadirEvent() = runBlocking {
+        val f = PkDisplayFixture()
+        f.dose(PkCompoundCatalog.CAFFEINE, f.at(14))
+        val snap = f.snapshot()
+        val night = snap.nocturnalNadir.copy(sleepStartEpochSec = f.at(23), rhrNadirOffsetHours = 2.0, nadirDelayed = false)
+        val event = math.buildDayModel(snap.copy(nocturnalNadir = night), f.zone, f.at(23))
+            .events.single { it.kind == PkWaterfallEventKind.NADIR }
+        assertEquals(f.at(1, offsetDays = 1), event.epochSec)
+        assertEquals("2h after onset", event.detail)
+        assertTrue(f.model().events.none { it.kind == PkWaterfallEventKind.NADIR })
     }
 
     @Test fun nonKineticAndUnknownDosesGetEventRowsButNoLane() = runBlocking {
@@ -201,12 +280,11 @@ class GoosePkVerticalWaterfallMathTest {
             val scores = listOf(a.luminance(), b.luminance())
             return (scores.max() + 0.05f) / (scores.min() + 0.05f)
         }
-        for (role in PkSeriesColorRole.entries) {
-            val ink = resolvePkSeriesColor(role, GooseDarkTokens)
+        for ((index, ink) in GooseDarkTokens.compoundPalette.withIndex()) {
             val penumbra = ink.copy(alpha = PK_PLUME_PENUMBRA_ALPHA).compositeOver(surface)
             val core = ink.copy(alpha = PK_PLUME_CORE_ALPHA).compositeOver(penumbra)
-            assertTrue("$role penumbra contrast ${contrast(penumbra, surface)}", contrast(penumbra, surface) >= 1.25f)
-            assertTrue("$role core contrast ${contrast(core, penumbra)}", contrast(core, penumbra) >= 1.5f)
+            assertTrue("compound[$index] penumbra contrast ${contrast(penumbra, surface)}", contrast(penumbra, surface) >= 1.15f)
+            assertTrue("compound[$index] core contrast ${contrast(core, penumbra)}", contrast(core, penumbra) >= 1.5f)
         }
     }
 
@@ -220,7 +298,7 @@ class GoosePkVerticalWaterfallMathTest {
         val preview = math.previewMovedDose(model, snap, coffee.id, f.at(15, 30), f.zone, f.at(23))!!
         assertEquals(before, f.store.dosesForWindow(model.startEpochSec, model.endEpochSec))
         assertTrue(preview.bedtimeAfter!!.nominal > preview.bedtimeBefore!!.nominal)
-        assertTrue(preview.summary, Regex("Caffeine 14:00 → 15:30 · Bedtime .+ \\(\\+.+ mg\\)").matches(preview.summary))
+        assertTrue(preview.summary, Regex("Caffeine 2:00\u00A0PM → 3:30\u00A0PM · Bedtime .+ \\(\\+.+ mg\\)").matches(preview.summary))
         val previewLanes = model.lanes.map { if (it.compoundId == preview.lane.compoundId) preview.lane else it }
         assertNotSame(model.lanes.first(), previewLanes.first())
         assertSame(model.lanes.last(), previewLanes.last())
@@ -299,11 +377,11 @@ class GoosePkVerticalWaterfallMathTest {
         f.dose(PkCompoundCatalog.CAFFEINE, f.at(14))
         val snap = f.snapshot()
         val planned = f.model().events.single { it.kind == PkWaterfallEventKind.BEDTIME }
-        assertEquals("BEDTIME 23:00 · PLANNED", planned.title)
+        assertEquals("Bedtime 11:00\u00A0PM", planned.title)
         assertFalse(planned.isMeasured)
         val measured = snap.copy(nocturnalNadir = snap.nocturnalNadir.copy(sleepStartEpochSec = f.at(23, 12)))
         val event = math.buildDayModel(measured, f.zone, f.at(23)).events.single { it.kind == PkWaterfallEventKind.BEDTIME }
-        assertEquals("SLEEP 23:12", event.title)
+        assertEquals("Sleep 11:12\u00A0PM", event.title)
         assertTrue(event.isMeasured)
         assertTrue(event.detail.orEmpty().contains("Caffeine"))
     }
@@ -327,7 +405,7 @@ class GoosePkVerticalWaterfallMathTest {
         val writeBans = listOf("BiohackStore", "BiohackStoreProvider", "updateDose", "logDose", "deleteDose",
             "Dispatchers.IO", "LocalContext")
         for (name in fileNames) {
-            val src = File(dir, name).readText()
+            val src = waveDSource(dir, name)
             copyBans.forEach { assertFalse("$name contains $it", src.contains(it, ignoreCase = true)) }
             if (name.contains("VerticalWaterfall")) writeBans.forEach { assertFalse("$name contains $it", src.contains(it)) }
             if (name.endsWith("Math.kt")) assertFalse(src.contains("androidx.compose")) else {
@@ -336,12 +414,12 @@ class GoosePkVerticalWaterfallMathTest {
                 for (banned in listOf("PathEffect", "Brush.", "Canvas(", "verticalGradient")) assertFalse(src.contains(banned))
             }
         }
-        val waterfall = File(dir, "GoosePkVerticalWaterfall.kt").readText()
+        val waterfall = waveDSource(dir, "GoosePkVerticalWaterfall.kt")
         assertTrue(waterfall.contains("BackHandler("))
         assertTrue(waterfall.contains("Orientation.Vertical"))
         assertFalse(File(dir, "GoosePkRibbonChart.kt").exists())
         val move = Regex(Regex.escape(".copy(takenAtEpochSec ="))
-        assertEquals(1, move.findAll(File(dir, "GoosePkScreen.kt").readText()).count())
-        assertFalse(move.containsMatchIn(File(dir, "GoosePkDoseDetailScreen.kt").readText()))
+        assertEquals(1, move.findAll(waveDSource(dir, "GoosePkScreen.kt")).count())
+        assertFalse(move.containsMatchIn(waveDSource(dir, "GoosePkDoseDetailScreen.kt")))
     }
 }

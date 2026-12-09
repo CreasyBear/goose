@@ -98,14 +98,14 @@ public enum DietAdjust {
         guard plan.steering != .manual else { return hold(.manualSteering) }
         // A break week eats the burn on purpose; judging its trend against the deficit would cut calories wrongly.
         guard phase != .dietBreak else { return hold(.dietBreak) }
-        guard let todayDate = WeightSeries.date(forDay: today), let start = WeightSeries.date(forDay: plan.startDay),
+        guard let todayDate = HostTimeZone.noon(forDayKey: today), let start = HostTimeZone.noon(forDayKey: plan.startDay),
               todayDate.timeIntervalSince(start) >= 14 * 86_400 else { return hold(.tooEarly) }
-        if let last = plan.lastAdjustedDay.flatMap(WeightSeries.date(forDay:)), todayDate.timeIntervalSince(last) < 7 * 86_400 {
+        if let last = plan.lastAdjustedDay.flatMap { HostTimeZone.noon(forDayKey: $0) }, todayDate.timeIntervalSince(last) < 7 * 86_400 {
             return hold(.notAWeekYet)
         }
         guard loggedDays >= 5 else { return hold(.fewLoggedDays) }
         let lastWeek = weighIns.filter { w in
-            WeightSeries.date(forDay: w.day).map { todayDate.timeIntervalSince($0) < 7 * 86_400 } ?? false
+            HostTimeZone.noon(forDayKey: w.day).map { todayDate.timeIntervalSince($0) < 7 * 86_400 } ?? false
         }
         guard lastWeek.count >= 3, weighIns.count >= 5, let trend = slopePerWeek(weighIns) else { return hold(.fewWeighIns) }
         // Recomposition and holding (also after the goal is reached) keep the weight in a band (0 ± 0.25 % a week)
@@ -125,7 +125,7 @@ public enum DietAdjust {
 
     /// Least-squares slope of the weigh-ins, in kilograms a week: the trend, never one reading.
     public static func slopePerWeek(_ points: [(day: String, kg: Double)]) -> Double? {
-        let xy = points.compactMap { p in WeightSeries.date(forDay: p.day).map { ($0.timeIntervalSince1970 / 86_400, p.kg) } }
+        let xy = points.compactMap { p in HostTimeZone.noon(forDayKey: p.day).map { ($0.timeIntervalSince1970 / 86_400, p.kg) } }
         guard xy.count >= 2 else { return nil }
         let mx = xy.map(\.0).reduce(0, +) / Double(xy.count), my = xy.map(\.1).reduce(0, +) / Double(xy.count)
         let sxx = xy.reduce(0) { $0 + ($1.0 - mx) * ($1.0 - mx) }

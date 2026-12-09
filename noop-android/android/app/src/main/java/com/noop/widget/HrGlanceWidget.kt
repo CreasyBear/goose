@@ -14,7 +14,6 @@ import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalGlanceId
 import androidx.glance.LocalSize
-import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.cornerRadius
@@ -39,7 +38,6 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
-import com.noop.ui.MainActivity
 import com.noop.ui.uiString
 import java.text.DateFormat
 import java.util.Date
@@ -48,7 +46,7 @@ import java.util.Date
  * Home-screen widget: the live heart rate with the last [HrTrace.WINDOW_SEC] drawn as a trace (#1957).
  *
  * Renders purely from the [WidgetSnapshotStore] snapshot, like its siblings — no BLE, no DB — so it
- * costs nothing and survives process death. Tapping opens the app.
+ * costs nothing and survives process death. Tapping opens Live HR.
  *
  * The trace is an IMAGE because Glance compiles to RemoteViews, which cannot draw. [HrTrace] decides
  * where the ink goes and [HrTraceRenderer] puts it on a Bitmap; the labels around it stay Glance `Text`
@@ -60,9 +58,11 @@ import java.util.Date
 class HrGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snap = runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot())
         val dark = WidgetTheme.isDark(context)
-        provideContent { HrWidgetContent(snap, dark) }
+        provideContent {
+            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
+            HrWidgetContent(snap, dark)
+        }
     }
 
     /** Same defence as [NoopGlanceWidget.onCompositionError]: swap Glance's built-in error layout for
@@ -130,7 +130,7 @@ private fun HrWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .background(hrSurface(dark))
             .cornerRadius(16.dp)
             .padding(14.dp)
-            .clickable(actionStartActivity<MainActivity>()),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.liveHr)),
     ) {
         Row(verticalAlignment = Alignment.Vertical.CenterVertically) {
             // The notification heart, reused. It is authored as a solid alpha mask for exactly this kind

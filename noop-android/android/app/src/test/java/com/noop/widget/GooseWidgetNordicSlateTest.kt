@@ -2,6 +2,7 @@ package com.noop.widget
 
 import android.app.Application
 import android.content.res.Configuration
+import androidx.compose.ui.graphics.Color
 import com.noop.prefs.NoopPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,7 +80,14 @@ class GooseWidgetNordicSlateTest {
         }
 
         val widgetThemeText = File(widgetKtDir, "WidgetTheme.kt").readText(Charsets.UTF_8)
-        assertTrue("WidgetTheme must define Nordic Slate card surface 0xFF1C232E", widgetThemeText.contains("0xFF1C232E", ignoreCase = true))
+        assertTrue("WidgetTheme must define Optical Obsidian OLED void card surface 0xFF030406", widgetThemeText.contains("0xFF030406", ignoreCase = true))
+        assertTrue("WidgetTheme must define OLED track surface 0xFF141820", widgetThemeText.contains("0xFF141820", ignoreCase = true))
+        assertTrue("WidgetTheme must define GooseDarkTokens primary text 0xFFECEFF3", widgetThemeText.contains("0xFFECEFF3", ignoreCase = true))
+        assertTrue("WidgetTheme must define GooseDarkTokens secondary text 0xFFADB1B9", widgetThemeText.contains("0xFFADB1B9", ignoreCase = true))
+        assertEquals(Color(0xFF030406), WidgetTheme.surfaceColor(true))
+        assertEquals(Color(0xFF141820), WidgetTheme.trackColor(true))
+        assertEquals(Color(0xFFECEFF3), WidgetTheme.textPrimaryColor(true))
+        assertEquals(Color(0xFFADB1B9), WidgetTheme.textSecondaryColor(true))
 
         for (widgetFile in listOf("CoachBriefGlanceWidget.kt", "GoalsGlanceWidget.kt")) {
             val src = File(widgetKtDir, widgetFile).readText(Charsets.UTF_8)

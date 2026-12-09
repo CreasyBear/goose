@@ -8,6 +8,27 @@ import WhoopStore
 /// comparison falls back to what the store can honestly show.
 @MainActor
 final class CoreEnergyDetailTests: XCTestCase {
+    func testBurnWindowMatchesTheFinishedDayAndSkipsAMissingDay() async throws {
+        let store = try await WhoopStore.inMemory()
+        let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
+        let settings = CoreGoalEnergy.settings(["sex": "male", "energyProfile":
+            ["weightKg": 80.0, "heightCm": 180.0, "age": 40.0, "maxHR": 185.0]])
+        _ = try await store.upsertAppleDaily([
+            AppleDaily(day: "2026-10-02", steps: nil, activeKcal: 430, basalKcal: 1670, vo2max: nil,
+                       avgHr: nil, maxHr: nil, walkingHr: nil, weightKg: nil)
+        ], deviceId: MetricResolver.appleHealthSource)
+        let now = try XCTUnwrap(WeightSeries.date(forDay: "2026-10-12"))
+        let detail = await CoreEnergyDetail.read(reader: reader, settings: settings, day: "2026-10-02",
+                                                 comparison: "previousDay", now: now)
+        let burns = await CoreEnergyDetail.burns(reader: reader, settings: settings,
+                                                from: "2026-10-01", to: "2026-10-02", now: now)
+        XCTAssertEqual(burns.map(\.day), ["2026-10-02"])
+        XCTAssertEqual(burns.first?.total, 2100)
+        XCTAssertEqual(burns.first?.active, 430)
+        XCTAssertEqual(burns.first?.total, detail.selected?.total)
+        XCTAssertEqual(burns.first?.active, detail.selected?.active)
+    }
+
     func testADayWithoutBucketsHasNoCurveAndSaysWhyTheComparisonIsMissing() async throws {
         let store = try await WhoopStore.inMemory()
         let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])

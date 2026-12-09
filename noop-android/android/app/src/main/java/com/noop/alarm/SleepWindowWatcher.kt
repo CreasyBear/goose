@@ -54,6 +54,18 @@ class SleepWindowWatcher(
         fired = false
     }
 
+    /** Fold a pre-window reading into the trough without being able to fire: the trough is set before the window opens. */
+    fun observe(bpm: Int) {
+        if (bpm <= 0) return
+        sampleCount++
+        if (bpm <= troughCeilingBpm && bpm < troughBpm) troughBpm = bpm
+    }
+
+    /** Let the detector fire again after a motion veto; the trough it learned is kept. */
+    fun rearm() {
+        fired = false
+    }
+
     /**
      * Feed one smoothed HR reading. Returns true exactly once — when the reading first looks like a
      * lighter phase inside the window — so the caller advances the alarm a single time. All later

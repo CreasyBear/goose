@@ -13,7 +13,7 @@ final class CoreTodayStatusTests: XCTestCase {
 
     func testTheDemoDaysGiveAVerdictAndTheStatusRoundTrips() async throws {
         let store = try await WhoopStore.inMemory()
-        _ = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop")
+        _ = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop", now: try XCTUnwrap(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())))
         let r = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
         let first = await CoreTodayStatus.read(reader: r, maxHR: 190, sex: "male", dismissedWorkoutSpans: [])
         XCTAssertNotEqual(first.level, "insufficient", "six weeks of scored days are enough for a verdict")

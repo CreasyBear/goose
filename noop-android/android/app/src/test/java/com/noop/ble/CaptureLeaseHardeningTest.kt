@@ -59,7 +59,7 @@ class CaptureLeaseHardeningTest {
     }
 
     private fun await(predicate: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
         while (!predicate() && System.nanoTime() < end) { main.idle(); Thread.sleep(5) }
         assertTrue(predicate())
     }

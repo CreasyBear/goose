@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
+import com.noop.ui.StrapDrainReadout
+import com.noop.ui.StrapIdentityCell
+import com.noop.ui.strain.matches
 import com.noop.analytics.BatteryEstimator
 import com.noop.ble.ledger.LinkLedgerRecord
 import com.noop.data.BatteryProvenance
@@ -31,7 +36,7 @@ class GooseStrapDrainReadoutTest {
             ratedHours = BatteryEstimator.ratedLifeHoursWhoop5,
             nowMs = 1_736_000_000_000L,
         )
-        assertEquals(StrapIdentityCell("UNKNOWN", "—"), out.source)
+        assertEquals(StrapIdentityCell("—", "—"), out.source)
         assertEquals(StrapIdentityCell("—", "—"), out.live)
         assertEquals(StrapIdentityCell("—", "—"), out.passive)
         assertNoProse(out)

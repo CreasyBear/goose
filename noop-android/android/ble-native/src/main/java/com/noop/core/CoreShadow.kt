@@ -61,7 +61,14 @@ internal object CoreShadow {
 
     private val revision = MutableStateFlow(0L)
     val dataRevision = revision.asStateFlow()
-    fun noteDataChanged() { revision.update { it + 1 } }
+    private val storeRevisionFlow = MutableStateFlow(0L)
+    /** F3: moves with [dataRevision] except on a dose-journal write, which changes nothing the core stores. */
+    val storeRevision = storeRevisionFlow.asStateFlow()
+    fun noteDataChanged() {
+        revision.update { it + 1 }
+        storeRevisionFlow.update { it + 1 }
+    }
+    fun noteDoseJournalChanged() { revision.update { it + 1 } }
 
     internal fun hashRegisteredSources(ids: List<String>): String {
         val digest = MessageDigest.getInstance("SHA-256")

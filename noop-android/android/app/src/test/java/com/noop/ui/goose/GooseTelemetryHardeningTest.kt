@@ -1,5 +1,12 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.today.TodayHeroCommitToken
+import com.noop.ui.today.runWaveformPhaseLoopWhenStarted
+import com.noop.ui.trends.ioDispatcher
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
+import com.noop.prefs.TemperatureUnit
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -19,7 +26,15 @@ import com.noop.ecg.EcgClinicalPdfRenderer
 import com.noop.mg.ecg.EcgPdfStripLayout
 import com.noop.mg.ecg.EcgStripComparison
 import com.noop.ui.AppViewModel
-import com.noop.ui.reloadActivitySuggestionsWhenStarted
+import com.noop.ui.device.EcgStripSnapshotCache
+import com.noop.ui.device.compareCachedStripsOffMain
+import com.noop.ui.device.computeEcgAmplitudeBounds
+import com.noop.ui.device.computeEcgContextQueryBounds
+import com.noop.ui.device.mapEcgSampleYFraction
+import com.noop.ui.device.partitionEcgSampleRuns
+import com.noop.ui.device.resolveAllEcgStripContextChips
+import com.noop.ui.device.runWithDetachedEcgDetail
+import com.noop.ui.device.reloadActivitySuggestionsWhenStarted
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,6 +69,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.exp
+import com.noop.ui.sleep.runPeriodicClockWhenStarted
+import com.noop.ui.today.shouldRunTodaySecondaryStage
 
 /**
  * Adversarial regression suite for Carbon Hardening Lane 2 (`feat/rc-h13-5-harden-telemetry`):
@@ -645,6 +662,7 @@ class GooseTelemetryHardeningTest {
             journalByDay = mapOf("2025-10-10" to listOf(JournalEntry("strap-1", "2025-10-10", "Had caffeine?", true))),
             pinnedBaselineId = "midnight-ecg",
             zoneId = utc,
+            temp = TemperatureUnit.CELSIUS,
         )
         val chips = chipsById["midnight-ecg"].orEmpty()
         assertTrue("Expected Post-Rowing chip across midnight boundary: $chips", chips.any { it.startsWith("Post-Rowing") })

@@ -55,6 +55,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# The goose logo the app icons are traced from (tools/build_goose_brand_icons.py).
+!/assets_src/brand/*.png
+
 # The donor app and the relay need resource, image and data-like files.
 !/noop-android/**/*.xml
 !/noop-android/**/*.png

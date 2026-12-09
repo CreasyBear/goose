@@ -34,10 +34,11 @@ import com.noop.biohack.twin.PondLandmarkId
 import com.noop.biohack.twin.QuipPortal
 import com.noop.biohack.twin.TwinMachineMemory
 import com.noop.prefs.NoopPrefs
+import com.noop.ui.GooseLandscapeBlocker
 import com.noop.ui.MainActivity
-import com.noop.ui.goose.GooseLandscapeBlocker
-import com.noop.ui.goose.GooseTheme
-import com.noop.ui.goose.RegisterGooseLandscapeBlocker
+import com.noop.ui.RegisterGooseLandscapeBlocker
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.twin.*
 import java.io.File
 import java.time.LocalDate
 import org.junit.After

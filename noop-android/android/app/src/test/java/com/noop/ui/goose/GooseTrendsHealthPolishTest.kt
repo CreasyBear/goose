@@ -1,11 +1,16 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.recovery.VitalRangeMath
+import com.noop.ui.trends.GooseMetricKey
 import com.noop.analytics.Baselines
 import com.noop.analytics.VitalBands
 import com.noop.ui.Vital
 import com.noop.ui.VitalDirection
 import com.noop.ui.VitalMetricKind
 import com.noop.ui.classifyVitalDirection
+import com.noop.ui.trends.formatTrendsWindowCaption
+import com.noop.ui.trends.resolveHealthMonitorVitalDisplay
 import com.noop.vitals.Spo2HonestyGuard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,7 +36,7 @@ class GooseTrendsHealthPolishTest {
 
         // Warmup (< 14 prior nights): falls back to canonical HealthVitalsLogic population band (40..60 bpm)
         val warmHistory = (0 until 8).map { i -> start.plusDays(i.toLong()) to (54.0 + (i % 3)) }
-        val warmBullet = GooseVitalRangeMath.evaluateBulletForDay(
+        val warmBullet = VitalRangeMath.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = warmHistory,
             targetDay = start.plusDays(8),
@@ -49,7 +54,7 @@ class GooseTrendsHealthPolishTest {
 
         // Trusted (>= 14 prior nights): personal mean ± 2σ band and out-of-range dot placement
         val trustedHistory = (0 until 20).map { i -> start.plusDays(i.toLong()) to (52.0 + (i % 3)) }
-        val outlierBullet = GooseVitalRangeMath.evaluateBulletForDay(
+        val outlierBullet = VitalRangeMath.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = trustedHistory,
             targetDay = start.plusDays(20),
@@ -65,7 +70,7 @@ class GooseTrendsHealthPolishTest {
         )
 
         // Missing value keeps band geometry intact but strictly omits dot
-        val missingBullet = GooseVitalRangeMath.evaluateBulletForDay(
+        val missingBullet = VitalRangeMath.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = trustedHistory,
             targetDay = start.plusDays(20),
@@ -89,7 +94,7 @@ class GooseTrendsHealthPolishTest {
             populationRange = 40.0..60.0,
             cfg = Baselines.restingHRCfg,
         )
-        val bullet = GooseVitalRangeMath.evaluateBulletForDay(
+        val bullet = VitalRangeMath.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = priorHistory,
             targetDay = day,
@@ -143,9 +148,9 @@ class GooseTrendsHealthPolishTest {
         )
         for ((state, caption) in allowedCases) {
             val v = makeSpo2Vital(value = 98.0, isEstimate = false, direction = VitalDirection.IN_RANGE)
-            val allow = GooseVitalRangeMath.allowSpo2Plot(v.isEstimate, v.direction == VitalDirection.NO_DATA, state)
+            val allow = VitalRangeMath.allowSpo2Plot(v.isEstimate, v.direction == VitalDirection.NO_DATA, state)
             assertTrue("Expected $state to allow plotting", allow)
-            val bullet = GooseVitalRangeMath.evaluateBulletForDay(
+            val bullet = VitalRangeMath.evaluateBulletForDay(
                 metric = GooseMetricKey.SpO2,
                 allSortedHistory = emptyList(),
                 targetDay = day,
@@ -160,7 +165,7 @@ class GooseTrendsHealthPolishTest {
             assertEquals("98%", display.valueText)
             assertEquals("+1%", display.formattedDelta)
             assertTrue(display.accessibilityDescription.contains("98%"))
-            assertEquals("IN RANGE", display.statusLabel)
+            assertEquals("In range", display.statusLabel)
         }
 
         // 3, 4, 5: TOGGLE_OFF, ZERO_VALID, ABSENT MUST mask bullet, valueText, delta, AND a11y even if numeric value leaked in Vital
@@ -171,9 +176,9 @@ class GooseTrendsHealthPolishTest {
         )
         for ((state, caption) in suppressedCases) {
             val leakyVital = makeSpo2Vital(value = 97.0, isEstimate = false, direction = VitalDirection.IN_RANGE)
-            val allow = GooseVitalRangeMath.allowSpo2Plot(leakyVital.isEstimate, leakyVital.direction == VitalDirection.NO_DATA, state)
+            val allow = VitalRangeMath.allowSpo2Plot(leakyVital.isEstimate, leakyVital.direction == VitalDirection.NO_DATA, state)
             assertFalse("SpO2 state $state must never permit plotting", allow)
-            val bullet = GooseVitalRangeMath.evaluateBulletForDay(
+            val bullet = VitalRangeMath.evaluateBulletForDay(
                 metric = GooseMetricKey.SpO2,
                 allSortedHistory = emptyList(),
                 targetDay = day,
@@ -189,15 +194,15 @@ class GooseTrendsHealthPolishTest {
             assertEquals(caption, display.captionLine)
             assertFalse("a11y must never leak uncalibrated % for $state", display.accessibilityDescription.contains("97"))
             assertFalse("a11y must never leak % symbol for $state", display.accessibilityDescription.contains("%"))
-            assertEquals(if (state == Spo2HonestyGuard.Spo2NightState.TOGGLE_OFF) "OFF" else "NO DATA", display.statusLabel)
+            assertEquals(if (state == Spo2HonestyGuard.Spo2NightState.TOGGLE_OFF) "Off" else "No data", display.statusLabel)
         }
 
         // Unverified candidate estimate (spo2Toggle ON, isEstimate = true) MUST NEVER leak % into bullet, valueText, delta, or a11y
         val estimateVital = makeSpo2Vital(value = 96.0, isEstimate = true, direction = VitalDirection.NO_DATA)
         for (state in Spo2HonestyGuard.Spo2NightState.entries) {
-            val allow = GooseVitalRangeMath.allowSpo2Plot(estimateVital.isEstimate, estimateVital.direction == VitalDirection.NO_DATA, state)
+            val allow = VitalRangeMath.allowSpo2Plot(estimateVital.isEstimate, estimateVital.direction == VitalDirection.NO_DATA, state)
             assertFalse("Candidate estimate must never plot in state $state", allow)
-            val bullet = GooseVitalRangeMath.evaluateBulletForDay(
+            val bullet = VitalRangeMath.evaluateBulletForDay(
                 metric = GooseMetricKey.SpO2,
                 allSortedHistory = emptyList(),
                 targetDay = day,
@@ -217,7 +222,7 @@ class GooseTrendsHealthPolishTest {
     @Test
     fun skinTempBulletHandlesAbsoluteAndDeviationScalesAlignedWithHealthVitalsLogic() {
         val day = LocalDate.of(2026, 11, 24)
-        val absBullet = GooseVitalRangeMath.evaluateBulletForDay(
+        val absBullet = VitalRangeMath.evaluateBulletForDay(
             metric = GooseMetricKey.SkinTemp,
             allSortedHistory = emptyList(),
             targetDay = day,
@@ -230,7 +235,7 @@ class GooseTrendsHealthPolishTest {
         assertNotNull(absBullet.valueFraction)
         assertFalse(absBullet.isOutOfRange)
 
-        val devBullet = GooseVitalRangeMath.evaluateBulletForDay(
+        val devBullet = VitalRangeMath.evaluateBulletForDay(
             metric = GooseMetricKey.SkinTemp,
             allSortedHistory = emptyList(),
             targetDay = day,

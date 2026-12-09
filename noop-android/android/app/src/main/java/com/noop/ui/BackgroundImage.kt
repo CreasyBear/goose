@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -42,6 +41,23 @@ import com.noop.prefs.NoopPrefs
 // The three prefs (enabled / fillMode / present) live in NoopPrefs (byte-identical keys to the iOS
 // BackgroundImagePrefs). The image file itself is device-local, like the avatar — deliberately NOT in the
 // .noopbak whitelist. The iOS twin is Strand/System/BackgroundImageStore.swift.
+
+/** How a custom background image is scaled to the screen (#custom-background). [storageValue] is
+ *  byte-identical to the iOS `BackgroundFillMode` rawValue so the pref reads the same on both
+ *  platforms: fill → aspect-crop, fit → aspect-fit, stretch → no-aspect fill, tile → repeat. Labels
+ *  are localized at the Settings call site (not in the enum), so no hardcoded UI literal lives here. */
+enum class BackgroundFillMode(val storageValue: String) {
+    FILL("fill"),
+    FIT("fit"),
+    STRETCH("stretch"),
+    TILE("tile");
+
+    companion object {
+        /** Tolerant parse — an unknown/legacy rawValue falls back to [FILL] (the default). */
+        fun fromStorage(raw: String?): BackgroundFillMode =
+            entries.firstOrNull { it.storageValue == raw } ?: FILL
+    }
+}
 
 /**
  * The on-device custom background image. Snapshot-backed ([bitmap]/[enabled]/[fillMode]) so every
@@ -461,36 +477,5 @@ object BackgroundImageStore {
         val out = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
         if (out !== decoded) decoded.recycle()
         return out
-    }
-}
-
-/**
- * The custom-background backdrop: draws [BackgroundImageStore.bitmap] full-bleed under the whole screen,
- * scaled per [BackgroundImageStore.fillMode]. Drop it into a scaffold's `topBackground` slot with
- * `fullBleedBackground = true`. Non-interactive + accessibility-hidden (pure decoration). Tile mode is a
- * single GPU-tiled shader draw — never N image views. Mirrors the iOS BackgroundImageBackdrop.
- */
-@Composable
-fun BackgroundImageBackdrop(modifier: Modifier = Modifier) {
-    val bmp = BackgroundImageStore.bitmap ?: return
-    val base = modifier
-        .fillMaxSize()
-        .clearAndSetSemantics {} // decorative — invisible to TalkBack
-    when (BackgroundImageStore.fillMode) {
-        BackgroundFillMode.TILE -> {
-            // One tiled shader fill: the source bitmap repeats across the viewport in a single GPU draw.
-            val brush = ShaderBrush(ImageShader(bmp, TileMode.Repeated, TileMode.Repeated))
-            Canvas(modifier = base) { drawRect(brush = brush) }
-        }
-        else -> Image(
-            bitmap = bmp,
-            contentDescription = null,
-            modifier = base,
-            contentScale = when (BackgroundImageStore.fillMode) {
-                BackgroundFillMode.FIT -> ContentScale.Fit
-                BackgroundFillMode.STRETCH -> ContentScale.FillBounds
-                else -> ContentScale.Crop // FILL (and, defensively, TILE — handled above)
-            },
-        )
     }
 }

@@ -31,6 +31,18 @@ class SmartAlarmReceiver : BroadcastReceiver() {
         val smart = intent.getBooleanExtra(SmartAlarmScheduler.EXTRA_SMART, false)
 
         val store = SmartAlarmStore.from(context)
+        val now = System.currentTimeMillis()
+        val deadlineMs = store.scheduledDeadlineMs
+        val verdict = SmartWake.fireVerdict(now, store.scheduledWindowStartMs, deadlineMs, store.lastFiredDeadlineMs)
+        if (verdict != SmartWake.FireVerdict.RING) return
+        if (deadlineMs > 0L) {
+            store.lastFiredDeadlineMs = deadlineMs
+            // The read-back is a record, never a reason not to ring.
+            runCatching {
+                val device = store.watchDeviceFor(deadlineMs) ?: (context.applicationContext as? com.noop.NoopApplication)?.activeDeviceId
+                if (device != null) store.saveReadback(device, store.readbackFor(deadlineMs, now, smart))
+            }
+        }
         store.scheduledDeadlineMs = 0L
         store.scheduledWindowStartMs = 0L
         runCatching { if (store.enabled) SmartAlarmScheduler.arm(context, store, afterFire = true) }

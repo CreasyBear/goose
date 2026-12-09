@@ -26,4 +26,17 @@ object CoreReaderState {
         CoreRuntime.withReaderScope(block)
 
     fun noteDataChanged() = CoreRuntime.noteDataChanged()
+
+    /**
+     * F3: [dataRevision] without the dose-journal writes. A dose lives only in the biohack store, so a page whose
+     * snapshot reads nothing from it (Trends, Health) keys on this and stays warm across a dose log.
+     */
+    val storeRevision: StateFlow<Long>
+        get() = CoreRuntime.storeRevision
+
+    /**
+     * A write to the dose journal only (goose_biohack.sqlite, never the core store). Moves [dataRevision] like
+     * [noteDataChanged], so every reader refreshes as before, but not [storeRevision].
+     */
+    fun noteDoseJournalChanged() = CoreRuntime.noteDoseJournalChanged()
 }

@@ -223,6 +223,7 @@ class SqliteBiohackMigrationV1ToV2Test {
                 doseUnknown = false,
                 note = "Travel adjustment",
                 overrideHalfLifeHours = 0.9,
+                utcOffsetSeconds = 0,
             )
             store.logDose(v2Dose)
             val loadedV2 = store.listAllDoses().first { it.id == "v2_melatonin_er" }

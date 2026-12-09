@@ -688,6 +688,7 @@ private func testEndToEndCoreRPCsAndPersistence() async throws {
     for (name, bytes) in sidecars {
         try bytes.write(to: exportExtras.appendingPathComponent(name))
     }
+    _ = await CoreCall.run("sleep.editBase", #"{"deviceId":"whoop-999","startTs":4242,"value":"KEPT-ORIGINAL"}"#)
     let exportResult = await Task.detached {
         Bridge.exportBackup(to: archive, scratch: scratch.path, appVersion: "1.0.0", appBuild: "1")
     }.value
@@ -701,6 +702,8 @@ private func testEndToEndCoreRPCsAndPersistence() async throws {
         Bridge.importBackup(from: archive, scratch: scratch.path, allowOversize: false)
     }.value
     try expectEqual(importResult, "imported", "Bridge.importBackup with staged sidecars")
+    let keptAfterRestore = await CoreCall.run("sleep.editBase", #"{"deviceId":"whoop-999","startTs":4242}"#)
+    try expect(keptAfterRestore.contains("KEPT-ORIGINAL"), "P3: a kept original survives backup export and restore")
     let restored = CoreBackup.restoredExtrasDirectoryURL(scratch: scratch.path)
     for (name, bytes) in sidecars {
         try expectEqual(try Data(contentsOf: restored.appendingPathComponent(name)), bytes, "Restored \(name)")
@@ -796,6 +799,11 @@ private func testNonUtcHostTimeZoneAlignment() async throws {
                     "CoreSleepDebt in Asia/Singapore must credit same-local-day nap (delta -60m, not -120m)")
     try expectClose(debtOut.balanceMin, -33.0, tol: 1.0,
                     "CoreSleepDebt balance should reflect credited nap (-33.0m, not -66.0m)")
+    // Per-day series: the last entry is the headline, carries that day's own need, and a wider window keeps the headline.
+    try expectClose(debtOut.balanceByDay.last?.balanceMin ?? 99, debtOut.balanceMin, tol: 0.01, "balanceByDay last equals balanceMin")
+    try expectClose(debtOut.balanceByDay.last?.needMin ?? 0, debtOut.needMin, tol: 0.01, "balanceByDay last needMin equals needMin")
+    let wideDebt = await CoreSleepDebt.read(reader: debtReader, now: debtNow, historyFrom: "2025-01-01")
+    try expectClose(wideDebt.balanceMin, debtOut.balanceMin, tol: 0.01, "historyFrom must not change the headline ledger")
 
     // 9c. DaytimeStressMode.selected aligns to HostTimeZone across DST transitions & invalidates StressLensCache on TZ change.
     StressLensCache.shared.clear()
@@ -2887,7 +2895,7 @@ private func testW54ChargeProvenanceOraclesAndStore() async throws {
 
     // Range read cap & demo seeding verification
     let demoStore = try await WhoopStore(path: tmpDir.appendingPathComponent("demo.sqlite").path)
-    _ = try await CoreDemo.seedIfEmpty(store: demoStore, deviceId: "demo-strap")
+    _ = try await CoreDemo.seedIfEmpty(store: demoStore, deviceId: "demo-strap", now: demoNoonToday())
     let demoReader = StoreReader(store: demoStore, activeDeviceId: "demo-strap", registeredWhoopIds: ["demo-strap"])
     let allDemoDays = try await demoStore.dailyMetrics(deviceId: "demo-strap-noop", from: "2000-01-01", to: "2099-12-31")
     try expectEqual(allDemoDays.count, CoreDemo.days, "demo daily fixture present")
@@ -3270,7 +3278,7 @@ private func testW53SleepProvenanceOraclesStoreAndLifecycle() async throws {
     try expectEqual(ShadowSession.start(path: dbPath, deviceId: "w53-demo"), 0, "W5.3 ShadowSession start")
     defer { ShadowSession.stop() }
     guard let (store, _) = ShadowSession.storeAndPath else { throw CheckFailure(message: "Missing W5.3 shadow store") }
-    let demoCount = try await CoreDemo.seedIfEmpty(store: store, deviceId: "w53-demo")
+    let demoCount = try await CoreDemo.seedIfEmpty(store: store, deviceId: "w53-demo", now: demoNoonToday())
     try expectEqual(demoCount, CoreDemo.days, "W5.3 CoreDemo seeds all days")
     let demoReader = StoreReader(store: store, activeDeviceId: "w53-demo", registeredWhoopIds: ["w53-demo"])
     let demoDays = try await store.dailyMetrics(deviceId: "w53-demo-noop", from: "2000-01-01", to: "2099-12-31").map(\.day).sorted()
@@ -4093,6 +4101,118 @@ private func testS4GravityAndWriteWitness() async throws {
     _ = try await analyze(masked: true, offWrist: false, emptyHR: false, failWrite: true)
 }
 
+/// WRITES P1: a manual workout fused with an overlapping strap workout keeps the session id it was first linked
+/// under (the old sport). After the wearer edits the sport, the page asks for the new sport's id; it must still find
+/// the session (and its heart rate), also on a cold reopen with nothing carried over.
+private func testFusedSessionFoundAfterSportEdit() async throws {
+    let store = try await WhoopStore.inMemory()
+    let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: ["my-whoop"])
+    let start = Int(Date().timeIntervalSince1970) - 3 * 3_600
+    func row(_ sport: String, _ source: String, _ s: Int, _ e: Int) -> WorkoutRow {
+        WorkoutRow(startTs: s, endTs: e, sport: sport, source: source, durationS: Double(e - s), energyKcal: nil,
+                   avgHr: nil, maxHr: nil, strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
+    }
+    _ = try await store.upsertWorkouts([row("Rowing", "my-whoop", start + 60, start + 2_880),
+                                        row("Running", "manual", start, start + 2_700)], deviceId: "my-whoop")
+    let zones = HRZones.zones(maxHR: 190)
+    let before = await CoreTrainingSession.read(reader: reader, id: "session|manual|\(start)|running", zoneSet: zones, dismissed: [])
+    try expect(before != nil, "P1: the fused Running session is found under its own id")
+    let links = try await store.trainingSessionLinks()
+    try expect(links.contains { $0.componentKey == "my-whoop|\(start + 60)|rowing" && $0.sessionId == "session|manual|\(start)|running" },
+               "P1: fusion linked the strap Rowing under the manual Running id")
+
+    // The edit sheet's save: delete the old row, write the new sport.
+    _ = try await store.deleteWorkouts(deviceId: "my-whoop", sport: "Running", from: start, to: start)
+    _ = try await store.upsertWorkouts([row("Cycling", "manual", start, start + 2_700)], deviceId: "my-whoop")
+    let after = await CoreTrainingSession.read(reader: reader, id: "session|manual|\(start)|cycling", zoneSet: zones, dismissed: [])
+    try expect(after != nil, "P1: after a sport edit the fused session is still found under the member's new key")
+    try expectEqual(after?.bucketSeconds, before?.bucketSeconds, "P1: same session window, same trace grain")
+    let none = await CoreTrainingSession.read(reader: reader, id: "session|manual|\(start)|swimming", zoneSet: zones, dismissed: [])
+    try expect(none == nil, "P1: a key no member has still finds nothing")
+}
+
+/// WRITES P2: a totals-only night ([{"stage","min"}], WHOOP CSV / Health Connect / demo) edited +5 min with no raw
+/// to restage keeps every staged minute; the 5 min are unscored. Twin of Kotlin SleepTotalsEditTest.
+private func testTotalsOnlyNightEditKeepsStages() throws {
+    let start = 1_764_890_000, end = start + 34_200
+    let totals = #"[{"stage":"light","min":90},{"stage":"deep","min":60},{"stage":"light","min":80},{"stage":"rem","min":70},{"stage":"deep","min":40},{"stage":"light","min":120},{"stage":"rem","min":50},{"stage":"awake","min":60}]"#
+    guard let before = SleepNight.minutes(totals) else { throw CheckFailure(message: "P2: fixture has no minutes") }
+    let edited = SleepWindowReclip.reclipPreservingUnscored(stagesJSON: totals, sessionStart: start, oldEnd: end,
+                                                            newStart: start, newEnd: end + 300)
+    guard let after = SleepNight.minutes(edited), let rollup = SleepStageTotals.minutes(fromStagesJSON: edited) else {
+        throw CheckFailure(message: "P2: edited night lost its stage minutes: \(edited ?? "nil")")
+    }
+    try expectClose(after.asleep, before.asleep, "P2: asleep minutes kept")
+    try expectClose(after.deep, before.deep, "P2: deep kept")
+    try expectClose(after.rem, before.rem, "P2: rem kept")
+    try expectClose(after.awake, before.awake, "P2: awake kept")
+    try expectClose(after.unscored, 5, "P2: the added 5 min are unscored")
+    try expectClose(rollup.asleep, before.asleep, "P2: the day rollup reads the edited night")
+    let back = SleepWindowReclip.reclipPreservingUnscored(stagesJSON: edited, sessionStart: start, oldEnd: end + 300,
+                                                          newStart: start, newEnd: end)
+    try expectClose(SleepNight.minutes(back)?.unscored ?? -1, 0, "P2: moving the wake back removes the unscored minutes")
+    try expectClose(SleepNight.minutes(back)?.asleep ?? -1, before.asleep, "P2: and keeps the night")
+}
+
+/// WRITES P3: the kept original of an edited night (`sleep.editBase`) is written once, replaced on request, cleared,
+/// and removed with the device's data; an edited day reads the computed Rest or none, never the imported one.
+@MainActor
+private func testSleepEditBaseAndEditedDayRest() async throws {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("noop-p3-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    try expectEqual(ShadowSession.start(path: tmp.appendingPathComponent("noop-core.sqlite").path, deviceId: "p3dev"), 0,
+                    "P3: session starts")
+    defer { ShadowSession.stop() }
+    ShadowSession.setDevices(activeDeviceId: "p3dev", registeredWhoopIds: ["p3dev"])
+    guard let (store, _) = ShadowSession.storeAndPath, let reader = ShadowSession.reader else {
+        throw CheckFailure(message: "P3: store/reader unavailable")
+    }
+    func base(_ args: String) async -> String { await CoreCall.run("sleep.editBase", args) }
+    let id = #""deviceId":"p3dev","startTs":1000"#
+    let first = await base("{\(id)}")
+    try expect(first.contains("\"value\":null") || !first.contains("\"value\":\""), "P3: nothing kept yet reads null: \(first)")
+    _ = await base("{\(id),\"value\":\"A\"}")
+    _ = await base("{\(id),\"value\":\"B\"}")
+    let afterTwo = await base("{\(id)}")
+    try expect(afterTwo.contains("\"A\""), "P3: the first original sticks")
+    _ = await base("{\(id),\"value\":\"B\",\"overwrite\":true}")
+    let afterOverwrite = await base("{\(id)}")
+    try expect(afterOverwrite.contains("\"B\""), "P3: overwrite replaces it")
+    _ = await base("{\(id),\"clear\":true}")
+    let afterClear = await base("{\(id)}")
+    try expect(!afterClear.contains("\"B\""), "P3: clear removes it")
+    _ = await base("{\(id),\"value\":\"A\"}")
+    _ = await base(#"{"deviceId":"p3dev-noop","startTs":2000,"value":"A"}"#)
+    try await store.deleteAllData(deviceId: "p3dev")
+    let afterDelete = await base("{\(id)}")
+    let afterDeleteNoop = await base(#"{"deviceId":"p3dev-noop","startTs":2000}"#)
+    try expect(!afterDelete.contains("\"A\""), "P3: deleting the device's data removes its kept originals")
+    try expect(!afterDeleteNoop.contains("\"A\""), "P3: and its computed twin's")
+
+    // Rest on an edited day: the computed score or none.
+    let edited = 1_764_892_800 + 7 * 3600, plain = edited + 86_400, bare = plain + 86_400
+    let editedDay = HostTimeZone.dayKey(forEpoch: edited), plainDay = HostTimeZone.dayKey(forEpoch: plain),
+        bareDay = HostTimeZone.dayKey(forEpoch: bare)
+    func night(_ end: Int, edited: Bool) -> CachedSleepSession {
+        CachedSleepSession(startTs: end - 28_800, endTs: end, efficiency: 0.9, restingHr: nil, avgHrv: nil,
+                           stagesJSON: #"[{"stage":"light","min":300},{"stage":"deep","min":100},{"stage":"awake","min":80}]"#,
+                           userEdited: edited)
+    }
+    _ = try await store.upsertSleepSessions([night(edited, edited: true), night(plain, edited: false),
+                                             night(bare, edited: true)], deviceId: "p3dev")
+    _ = try await store.upsertMetricSeries([MetricPoint(day: editedDay, key: "sleep_performance", value: 92),
+                                            MetricPoint(day: plainDay, key: "sleep_performance", value: 90),
+                                            MetricPoint(day: bareDay, key: "sleep_performance", value: 91)], deviceId: "p3dev")
+    _ = try await store.upsertMetricSeries([MetricPoint(day: editedDay, key: "sleep_performance", value: 80)],
+                                           deviceId: "p3dev-noop")
+    let rest = await CoreRead.series(.rest, from: editedDay, to: bareDay, reader: reader)
+    func value(_ day: String) -> Double? { rest.first { $0.day == day }?.value }
+    try expectEqual(value(editedDay), 80, "P3: an edited day reads the computed Rest, not the imported 92")
+    try expectEqual(value(plainDay), 90, "P3: an unedited day still reads the imported Rest")
+    try expect(value(bareDay) == nil, "P3: an edited day with no computed Rest has none")
+}
+
 private func testSleepOverrideIntegerRekey() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -4510,6 +4630,40 @@ private func testIncrementalStore() async throws {
             try WhoopStore.markHostWrite(db)
         }
         await score(settings)
+        snapshots += try await snapshot()
+        // A wake confirmation persists forever: it must invalidate the window once through the
+        // signature, then let unchanged days reuse again instead of rescanning every pass.
+        func scanCounts() async throws -> (scanned: Int, reused: Int) {
+            let w = try parseJSONDict(await CoreCall.run("analysis.witness", "{}"))
+            return (w["scannedDays"] as? Int ?? -1, w["reusedDays"] as? Int ?? -1)
+        }
+        func olderSignature() async throws -> String? {
+            try await store.dayScanFingerprints(deviceId: computed, from: older, to: older)[older]?.semanticSignature
+        }
+        guard let wakeNight = try await store.sleepSessions(deviceId: computed, from: starts[0], to: starts[0] + 7200, limit: 1).first
+        else { throw CheckFailure(message: "wake-confirm night absent") }
+        let unconfirmed = try await olderSignature()
+        try await SleepNightOverrides(deviceId: computed, nightDate: HostTimeZone.dayKey(forEpoch: wakeNight.endTs))
+            .confirmWake(store: store, sessionId: "\(computed):\(wakeNight.startTs)",
+                         endEpochMs: wakeNight.endTs * 1000, nowEpochMs: wakeNight.endTs * 1000)
+        await score(settings)
+        let confirmed = try await olderSignature()
+        try expect(confirmed != nil && confirmed != unconfirmed, "wake confirmation re-signs the stored fingerprint")
+        if reuse { try expectEqual(try await scanCounts().reused, 0, "wake confirmation invalidates every day once") }
+        snapshots += try await snapshot()
+        await score(settings)
+        let settled = try await scanCounts()
+        print("S6 after wake confirmation (incremental=\(reuse)): scanned=\(settled.scanned) reused=\(settled.reused)")
+        if reuse { try expect(settled.reused >= 1, "wake confirmation must not disable reuse: \(settled)") }
+        try expectEqual(try await olderSignature(), confirmed, "settled pass keeps the confirmed signature")
+        let settledRecentRevision = try await store.dayScanFingerprints(deviceId: computed, from: recent, to: recent)[recent]?.inputRevision
+        _ = try await store.insert(Streams(hr: [HRSample(ts: starts[1] + 7300, bpm: 64)]), deviceId: owner, clock: .strapClockRaw)
+        await score(settings)
+        let newest = try await scanCounts()
+        print("S6 newest-day insert after wake confirmation (incremental=\(reuse)): scanned=\(newest.scanned) reused=\(newest.reused)")
+        if reuse { try expect(newest.scanned > settled.scanned && newest.reused >= 1, "newest day rescans while distant days reuse: \(newest)") }
+        let recentRevision = try await store.dayScanFingerprints(deviceId: computed, from: recent, to: recent)[recent]?.inputRevision
+        try expect(recentRevision != nil && recentRevision != settledRecentRevision, "newest-day insert advances its input revision")
         snapshots += try await snapshot()
         let night = try await store.sleepSessions(deviceId: computed, from: starts[1], to: starts[1]+7200, limit: 1)
         guard let row = night.first else { throw CheckFailure(message: "edited night absent") }
@@ -5584,7 +5738,7 @@ private func testRcH62cChunkedBackupHabitualWindowAndRrParity() async throws {
     // 1. Chunked BackupSnapshot (small pagesPerStep forces multi-step copy) produces a byte-clean DB + goal payload.
     let srcPath = dir.appendingPathComponent("src.sqlite").path
     let store = try await WhoopStore(path: srcPath)
-    _ = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop")
+    _ = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop", now: demoNoonToday())
     let snapPath = dir.appendingPathComponent("chunked-snap.sqlite").path
     _ = try await store.writeBackupSnapshot(to: snapPath, pagesPerStep: 2, stepYieldMs: 1)
     try expectEqual(DatabaseIntegrity.quickCheckFailure(atPath: snapPath), nil,
@@ -5616,6 +5770,18 @@ private func testRcH62cChunkedBackupHabitualWindowAndRrParity() async throws {
     ], deviceId: "my-whoop")
     let restoreResult = CoreBackup.restore(from: bakPath, toDatabaseAt: targetPath, scratch: exportScratch.path)
     try expectEqual(restoreResult, .imported, "CoreBackup.restore succeeds with chunked rollback snapshot")
+
+    let swapScratch = dir.appendingPathComponent("two-store-swap", isDirectory: true)
+    try FileManager.default.createDirectory(at: swapScratch, withIntermediateDirectories: true)
+    try Data("synthetic-journal".utf8).write(to: swapScratch.appendingPathComponent("prepare-dose-swap"))
+    let swap = CoreBackup.restore(from: bakPath, toDatabaseAt: targetPath, scratch: swapScratch.path)
+    try expectEqual(swap, .imported, "prepared two-store restore succeeds")
+    let candidate = swapScratch.appendingPathComponent("prepared-core.sqlite")
+    try expect(FileManager.default.fileExists(atPath: candidate.path), "cold recovery retains a complete native replacement")
+    try expectEqual(DatabaseIntegrity.quickCheckFailure(atPath: candidate.path), nil, "prepared recovery copy passes quick_check")
+    let candidateStore = try await WhoopStore(path: candidate.path)
+    let candidateDays = try await candidateStore.dailyMetrics(deviceId: "my-whoop-noop", from: "0000-01-01", to: "9999-12-31")
+    try expectEqual(candidateDays, srcDays, "cold recovery preserves the archived native rows")
 
     // 1b. Bounded SQLITE_BUSY/SQLITE_LOCKED retry cap in BackupArchive.snapshotLiveDatabase (H1).
     let lockedSrcURL = dir.appendingPathComponent("locked-src.sqlite")
@@ -6399,6 +6565,63 @@ private func testRcH7B1FoodLogCartProvenanceAndCustomVision() async throws {
     try expectEqual(storedByFoodId["off:4008400404127"]?.photoId, "scan-99", "SQLite bar photoId == scan-99")
     try expectEqual(storedByFoodId["bls:C150000"]?.origin, .label, "SQLite rice origin == .label")
 
+    let coffee = FoodLogEntry(id: "F-synthetic-coffee", loggedAt: utcEpoch(2026, 12, 2, 16, 53), day: "2026-12-02",
+                              foodId: "fixture-coffee", name: "Black coffee, brewed", grams: 240,
+                              per100g: ["caffeine_mg": 40, "salt_g": 0.005, "protein_g": 0.1],
+                              totals: ["caffeine_mg": 96, "salt_g": 0.012, "protein_g": 0.24], origin: .search,
+                              recipeId: "recipe", createdAt: 42, updatedAt: 84,
+                              estimatedKeys: ["caffeine_mg"], photoId: "fixture-photo")
+    try expectEqual(try await store.saveFoodLogEntries([coffee]), true, "Stored synthetic coffee")
+    let selected = #"{"ids":["F-synthetic-coffee"]}"#
+    let recipeJob = #"{"ids":["F-synthetic-coffee"],"name":"Morning coffee","recipeId":"retry-synthetic","servings":1}"#
+    for _ in 0..<2 {
+        let item = try parseJSONDict(await CoreCall.run("food.makeRecipe", recipeJob))
+        try expectEqual(item["id"] as? String, "recipe:retry-synthetic", "Retry uses the same recipe without logging Food again")
+    }
+    try expectEqual(try await store.foodRecipes().filter { $0.id == "retry-synthetic" }.count, 1, "One saved recipe")
+    let snapshot = try parseJSONDict(await CoreCall.run("food.snapshot", selected))
+    guard let recovery = snapshot["entries"] as? [[String: Any]], recovery.count == 1 else {
+        throw CheckFailure(message: "Food owner did not return the original coffee for Undo")
+    }
+    let restore = String(decoding: try JSONSerialization.data(withJSONObject: ["entries": recovery]), as: UTF8.self)
+    _ = await CoreCall.run("food.delete", selected)
+    try expectEqual(try await store.foodLogEntry(id: coffee.id), nil, "Deleted source")
+    for expectedWrites in [1, 0] {
+        let result = try parseJSONDict(await CoreCall.run("food.restore", restore))
+        try expectEqual(result["inserted"] as? Int, expectedWrites, "Only missing food is a mutation")
+        try expectEqual(try await store.foodLogEntries(from: coffee.day, to: coffee.day), [coffee], "Exact Food restore after receipt loss")
+    }
+    var corrected = coffee
+    corrected.name = "Changed coffee"
+    _ = try await store.saveFoodLogEntries([corrected])
+    let conflict = try parseJSONDict(await CoreCall.run("food.restore", restore))
+    try expectEqual(conflict["error"] as? String, "conflict", "Conflicting food is preserved")
+    try expectEqual(try await store.foodLogEntry(id: coffee.id), corrected, "Concurrent food correction survives")
+    _ = try await store.saveFoodLogEntries([coffee])
+    let editArguments: [String: Any] = ["id": coffee.id, "grams": 360.0]
+    let editResponse = try parseJSONDict(await CoreCall.run("food.edit",
+        String(decoding: try JSONSerialization.data(withJSONObject: editArguments), as: UTF8.self)))
+    func reverse(recovering: Bool) async throws -> [String: Any] {
+        let values: [String: Any] = ["expected": editResponse["updatedVersion"] as Any,
+                                    "previous": editResponse["previousVersion"] as Any, "recovering": recovering]
+        let args = String(decoding: try JSONSerialization.data(withJSONObject: values), as: UTF8.self)
+        return try parseJSONDict(await CoreCall.run("food.revertEdit", args))
+    }
+    let saved360 = try await store.foodLogEntry(id: coffee.id)
+    try expectEqual(saved360?.grams, 360, "Save 360 g with fractional nutrient totals")
+    let firstReversal = try await reverse(recovering: false)
+    try expectEqual(firstReversal["changed"] as? Bool, true, "360 g edit must revert to the original 240 g")
+    try expectEqual(try await store.foodLogEntry(id: coffee.id), coffee, "Restore every original Food field")
+    let alreadyRestored = try await reverse(recovering: true)
+    try expectEqual(alreadyRestored["changed"] as? Bool, false, "Lost acknowledgement must not write twice")
+    var newer = saved360 ?? coffee
+    newer.photoId = "new-photo"
+    _ = try await store.saveFoodLogEntries([newer])
+    let stale = try await reverse(recovering: true)
+    try expectEqual(stale["error"] as? String, "conflict", "A newer version with the same grams must survive")
+    try expectEqual(try await store.foodLogEntry(id: coffee.id), newer, "The later edit is untouched")
+    _ = try await store.deleteFoodLogEntries(ids: [coffee.id])
+
     // Verify food.quick supports explicit origin="voice" and photoId, and defaults to "quick".
     let quickVoiceResp = await CoreCall.run("food.quick", #"{"name":"Protein shake","kcal":320,"proteinG":40,"carbsG":15,"fatG":8,"at":\#(eatenAt + 60),"origin":"voice"}"#)
     let quickVoiceEntries = (try parseJSONDict(quickVoiceResp))["entries"] as? [[String: Any]] ?? []
@@ -6752,6 +6975,171 @@ private func testRcH8Lane3EnglishFoodSearchAndZeroGermanLeakage() async throws {
     try expectClose(partByComp["nutsLegumes"] ?? 0, 1.0, tol: 0.05, "M2: en:almonds-raw (28g/d) scores 1.0 nut portion")
 }
 
+// FIX-1: a WHOOP 5/MG clamps R-R to exact 333 ms and 2,400 ms. On a scored WHOOP 5 transport (5, 7), with the
+// strap's same-second heart rate under 100 bpm, the row is MARKED tsSuspect = 1 at ingest and, for rows already on
+// disk, by v94-rr-whoop5-sentinel. Everything one condition away stays untouched; the migration is idempotent.
+// Mirrors Android `Whoop5RRSqliteTest.whoop5Sentinel*`.
+private func testFix1Whoop5RrSaturationSentinels() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fix1-sentinel-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let t0 = 1_790_000_000
+    func marks(_ path: String, device: String) throws -> [[Int]] {
+        try DatabaseQueue(path: path).read { db in
+            try Row.fetchAll(db, sql: "SELECT ts, rrMs, tsSuspect FROM rrInterval WHERE deviceId = ? ORDER BY ts, rrMs",
+                             arguments: [device])
+                .map { [($0["ts"] as Int) - t0, $0["rrMs"] as Int, ($0["tsSuspect"] as Int?) ?? 0] }
+        }
+    }
+
+    // 1. Ingest.
+    let ingestPath = dir.appendingPathComponent("ingest.sqlite").path
+    do {
+        let store = try await WhoopStore(path: ingestPath)
+        let hr = [70, 99, 100, 70, 70, 70, 70, 70, 70].enumerated().map { HRSample(ts: t0 + $0.offset, bpm: $0.element) }
+        let rr = [
+            RRInterval(ts: t0, rrMs: 333, srcChannel: .whoop5Historical),       // low sentinel: marked
+            RRInterval(ts: t0, rrMs: 860, srcChannel: .whoop5Historical),       // real beat, same second
+            RRInterval(ts: t0 + 1, rrMs: 2400, srcChannel: .whoop5Standard),    // high sentinel at 99 bpm: marked
+            RRInterval(ts: t0 + 2, rrMs: 333, srcChannel: .whoop5Standard),     // 100 bpm: kept
+            RRInterval(ts: t0 + 3, rrMs: 334, srcChannel: .whoop5Historical),   // not a sentinel
+            RRInterval(ts: t0 + 4, rrMs: 2399, srcChannel: .whoop5Historical),  // not a sentinel
+            RRInterval(ts: t0 + 5, rrMs: 333, srcChannel: .whoop5Realtime),     // channel 6 is never scored
+            RRInterval(ts: t0 + 6, rrMs: 2400, srcChannel: .whoop4Historical),  // a WHOOP 4.0
+            RRInterval(ts: t0 + 7, rrMs: 333),                                  // no transport label
+            RRInterval(ts: t0 + 9, rrMs: 2400, srcChannel: .whoop5Historical),  // no heart rate that second
+        ]
+        _ = try await store.insert(Streams(hr: hr, rr: rr), deviceId: "my-whoop", clock: .strapClockRaw)
+    }
+    let ingested = try marks(ingestPath, device: "my-whoop")
+    try expectEqual(ingested.count, 10, "FIX-1 ingest deletes nothing")
+    try expectEqual(ingested.filter { $0[2] == 1 }.map { [$0[0], $0[1]] }, [[0, 333], [1, 2400]],
+                    "FIX-1 ingest marks only a 333 / 2,400 ms WHOOP 5 beat under 100 bpm")
+
+    // 2. v94 over rows banked before it, then again: same marks.
+    let upgradePath = dir.appendingPathComponent("upgrade.sqlite").path
+    _ = try await WhoopStore(path: upgradePath)
+    let seed = """
+        DELETE FROM grdb_migrations WHERE identifier = 'v94-rr-whoop5-sentinel';
+        INSERT OR IGNORE INTO device (id, name) VALUES ('u1', 'WHOOP');
+        INSERT OR IGNORE INTO hrSample (deviceId, ts, bpm) VALUES ('u1', \(t0), 70), ('u1', \(t0 + 1), 120),
+            ('u1', \(t0 + 2), 70), ('u1', \(t0 + 3), 70), ('u1', \(t0 + 4), 70);
+        INSERT OR IGNORE INTO rrInterval (deviceId, ts, rrMs, seq, ord, srcChannel) VALUES
+            ('u1', \(t0), 333, 0, 0, 5), ('u1', \(t0 + 1), 333, 0, 0, 7), ('u1', \(t0 + 2), 2400, 0, 0, 7),
+            ('u1', \(t0 + 3), 334, 0, 0, 5), ('u1', \(t0 + 4), 2400, 0, 0, 8);
+        """
+    let expected = [[0, 333, 1], [1, 333, 0], [2, 2400, 1], [3, 334, 0], [4, 2400, 0]]
+    for pass in 1...2 {
+        try await DatabaseQueue(path: upgradePath).write { db in try db.execute(sql: seed) }
+        _ = try await WhoopStore(path: upgradePath)
+        try expectEqual(try marks(upgradePath, device: "u1"), expected, "FIX-1 v94 marks stored sentinels (pass \(pass))")
+    }
+}
+
+// FIX-1 cold tier: an hour `compactColdHours` moved into coldHourBlock BEFORE v94 holds an unmarked channel-5
+// 333 ms sentinel. After v94 it must read exactly like the same hour left hot: the sentinel marked in the block,
+// and rrIntervals and dayStreamFingerprint identical between the two stores.
+private func testFix1ColdTierSentinelParity() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fix1-cold-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let hour = 1_790_000_000 / 3600 * 3600
+    let now = Int64(hour + 30 * 86_400)
+    let seed = """
+        DELETE FROM grdb_migrations WHERE identifier = 'v94-rr-whoop5-sentinel';
+        INSERT OR IGNORE INTO device (id, name) VALUES ('u1', 'WHOOP');
+        INSERT INTO hrSample (deviceId, ts, bpm) VALUES ('u1', \(hour + 10), 70), ('u1', \(hour + 11), 70),
+            ('u1', \(hour + 12), 120);
+        INSERT INTO rrInterval (deviceId, ts, rrMs, seq, ord, srcChannel) VALUES
+            ('u1', \(hour + 10), 860, 0, 0, 5), ('u1', \(hour + 11), 333, 0, 0, 5),
+            ('u1', \(hour + 11), 870, 1, 1, 5), ('u1', \(hour + 12), 333, 0, 0, 5);
+        """
+    func open(_ name: String, compact: Bool) async throws -> (WhoopStore, String) {
+        let path = dir.appendingPathComponent(name).path
+        let first = try await WhoopStore(path: path)
+        try await DatabaseQueue(path: path).write { db in try db.execute(sql: seed) }
+        if compact {
+            let report = try await first.compactColdHours(olderThanDays: 14, maxHoursPerRun: 48, nowSec: now)
+            try expectEqual(report.hoursCompacted, 1, "FIX-1 cold: the seed hour is compacted before v94")
+            let preV94 = try await first.rrIntervals(deviceId: "u1", from: hour, to: hour + 3599, limit: 100)
+            try expect(preV94.contains { $0.rrMs == 333 && $0.ts == hour + 11 },
+                       "FIX-1 cold: before v94 the compacted sentinel is still scored (the gap this closes)")
+        }
+        return (try await WhoopStore(path: path), path)
+    }
+    let (hot, _) = try await open("hot.sqlite", compact: false)
+    let (cold, coldPath) = try await open("cold.sqlite", compact: true)
+
+    let block = try await DatabaseQueue(path: coldPath).read { db -> ColdHourBlock in
+        let row = try Row.fetchOne(db, sql: "SELECT payload, sha256 FROM coldHourBlock WHERE deviceId = 'u1'")!
+        return try ColdBlockCodec.decode(row["payload"] as Data, expectedSha256: row["sha256"] as String)
+    }
+    try expectEqual(block.rr.map { [$0.ts - Int64(hour), $0.rrMs, $0.tsSuspect ?? 0] },
+                    [[10, 860, 0], [11, 333, 1], [11, 870, 0], [12, 333, 0]],
+                    "FIX-1 cold: v94 marks only the resting sentinel inside the block")
+    let hotRr = try await hot.rrIntervals(deviceId: "u1", from: hour, to: hour + 3599, limit: 100)
+    let coldRr = try await cold.rrIntervals(deviceId: "u1", from: hour, to: hour + 3599, limit: 100)
+    try expectEqual(hotRr.map { [$0.ts, $0.rrMs] }, [[hour + 10, 860], [hour + 11, 870], [hour + 12, 333]],
+                    "FIX-1 hot: the resting sentinel is excluded, the 120 bpm 333 ms beat kept")
+    try expectEqual(coldRr.map { [$0.ts, $0.rrMs] }, hotRr.map { [$0.ts, $0.rrMs] },
+                    "FIX-1 cold: rrIntervals equal to the uncompacted hour")
+    let hotPrint = try await hot.dayStreamFingerprint(deviceId: "u1", from: hour, to: hour + 3599)
+    let coldPrint = try await cold.dayStreamFingerprint(deviceId: "u1", from: hour, to: hour + 3599)
+    try expectEqual(coldPrint, hotPrint, "FIX-1 cold: dayStreamFingerprint equal to the uncompacted hour")
+}
+
+// FIX-1 cold tier, failure path: a corrupt coldHourBlock (payload that does not match its SHA-256) next to a valid
+// compacted sentinel hour. v94 must still complete (the store opens), leave the corrupt row byte for byte, and mark
+// the valid hour exactly as the same hour left hot.
+private func testFix1ColdTierCorruptBlockIsSkipped() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fix1-corrupt-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let hour = 1_790_000_000 / 3600 * 3600
+    let badHour = hour - 7 * 3600
+    let now = Int64(hour + 30 * 86_400)
+    let seed = """
+        DELETE FROM grdb_migrations WHERE identifier = 'v94-rr-whoop5-sentinel';
+        INSERT OR IGNORE INTO device (id, name) VALUES ('u1', 'WHOOP');
+        INSERT INTO hrSample (deviceId, ts, bpm) VALUES ('u1', \(hour + 10), 70), ('u1', \(hour + 11), 70);
+        INSERT INTO rrInterval (deviceId, ts, rrMs, seq, ord, srcChannel) VALUES
+            ('u1', \(hour + 10), 860, 0, 0, 5), ('u1', \(hour + 11), 333, 0, 0, 5), ('u1', \(hour + 11), 870, 1, 1, 5);
+        """
+    let corrupt = """
+        INSERT INTO coldHourBlock (deviceId, hourTs, codecVersion, sampleCount, rrCount, payload, sha256)
+        VALUES ('u1', \(badHour), \(ColdBlockCodec.currentVersion), 1, 1, X'00DEADBEEF', 'not-the-sha256');
+        """
+    let hotPath = dir.appendingPathComponent("hot.sqlite").path
+    let coldPath = dir.appendingPathComponent("cold.sqlite").path
+    _ = try await WhoopStore(path: hotPath)
+    try await DatabaseQueue(path: hotPath).write { db in try db.execute(sql: seed) }
+    let first = try await WhoopStore(path: coldPath)
+    try await DatabaseQueue(path: coldPath).write { db in try db.execute(sql: seed) }
+    let report = try await first.compactColdHours(olderThanDays: 14, maxHoursPerRun: 48, nowSec: now)
+    try expectEqual(report.hoursCompacted, 1, "FIX-1 corrupt: the valid hour is compacted before v94")
+    try await DatabaseQueue(path: coldPath).write { db in try db.execute(sql: corrupt) }
+
+    let hot = try await WhoopStore(path: hotPath)
+    let cold: WhoopStore
+    do { cold = try await WhoopStore(path: coldPath) } catch {
+        throw CheckFailure(message: "FIX-1 corrupt: v94 must not throw on a corrupt cold block (\(error))")
+    }
+    let (badRow, applied) = try await DatabaseQueue(path: coldPath).read { db in
+        (try Row.fetchOne(db, sql: "SELECT payload, sha256 FROM coldHourBlock WHERE deviceId = 'u1' AND hourTs = ?",
+                          arguments: [badHour])!,
+         try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM grdb_migrations WHERE identifier = 'v94-rr-whoop5-sentinel')")!)
+    }
+    try expect(applied, "FIX-1 corrupt: v94 is recorded, so it never runs again")
+    try expectEqual(badRow["payload"] as Data, Data([0x00, 0xDE, 0xAD, 0xBE, 0xEF]), "FIX-1 corrupt: payload untouched")
+    try expectEqual(badRow["sha256"] as String, "not-the-sha256", "FIX-1 corrupt: sha256 untouched")
+    let hotRr = try await hot.rrIntervals(deviceId: "u1", from: hour, to: hour + 3599, limit: 100)
+    let coldRr = try await cold.rrIntervals(deviceId: "u1", from: hour, to: hour + 3599, limit: 100)
+    try expectEqual(hotRr.map { [$0.ts, $0.rrMs] }, [[hour + 10, 860], [hour + 11, 870]],
+                    "FIX-1 corrupt: the hot hour excludes its resting sentinel")
+    try expectEqual(coldRr.map { [$0.ts, $0.rrMs] }, hotRr.map { [$0.ts, $0.rrMs] },
+                    "FIX-1 corrupt: the valid compacted hour is marked like the hot hour")
+}
+
 @main
 struct NoopCoreCheckMain {
     static func main() async {
@@ -6759,6 +7147,9 @@ struct NoopCoreCheckMain {
             ("RC-H8.3 100% English Food Search, Zero German Leakage & Combo Split", testRcH8Lane3EnglishFoodSearchAndZeroGermanLeakage),
             ("RC-H7.B1 Per-Line Food Provenance & Local LAN Vision Gate", testRcH7B1FoodLogCartProvenanceAndCustomVision),
             ("RC-H7.A3 Hydrated Store RPCs, L1 O(1) Cold Cache & L2 Recovery/SRI Parity", testRcH7A3HydratedStoreRpcsL1CacheAndL2Parity),
+            ("FIX-1 WHOOP 5 R-R 333 / 2,400 ms Saturation Sentinels & Idempotent v94", testFix1Whoop5RrSaturationSentinels),
+            ("FIX-1 Cold-Tier Sentinel Parity: Hours Compacted Before v94 Read Like Hot Hours", testFix1ColdTierSentinelParity),
+            ("FIX-1 Cold-Tier Corrupt Block: v94 Skips It, Opens the Store and Marks the Valid Hour", testFix1ColdTierCorruptBlockIsSkipped),
             ("RC-H6.3C Atomic v93 Indexes, Incremental Vacuum & Lossless Cold-Tier Archive", testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive),
             ("RC-H6.2A Single-Pass V2 Lattice Reuse & Retained DayCycle Cache Invalidation", testRcH62aV2LatticeReuseAndRetainedDayCycleCache),
             ("RC-H6.2C Chunked BackupSnapshot, 90d Habitual Midsleep, Strict V18Aux & Non-Oura RR Parity", testRcH62cChunkedBackupHabitualWindowAndRrParity),
@@ -6796,10 +7187,19 @@ struct NoopCoreCheckMain {
             ("S5 Perth wake-confirmed overlap heal", testMGConfirmedOverlapHeal),
             ("S4 effective gravity, wear veto and per-request commit result", testS4GravityAndWriteWitness),
             ("S4 exact sleep override integers and atomic rekey", testSleepOverrideIntegerRekey),
+            ("WRITES P1 fused session found after a sport edit", testFusedSessionFoundAfterSportEdit),
+            ("WRITES P2 totals-only night edit keeps its stages", { try testTotalsOnlyNightEditKeepsStages() }),
+            ("WRITES P3 kept original and edited-day Rest", testSleepEditBaseAndEditedDayRest),
             ("S4 Rest Mode storage class and atomic rekey validation", testRestModeRekeyValidation),
             ("S4 owner policy, civil travel and merged journal replay", testOwnerPolicyAndJournalReplay),
             ("MG Wave 2 clasp journal replay and GRDB commit", testClaspJournalReplay),
             ("W5.3 Sleep Bench Swift Emitter (Synthetic Corpus -> epochs.jsonl)", testW53SleepBenchEmitEpochs),
+            ("Food times read in the host zone (UTC+8 and UTC-5): 07:30 breakfast, copy-to-day, pacing", testFoodTimesReadInHostZone),
+            ("Caller-owned demo writes no days or heart rate, and the nap only once", testCallerOwnedDemoWritesOnlyTheNapOnce),
+            ("Today's Effort: day and series agree on the logical day, before and after 04:00", testTodayEffortDayAndSeriesAgree),
+            ("Today's Effort: timing of effortAsShown over a full day of 1 Hz heart rate", testTodayEffortTiming),
+            ("BIO-2: diagnostic nightly HRV helper & rc-h16 Malik-mean sessionAvgHRV parity", testNightlyHrvSub20JitterGateAndMean),
+            ("BIO-3: -8 h westward timezone jump preserves 21-day historical night keys", testDailyAnalysisWestwardTzJump21DayPersistence),
         ]
 
         var passed = 0
@@ -6819,4 +7219,318 @@ struct NoopCoreCheckMain {
             exit(1)
         }
     }
+}
+
+/// Noon today: after every demo night has ended, so a check seeds the same days at any hour.
+func demoNoonToday() -> Date {
+    Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
+}
+
+private func testCallerOwnedDemoWritesOnlyTheNapOnce() async throws {
+    let store = try await WhoopStore.inMemory()
+    let now = demoNoonToday()
+    let nowTs = Int(now.timeIntervalSince1970)
+    let first = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop", now: now, appOwnsHistory: true)
+    try expectEqual(first, 0, "caller-owned demo writes no days")
+    let days = try await store.dailyMetrics(deviceId: "my-whoop-noop", from: "0000-01-01", to: "9999-12-31")
+    try expect(days.isEmpty, "no daily rows")
+    let hr = try await store.hrSamples(deviceId: "my-whoop", from: nowTs - 3 * 86_400, to: nowTs + 86_400, limit: 1)
+    try expect(hr.isEmpty, "no heart rate from the core")
+    try expect(store.coreHostStateString(forKey: "demo.nap.v1") != nil, "nap marked written")
+    // A later launch (a day on) must not write it again.
+    store.setCoreHostState(nil, forKey: "demo.nap.v1")
+    _ = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop", now: now, appOwnsHistory: true)
+    try expect(store.coreHostStateString(forKey: "demo.nap.v1") != nil, "control: without the marker it writes")
+    let again = try await CoreDemo.seedIfEmpty(store: store, deviceId: "my-whoop", now: now.addingTimeInterval(86_400), appOwnsHistory: true)
+    try expectEqual(again, 0, "marker present: returns before writing")
+}
+
+/// Today's Effort has one owner: `day(_:)` and `series(.effort)` return the live score floored at the stored
+/// row for the LOGICAL day (rolls at 04:00), against one `now`; every other day is its stored row.
+@MainActor
+private func testTodayEffortDayAndSeriesAgree() async throws {
+    HostTimeZone.configure(tzId: "UTC", tzOffsetSec: 0, transitions: nil)
+    defer { HostTimeZone.reset() }
+    // (now, logical today, the day before it, a calendar day that already has a row after midnight)
+    let cases: [(label: String, hour: Int, minute: Int, today: String, before: String)] = [
+        ("02:30 (before the rollover)", 2, 30, "2026-01-14", "2026-01-13"),
+        ("15:00 (after the rollover)", 15, 0, "2026-01-15", "2026-01-14"),
+    ]
+    for c in cases {
+        let store = try await WhoopStore.inMemory()
+        let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
+        let now = Date(timeIntervalSince1970: TimeInterval(utcEpoch(2026, 1, 15, c.hour, c.minute)))
+        let win = LiveEffortScore.window(now: now)
+        let hr = (0..<3_600).map { HRSample(ts: win.from + 600 + $0, bpm: 150) }
+        try await store.insert(Streams(hr: hr), deviceId: "my-whoop", clock: .strapClockRaw)
+        let past = "2026-01-10"
+        _ = try await store.upsertDailyMetrics([
+            effortRow(past, 33.0),
+            effortRow(c.before, 1.0),
+            effortRow(c.today, 1.0),
+            // The calendar day after the logical one: its own row, outside the live window.
+            effortRow("2026-01-15", c.today == "2026-01-15" ? 1.0 : 2.0),
+        ], deviceId: "my-whoop-noop")
+        let live = await CoreRead.liveEffort(reader: reader, hrMaxOverride: 0, age: StrainScorer.defaultAge,
+                                             restingHr: 55, storedEffort: 1.0, now: now)
+        try expect((live ?? 0) > 1.0, "\(c.label): the heart rate earns more than the stored 1.0")
+        let day = await CoreRead.day(c.today, reader: reader, now: now)
+        let series = await CoreRead.series(.effort, from: past, to: "2026-01-15", reader: reader, now: now)
+        let byDay = Dictionary(series.map { ($0.day, $0.value) }, uniquingKeysWith: { a, _ in a })
+        try expectEqual(day?.effort, live, "\(c.label): day(today) is the live score")
+        try expectEqual(byDay[c.today], live, "\(c.label): series(today) equals day(today)")
+        try expectEqual(byDay[past], 33.0, "\(c.label): a past day is its stored row")
+        if c.today != "2026-01-15" {
+            try expectEqual(byDay["2026-01-15"], 2.0,
+                            "\(c.label): a calendar-today row past the logical day does not get yesterday's live score")
+            try expectEqual(byDay[c.before], 1.0, "\(c.label): the day before keeps its stored row")
+        }
+    }
+}
+
+private func effortRow(_ day: String, _ strain: Double) -> DailyMetric {
+    DailyMetric(day: day, totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil,
+        disturbances: nil, restingHr: 55, avgHrv: nil, recovery: nil, strain: strain, exerciseCount: nil)
+}
+
+private func testFoodTimesReadInHostZone() throws {
+    defer { HostTimeZone.reset() }
+    for id in ["Asia/Singapore", "America/Bogota", "Pacific/Tongatapu"] {
+        HostTimeZone.configure(tzId: id)
+        let cal = HostTimeZone.calendar
+        func at0730(_ day: String) throws -> Date {
+            let noon = try require(HostTimeZone.noon(forDayKey: day), "noon \(day)")
+            return try require(cal.date(bySettingHour: 7, minute: 30, second: 0, of: noon), "07:30 \(day)")
+        }
+        func hm(_ d: Date) -> [Int] {
+            let p = cal.dateComponents([.hour, .minute], from: d)
+            return [p.hour ?? -1, p.minute ?? -1]
+        }
+        let breakfast = try at0730("2026-12-05")
+        try expectEqual(hm(breakfast), [7, 30], "\(id) 07:30 reads back at 07:30 local")
+        try expectEqual(StoreReader.localDayKey(breakfast), "2026-12-05", "\(id) lands on the local day")
+        try expect(FoodLog.MealKind.around(breakfast) == .breakfast, "\(id) 07:30 is breakfast, not snack")
+        let source = FoodLogEntry(id: "e", loggedAt: Int(try at0730("2026-12-04").timeIntervalSince1970), day: "2026-12-04",
+                                  foodId: nil, name: "Oats", grams: 100, per100g: ["energy_kcal": 100],
+                                  totals: ["energy_kcal": 100], origin: .search, createdAt: 0, updatedAt: 0)
+        let copy = try require(FoodLog.copies(of: [source], toDays: ["2026-12-05"]).first, "copy")
+        try expectEqual(copy.day, "2026-12-05", "\(id) copy lands on the target day")
+        try expectEqual(hm(Date(timeIntervalSince1970: TimeInterval(copy.loggedAt))), [7, 30], "\(id) copy keeps 07:30 local")
+        let start = try require(HostTimeZone.startOfDayEpoch(forDayKey: "2026-12-05"), "start")
+        let noon = Date(timeIntervalSince1970: TimeInterval(start + 12 * 3600))
+        try expectClose(DietActiveDay.elapsedFraction(day: "2026-12-05", now: noon), 0.5, tol: 1e-9, "\(id) half the local day at local noon")
+        // Day keys read their own weekday: two Mondays are Monday (weekday 2) in every zone, also at UTC+13.
+        let mondays = DietTrainingDays.usualWeekdays(logged: ["2026-11-30", "2026-12-07"], today: try require(HostTimeZone.noon(forDayKey: "2026-12-08"), "today"))
+        try expectEqual(mondays, [2], "\(id) a Monday key is a Monday")
+    }
+    try testFoodHoursAcrossDaylightSaving()
+}
+
+/// Sydney clocks went forward on 2026-10-04: a breakfast eaten the week before keeps its hour, and a copy of it
+/// forward lands at the same local time, with the transition table the Android host supplies.
+private func testFoodHoursAcrossDaylightSaving() throws {
+    HostTimeZone.configure(tzId: "Australia/Sydney", transitions: [[1_767_225_600 - 365 * 86_400, 36_000], [1_791_043_200, 39_600]])
+    defer { HostTimeZone.reset() }
+    let eaten = Date(timeIntervalSince1970: 1_790_890_200)            // 2026-10-02 07:30 at +10
+    try expect(FoodLog.MealKind.around(Date(timeIntervalSince1970: 1_790_813_700)) == .breakfast, "10:15 at +10 is still breakfast after the change")
+    let source = FoodLogEntry(id: "e", loggedAt: Int(eaten.timeIntervalSince1970), day: "2026-10-02", foodId: nil, name: "Oats",
+                              grams: 100, per100g: ["energy_kcal": 100], totals: ["energy_kcal": 100], origin: .search,
+                              createdAt: 0, updatedAt: 0)
+    let copy = try require(FoodLog.copies(of: [source], toDays: ["2026-10-06"], now: Date(timeIntervalSince1970: 1_791_300_000)).first, "copy")
+    try expectEqual(copy.loggedAt, 1_791_232_200, "copy across the change is 07:30 at +11")
+    try expectEqual(copy.day, "2026-10-06", "copy day across the change")
+}
+
+private func require<T>(_ value: T?, _ label: String) throws -> T {
+    guard let value else { throw CheckFailure(message: "missing \(label)") }
+    return value
+}
+
+/// Timing only: `day(today)` (which runs `effortAsShown`) over a logical day of heart rate at the density a strap
+/// gives (1 Hz, 23 h worn), cold then warm. Prints milliseconds; fails only if the answer is wrong.
+@MainActor
+private func testTodayEffortTiming() async throws {
+    HostTimeZone.configure(tzId: "UTC", tzOffsetSec: 0, transitions: nil)
+    defer { HostTimeZone.reset() }
+    let store = try await WhoopStore.inMemory()
+    let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
+    let now = Date(timeIntervalSince1970: TimeInterval(utcEpoch(2026, 1, 15, 23, 0)))
+    let win = LiveEffortScore.window(now: now)
+    var bpm = 60
+    let hr = (win.from..<win.to).map { ts -> HRSample in
+        bpm = 60 + Int(95 * abs(sin(Double(ts - win.from) / 5_400.0)))
+        return HRSample(ts: ts, bpm: bpm)
+    }
+    try await store.insert(Streams(hr: hr), deviceId: "my-whoop", clock: .strapClockRaw)
+    _ = try await store.upsertDailyMetrics([effortRow("2026-01-15", 1.0)], deviceId: "my-whoop-noop")
+    func ms(_ body: () async -> Double?) async -> (Double?, Double) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let v = await body()
+        return (v, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
+    }
+    let cold = await ms { await CoreRead.day("2026-01-15", reader: reader, now: now)?.effort }
+    let warm = await ms { await CoreRead.day("2026-01-15", reader: reader, now: now)?.effort }
+    print("TIMING effortAsShown samples=\(hr.count) cold=\(String(format: "%.1f", cold.1)) ms warm=\(String(format: "%.1f", warm.1)) ms effort=\(cold.0 ?? -1)")
+    try expect((cold.0 ?? 0) > 1.0, "the full day of heart rate scores above the stored 1.0")
+    try expectEqual(cold.0, warm.0, "repeat read agrees")
+}
+
+/// BIO-3: Persistence of captured `tzOffset` across a -8 h westward timezone jump over 21 days.
+@MainActor
+private func testDailyAnalysisWestwardTzJump21DayPersistence() async throws {
+    defer { HostTimeZone.reset() }
+    try expectEqual(DailyAnalysis.recordedTzOffset(fromSemanticSignature: "height=1|tz=28800|hrvEpoch=0"),
+                    28_800, "recordedTzOffset parses positive offset")
+    try expectEqual(DailyAnalysis.recordedTzOffset(fromSemanticSignature: "tz=-28800|sleepMethod=v1"),
+                    -28_800, "recordedTzOffset parses negative offset")
+    try expectEqual(DailyAnalysis.recordedTzOffset(fromSemanticSignature: "height=1|hrvEpoch=0"),
+                    nil, "recordedTzOffset returns nil when missing")
+
+    let nowEpoch = Int(Date().timeIntervalSince1970)
+    let utcHour = ((nowEpoch % 86_400) + 86_400) % 86_400 / 3600
+    let oldOffHrs = utcHour >= 13 ? (27 - utcHour) : (3 - utcHour)
+    let oldTz = oldOffHrs * 3600
+    let newTz = (oldOffHrs - 8) * 3600
+
+    HostTimeZone.configure(tzId: nil, tzOffsetSec: oldTz, transitions: nil)
+    let store = try await WhoopStore.inMemory()
+    let owner = "tz-jump-check", computed = owner + "-noop"
+    let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+    try registry.add(PairedDevice(id: owner, brand: "WHOOP", model: "5.0", sourceKind: .liveBLE,
+                                  capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
+    try registry.setActive(owner)
+
+    let oldTodayMid = DailyAnalysis.midnightLocal(nowEpoch, offsetSec: oldTz)
+    var hrAll: [HRSample] = []
+    var gravAll: [GravitySample] = []
+    var auxAll: [V18AuxSample] = []
+    var expectedDays: [String] = []
+    for k in (0..<21).reversed() {
+        let dayMid = oldTodayMid - k * 86_400
+        let dayKey = AnalyticsEngine.dayString(dayMid, offsetSec: oldTz)
+        expectedDays.append(dayKey)
+        let sleepStart = dayMid - 9_000
+        let sleepEnd = dayMid + 5_400
+        for ts in (sleepStart - 3_600)..<sleepStart {
+            hrAll.append(HRSample(ts: ts, bpm: 82))
+            gravAll.append(GravitySample(ts: ts, x: 0.35 * sin(Double(ts)), y: 0.35 * cos(Double(ts)), z: 0.85))
+            auxAll.append(V18AuxSample(ts: ts, hrQualityFlags: 128, opticalBaselineA: 128, opticalBaselineB: 80))
+        }
+        for ts in sleepStart..<sleepEnd {
+            hrAll.append(HRSample(ts: ts, bpm: 55))
+            gravAll.append(GravitySample(ts: ts, x: 0, y: 0, z: 1))
+            auxAll.append(V18AuxSample(ts: ts, hrQualityFlags: 128, opticalBaselineA: 128, opticalBaselineB: 80))
+        }
+    }
+    try await store.insert(Streams(hr: hrAll, gravity: gravAll, v18Aux: auxAll),
+                           deviceId: owner, clock: .strapClockRaw)
+
+    let profile = CoreAnalysis.Profile(age: 35, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 0)
+    var reuseSettings = CoreAnalysis.Settings.standard
+    reuseSettings.rawMutation = true
+    reuseSettings.sleepStagerMethod = .v1
+
+    _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile,
+                               settings: reuseSettings, days: 21, registeredWhoopIds: [owner])
+
+    let firstDay = try require(expectedDays.first, "firstDay")
+    let lastDay = try require(expectedDays.last, "lastDay")
+    let beforeRows = try await store.dailyMetrics(deviceId: computed, from: firstDay, to: lastDay)
+    try expectEqual(beforeRows.count, 21, "BIO-3 baseline: all 21 historical nights scored in oldTz")
+    try expectEqual(beforeRows.map(\.day), expectedDays, "BIO-3 baseline day keys")
+    try expect(beforeRows.allSatisfy { ($0.totalSleepMin ?? 0) > 180 },
+               "BIO-3 baseline sleep: \(beforeRows.map { "\($0.day)=\($0.totalSleepMin ?? -1)" })")
+
+    let beforeFps = try await store.dayScanFingerprints(deviceId: computed, from: firstDay, to: lastDay)
+    try expectEqual(beforeFps.count, 21, "BIO-3 baseline fingerprints")
+    for day in expectedDays {
+        try expectEqual(DailyAnalysis.recordedTzOffset(fromSemanticSignature: beforeFps[day]?.semanticSignature),
+                        oldTz, "BIO-3 fingerprint \(day) carries captured tz=\(oldTz)")
+    }
+
+    // Jump -8 h westward so `lastDay` moves back 1 day (old day 21 sits at `lastDay + 1`).
+    HostTimeZone.configure(tzId: nil, tzOffsetSec: newTz, transitions: nil)
+    _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile,
+                               settings: reuseSettings, days: 21, registeredWhoopIds: [owner])
+
+    let afterReuseRows = try await store.dailyMetrics(deviceId: computed, from: firstDay, to: lastDay)
+    let afterReuseByDay = Dictionary(uniqueKeysWithValues: afterReuseRows.map { ($0.day, $0) })
+    for row in beforeRows {
+        let kept = try require(afterReuseByDay[row.day], "BIO-3 reuse night \(row.day) vanished after -8 h TZ jump")
+        try expectClose(kept.totalSleepMin ?? -1, row.totalSleepMin ?? -2, tol: 1e-9,
+                        "BIO-3 reuse night \(row.day) sleep preserved")
+        try expectEqual(kept.restingHr, row.restingHr, "BIO-3 reuse night \(row.day) RHR preserved")
+    }
+
+    // Also verify forced full rescan (`allowDayReuse = false`) preserves historical day keys.
+    var rescoreSettings = CoreAnalysis.Settings.standard
+    rescoreSettings.sleepStagerMethod = .v1
+    _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile,
+                               settings: rescoreSettings, days: 21, registeredWhoopIds: [owner])
+    let afterRescoreRows = try await store.dailyMetrics(deviceId: computed, from: firstDay, to: lastDay)
+    let afterRescoreByDay = Dictionary(uniqueKeysWithValues: afterRescoreRows.map { ($0.day, $0) })
+    for row in beforeRows {
+        let kept = try require(afterRescoreByDay[row.day], "BIO-3 rescore night \(row.day) vanished after -8 h TZ jump")
+        try expectClose(kept.totalSleepMin ?? -1, row.totalSleepMin ?? -2, tol: 1e-9,
+                        "BIO-3 rescore night \(row.day) sleep preserved")
+    }
+}
+
+/// BIO-2: Diagnostic `analyzeNightlyWindow` helper + `sessionAvgHRV` rc-h16 Malik-mean parity.
+private func testNightlyHrvSub20JitterGateAndMean() async throws {
+    func sinusWindow(startTs: Int, count: Int = 285, meanMs: Double = 1050.0, ampMs: Double = 44.0) -> [RRInterval] {
+        var cumMs = 0
+        return (0..<count).map { i in
+            let rr = Int((meanMs + ampMs * sin(2.0 * Double.pi * Double(i) / 4.2)).rounded())
+            let row = RRInterval(ts: startTs + cumMs / 1000, rrMs: rr)
+            cumMs += rr
+            return row
+        }
+    }
+    func injectJitter(_ base: [RRInterval], indices: [Int], factors: [Double]) -> [RRInterval] {
+        var map: [Int: Double] = [:]
+        for (k, idx) in indices.enumerated() { map[idx] = factors[k % factors.count] }
+        return base.enumerated().map { i, row in
+            guard let f = map[i] else { return row }
+            return RRInterval(ts: row.ts, rrMs: Int((Double(row.rrMs) * (1.0 + f)).rounded()))
+        }
+    }
+
+    let base = sinusWindow(startTs: 1_700_000_000)
+    let rawTrue = try require(HRVAnalyzer.rmssdRaw(base.map { Double($0.rrMs) }), "BIO-2 rawTrue")
+    let clean = HRVAnalyzer.analyzeNightlyWindow(base.map { Double($0.rrMs) })
+    try expect(!clean.rejectedForArtefacts && clean.affectedBeats == 0, "BIO-2 clean RSA passes")
+    try expectClose(clean.rmssd ?? -1, rawTrue, tol: 1e-9, "BIO-2 clean RMSSD unchanged")
+
+    let mags = [0.18, -0.16, 0.14, -0.12, 0.10, -0.17]
+    let idx5 = (0..<15).map { 10 + 18 * $0 }
+    let idx10 = (0..<29).map { 5 + 9 * $0 }
+    for (label, indices) in [("5%", idx5), ("10%", idx10)] {
+        let j = HRVAnalyzer.analyzeNightlyWindow(injectJitter(base, indices: indices, factors: mags).map { Double($0.rrMs) })
+        try expect(j.rejectedForArtefacts && j.rmssd == nil, "BIO-2 \(label) sub-20% jitter rejects window")
+    }
+    let idx2 = [20, 65, 110, 155, 200, 245]
+    let j2 = HRVAnalyzer.analyzeNightlyWindow(injectJitter(base, indices: idx2, factors: mags).map { Double($0.rrMs) })
+    if !j2.rejectedForArtefacts {
+        let val = try require(j2.rmssd, "BIO-2 2% cleaned value")
+        try expect(abs(val - rawTrue) / rawTrue <= 0.05, "BIO-2 2% jitter stays within 5% of truth")
+    }
+
+    let t0 = 1_700_010_000
+    let five = [20.0, 25.0, 30.0, 35.0, 95.0].enumerated().flatMap { i, amp in
+        sinusWindow(startTs: t0 + i * 300, count: 240, meanMs: 1000.0, ampMs: amp)
+    }
+    let avg = try require(SleepStager.sessionAvgHRV(start: t0, end: t0 + 1500, rr: five), "BIO-2 5-window mean")
+    let wins = SleepStager.sessionHrvWindows(start: t0, end: t0 + 1500, rr: five, stages: []).compactMap(\.rmssd)
+    try expectEqual(wins.count, 5, "BIO-2 5 valid windows")
+    try expectClose(avg, wins.reduce(0, +) / Double(wins.count), tol: 1e-9, "BIO-2 sessionAvgHRV uses rc-h16 mean")
+
+    // Verify exact Malik-only parity with rc-h16 on a window with an isolated spike.
+    let single = (0..<240).map { i in
+        RRInterval(ts: t0 + i, rrMs: i == 100 ? 1500 : 900)
+    }
+    let cleaned = HRVAnalyzer.cleanRRGapAware(single.map { Double($0.rrMs) })
+    let expectedSingle = try require(HRVAnalyzer.rmssdGapAware(cleaned.nn, cleaned.contiguous), "BIO-2 expectedSingle")
+    let actualSingle = try require(SleepStager.sessionAvgHRV(start: t0, end: t0 + 300, rr: single), "BIO-2 actualSingle")
+    try expectClose(actualSingle, expectedSingle, tol: 1e-9, "BIO-2 sessionAvgHRV matches rc-h16 Malik-mean")
 }

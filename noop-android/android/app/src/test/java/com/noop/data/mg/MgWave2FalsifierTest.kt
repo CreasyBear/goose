@@ -3,7 +3,7 @@ package com.noop.data.mg
 import android.app.Application
 import com.noop.mgcore.*
 import com.noop.protocol.Whoop5Ecg
-import com.noop.ui.goose.writeWfdb
+import com.noop.ui.device.writeWfdb
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule

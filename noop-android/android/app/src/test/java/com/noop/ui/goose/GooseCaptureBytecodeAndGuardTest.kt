@@ -192,15 +192,18 @@ class GooseCaptureBytecodeAndGuardTest {
     @Test
     fun laneACaptureFilesPassTokenEpistemicAndLegacyDialogRetirementGuards() {
         val gooseDir = locateGooseSourceDir()
+        val uiDir = requireNotNull(gooseDir.parentFile)
         val newCaptureFiles = listOf(
-            "GooseCaptureModels.kt",
-            "GooseFoodLoggerScreen.kt",
-            "GooseFoodPlateDock.kt",
-            "GooseFoodSubViews.kt",
-            "GooseDoseLoggerScreen.kt",
-            "GooseFoodCaptureSheet.kt",
-            "GooseIntakeCaptureSheet.kt",
-            "GoosePkDoseSheet.kt",
+            "today/CaptureTimeAndFoodModels.kt",
+            "today/PlateAndFoodRankModels.kt",
+            "today/DoseStackAndPreviewModels.kt",
+            "goose/GooseFoodLoggerScreen.kt",
+            "goose/GooseFoodPlateDock.kt",
+            "goose/GooseFoodSubViews.kt",
+            "goose/GooseDoseLoggerScreen.kt",
+            "goose/GooseFoodCaptureSheet.kt",
+            "goose/GooseIntakeCaptureSheet.kt",
+            "goose/GoosePkDoseSheet.kt",
         )
 
         val forbiddenPatterns = listOf(
@@ -215,9 +218,7 @@ class GooseCaptureBytecodeAndGuardTest {
         )
 
         for (fileName in newCaptureFiles) {
-            val file = File(gooseDir, fileName)
-            assertTrue("Expected $fileName to exist", file.isFile)
-            val src = file.readText(Charsets.UTF_8)
+            val src = waveDSource(gooseDir, fileName)
             for (rx in forbiddenPatterns) {
                 assertFalse("Guard violation in $fileName matching '${rx.pattern}'", rx.containsMatchIn(src))
             }
@@ -226,24 +227,22 @@ class GooseCaptureBytecodeAndGuardTest {
         }
 
         // Verify legacy hostile modals are retired
-        val foodEnergySrc = File(gooseDir, "GooseFoodEnergyScreen.kt").readText(Charsets.UTF_8)
+        val foodEnergySrc = waveDSource(gooseDir, "GooseFoodEnergyScreen.kt")
         assertFalse("Legacy FoodEntryEditDialog AlertDialog must be deleted", foodEnergySrc.contains("fun FoodEntryEditDialog"))
-        assertTrue("GooseFoodEnergyScreen must wire GooseLoggedFoodEditor", foodEnergySrc.contains("GooseLoggedFoodEditor("))
+        assertTrue("GooseFoodEnergyScreen must wire LoggedFoodEditor", foodEnergySrc.contains("LoggedFoodEditor("))
         assertTrue("GooseFoodEnergyScreen must reconcile PkFoodSyncEngine", foodEnergySrc.contains("PkFoodSyncEngine.reconcileDay("))
 
-        val nutritionPanelSrc = File(gooseDir, "GooseNutritionPanel.kt").readText(Charsets.UTF_8)
+        val nutritionPanelSrc = waveDSource(gooseDir, "GooseNutritionPanel.kt")
         assertFalse("Legacy QuickMealLogDialog AlertDialog must be deleted", nutritionPanelSrc.contains("fun QuickMealLogDialog"))
-        assertTrue("GooseNutritionPanel fallback must open GooseFoodCaptureSheet", nutritionPanelSrc.contains("GooseFoodCaptureSheet("))
+        assertTrue("NutritionSummaryView fallback must open FoodCaptureSheet", nutritionPanelSrc.contains("FoodCaptureSheet("))
 
-        val plateDockSrc = File(gooseDir, "GooseFoodPlateDock.kt")
-        assertNotNull(plateDockSrc)
-        val plateDockText = plateDockSrc.readText(Charsets.UTF_8)
+        val plateDockText = waveDSource(gooseDir, "GooseFoodPlateDock.kt")
         assertTrue(
-            "Dual-tone Plate progress bar drawWithCache must be wrapped inside remember(...)",
-            plateDockText.contains("val staticDrawModifier = remember("),
+            "Plate summary must use shared GooseProportionTrack instead of screen-private Canvas",
+            plateDockText.contains("GooseProportionTrack("),
         )
         assertTrue(
-            "L-1: GooseLoggedFoodEditor full-screen Dialog must apply statusBarsPadding()",
+            "L-1: LoggedFoodEditor full-screen Dialog must apply statusBarsPadding()",
             plateDockText.contains(".statusBarsPadding()"),
         )
         assertFalse(
@@ -255,12 +254,12 @@ class GooseCaptureBytecodeAndGuardTest {
     @Test
     fun r2CarbonAuditGuards_m1TimestampSync_m2SwipeKeying_m3DateKeyedUndo() {
         val gooseDir = locateGooseSourceDir()
-        val doseLoggerSrc = File(gooseDir, "GooseDoseLoggerScreen.kt").readText(Charsets.UTF_8)
-        val foodLoggerSrc = File(gooseDir, "GooseFoodLoggerScreen.kt").readText(Charsets.UTF_8)
-        val intakeSheetSrc = File(gooseDir, "GooseIntakeCaptureSheet.kt").readText(Charsets.UTF_8)
-        val foodEnergySrc = File(gooseDir, "GooseFoodEnergyScreen.kt").readText(Charsets.UTF_8)
-        val pkScreenSrc = File(gooseDir, "GoosePkScreen.kt").readText(Charsets.UTF_8)
-        val labScreenSrc = File(gooseDir, "GooseLabScreen.kt").readText(Charsets.UTF_8)
+        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
+        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
+        val intakeSheetSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
+        val foodEnergySrc = waveDSource(gooseDir, "GooseFoodEnergyScreen.kt")
+        val pkScreenSrc = waveDSource(gooseDir, "GoosePkScreen.kt")
+        val labScreenSrc = File(gooseDir.parentFile, "biohack/ExperimentsDayStack.kt").readText(Charsets.UTF_8)
 
         // M-1: DoseQuickTimeStrip must synchronize staged tray timestamp & unified sheet must thread takenAtEpochSec into DoseLogger
         assertFalse(
@@ -268,21 +267,21 @@ class GooseCaptureBytecodeAndGuardTest {
             doseLoggerSrc.contains("onChange = { controller.takenAtEpochSec = it }"),
         )
         assertTrue(
-            "M-1: GooseIntakeCaptureSheet must pass initialAtEpochSec = takenAtEpochSec to GooseDoseLoggerScreen",
-            Regex("""GooseDoseLoggerScreen\s*\([\s\S]*?initialAtEpochSec\s*=\s*takenAtEpochSec""").containsMatchIn(intakeSheetSrc),
+            "M-1: IntakeCaptureSheet must pass initialAtEpochSec = takenAtEpochSec to DoseLoggerScreen",
+            Regex("""DoseLoggerScreen\s*\([\s\S]*?initialAtEpochSec\s*=\s*takenAtEpochSec""").containsMatchIn(intakeSheetSrc),
         )
         assertFalse(
             "M-1: GooseFoodLoggerScreen plateSnapshot must use effective staging timestamp rather than raw controller.takenAtEpochSec",
             foodLoggerSrc.contains("mealEpochSec = controller.takenAtEpochSec"),
         )
 
-        // M-2: SwipeToDismissBox inside MealTimelineGroup must be keyed by entry.id with rememberUpdatedState(entry)
+        // M-2: Meal entries inside FoodMealDrilldownView must be keyed by entry.id with rememberUpdatedState(entry)
         assertTrue(
-            "M-2: MealTimelineGroup must wrap SwipeToDismissBox in key(entry.id)",
-            Regex("""meal\.entries\.forEachIndexed\s*\{\s*idx,\s*entry\s*->\s*key\(entry\.id\)""").containsMatchIn(foodEnergySrc),
+            "M-2: Meal entries must wrap rows in key(entry.id)",
+            foodEnergySrc.contains("key(entry.id)"),
         )
         assertTrue(
-            "M-2: MealTimelineGroup must bind rememberUpdatedState(entry) for SwipeToDismissBox callbacks",
+            "M-2: Meal entries must bind rememberUpdatedState(entry) for callbacks",
             foodEnergySrc.contains("rememberUpdatedState(entry)"),
         )
 
@@ -296,8 +295,8 @@ class GooseCaptureBytecodeAndGuardTest {
             pkScreenSrc.contains("var pendingUndoReceipt by remember(activeDate)"),
         )
         assertTrue(
-            "M-3: GooseLabScreen labStackUndoReceipt must be keyed by dayKey",
-            labScreenSrc.contains("var labStackUndoReceipt by remember(dayKey)"),
+            "M-3: the experiments day stack undoReceipt must be keyed by dayKey",
+            labScreenSrc.contains("var undoReceipt by remember(dayKey)"),
         )
     }
 }

@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.today.GooseDayChartMath
+import com.noop.ui.today.GooseUnifiedDayProfileMath
+import com.noop.ui.biohack.*
+import com.noop.ui.designsystem.GooseCompoundColors
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.Pk24hSnapshot
 import com.noop.biohack.PkNocturnalSleepRaw
@@ -23,6 +28,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import com.noop.ui.today.UNIFIED_CROWN_HEIGHT_DP
+import com.noop.ui.today.UNIFIED_LOWER_HEIGHT_DP
+import com.noop.ui.today.UNIFIED_MEAL_STRIP_HEIGHT_DP
+import com.noop.ui.today.UNIFIED_PK_STRIP_HEIGHT_DP
+import com.noop.ui.today.UNIFIED_RAIL_ROW_GAP_DP
 
 internal class PkDisplayFixture(
     private val meals: List<Long> = emptyList(),
@@ -93,7 +103,8 @@ class GoosePkLuminanceMathTest {
         sameDay.dose(PkCompoundCatalog.CAFFEINE, sameDay.at(8), 150.0)
         val dim = carryover.strip(carryover.snapshot())!!.lanes.single().alphas.max()
         val bright = sameDay.strip(sameDay.snapshot())!!.lanes.single().alphas.max()
-        assertEquals(0.6333334f, dim, 1e-6f)
+        // The strip covers the logical day (04:00 to 04:00), so less of an evening dose from the day before is left in it.
+        assertEquals(0.46133333f, dim, 1e-6f)
         assertTrue("Same-day max alpha $bright", bright > 0.80f)
         val earlier = PkDisplayFixture()
         earlier.dose(PkCompoundCatalog.CAFFEINE, earlier.at(13, offsetDays = -1), 150.0)
@@ -107,7 +118,7 @@ class GoosePkLuminanceMathTest {
         f.dose(PkCompoundCatalog.MAGNESIUM_GLYCINATE, f.at(8))
         val snapshot = f.snapshot()
         assertNull(f.strip(snapshot))
-        assertFalse(f.profile(snapshot).hasLowerRail)
+        assertTrue(f.profile(snapshot).hasLowerRail)
     }
 
     @Test fun weeklyDepotNeverBecomesAStripLane() = runBlocking {
@@ -127,7 +138,7 @@ class GoosePkLuminanceMathTest {
         val snap = f.snapshot()
         val inputs = GoosePkLuminanceMath.laneInputsFrom24h(snap)
         val aggregate = f.strip(snap)!!.lanes.also { assertEquals(3, it.size) }.last()
-        assertNull(aggregate.colorRole)
+        assertEquals("aggregate", aggregate.compoundId)
         assertEquals("+3 more", aggregate.label)
         val folded = inputs.drop(2).map { input ->
             GoosePkLuminanceMath.buildStrip(listOf(input), snap.windowStartEpochSec, snap.windowEndEpochSec, null)!!.lanes.single()
@@ -144,13 +155,15 @@ class GoosePkLuminanceMathTest {
         assertTrue(sample.nominal < 50.0 && sample.high >= 50.0)
         val caution = f.strip(snap, f.at(23))!!
         assertTrue(caution.isBedtimeCaution)
-        assertEquals(23f / 24f, caution.bedtimeFraction!!, 0.001f)
+        // 23:00 is 19 hours into the logical day, which starts at 04:00.
+        assertEquals(19f / 24f, caution.bedtimeFraction!!, 0.001f)
 
         val light = PkDisplayFixture()
         light.dose(PkCompoundCatalog.CAFFEINE, light.at(7), 40.0)
         val lightDay = light.snapshot()
         assertFalse(light.strip(lightDay, light.at(23))!!.isBedtimeCaution)
-        assertNull(light.strip(lightDay, light.at(2, offsetDays = 1))!!.bedtimeFraction)
+        // A bedtime after the logical day ends (04:00 the next morning) is not on the strip.
+        assertNull(light.strip(lightDay, light.at(5, offsetDays = 1))!!.bedtimeFraction)
     }
 
     @Test fun samplePkCurveAtInterpolatesLinearlyOrdersBoundsAndReturnsNullOutsideRange() = runBlocking {
@@ -183,7 +196,10 @@ class GoosePkLuminanceMathTest {
         assertTrue(sleep.activeCompounds.any { it.isLongActingWeekly } || sleep.weeklyDepots.isNotEmpty())
         val lane = GoosePkLuminanceMath.laneInputsFromPreSleep(sleep).single()
         assertEquals(PkCompoundCatalog.ETHANOL.id, lane.compoundId)
-        assertEquals(PkSeriesColorRole.WARNING, lane.colorRole)
+        assertEquals(
+            GooseCompoundColors.forCompound(PkCompoundCatalog.ETHANOL.id, GooseDarkTokens),
+            GooseCompoundColors.forCompound(lane.compoundId, GooseDarkTokens),
+        )
         assertNull(lane.doseReference)
     }
 

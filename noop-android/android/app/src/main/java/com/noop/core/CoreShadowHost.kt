@@ -44,7 +44,7 @@ object CoreShadowHost {
         if (!openStore(context, deviceId)) return
         followDevices(context, deviceId.takeIf { followActive })
         val prefs = NoopPrefs.of(context)
-        com.noop.ui.goose.GooseRestMode(prefs).sync(null, adoptLegacy = true)
+        com.noop.ui.recovery.GooseRestMode(prefs).sync(null, adoptLegacy = true)
     }
 
     fun openStore(context: Context, deviceId: String = ""): Boolean {

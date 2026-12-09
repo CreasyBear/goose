@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.today.GooseQuickAction
+import com.noop.ui.today.resolveDefaultCaptureEpochSec
+import com.noop.ui.biohack.*
+
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.PkPreset
 import com.noop.biohack.pk.DoseQuantity
@@ -16,6 +21,8 @@ import org.junit.Test
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneOffset
+import com.noop.ui.today.GooseQuickActionDisposition
+import com.noop.ui.today.resolveGooseQuickActionDisposition
 
 /**
  * Contract test suite proving `INV-INT-01`, `INV-INT-02`, `INV-INT-03`, `INV-INT-08`, and
@@ -60,15 +67,16 @@ class GooseIntakeNavigationAndSheetContractTest {
             resolveGooseQuickActionDisposition(GooseQuickAction.AddNap),
         )
 
-        // Verify GooseActionFlows wires GooseIntakeCaptureSheet + IntakeUndoSnackbar in-place
-        val actionFlowsSrc = File(locateGooseDir(), "GooseActionFlows.kt").readText(Charsets.UTF_8)
+        // Verify QuickLogSheet wires IntakeCaptureSheet + UndoReceiptPrompt in-place
+        val gooseDir = locateGooseDir()
+        val actionFlowsSrc = File(requireNotNull(gooseDir.parentFile), "today/QuickLogSheet.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "GooseActionSheet must render GooseIntakeCaptureSheet in-place",
-            actionFlowsSrc.contains("GooseIntakeCaptureSheet("),
+            "GooseActionSheet must render IntakeCaptureSheet in-place",
+            actionFlowsSrc.contains("IntakeCaptureSheet("),
         )
         assertTrue(
-            "GooseActionSheet must render 5s IntakeUndoSnackbar after commit",
-            actionFlowsSrc.contains("IntakeUndoSnackbar("),
+            "GooseActionSheet must render 5s UndoReceiptPrompt after commit",
+            actionFlowsSrc.contains("UndoReceiptPrompt("),
         )
         assertTrue(
             "GooseActionSheet must label the dose capture verb cleanly as Log Dose / Stack",
@@ -182,9 +190,7 @@ class GooseIntakeNavigationAndSheetContractTest {
             Regex("""\bfontSize\s*=\s*[^\n,]*\.sp\b"""),
         )
         for (name in laneCFiles) {
-            val file = File(gooseDir, name)
-            assertTrue("Expected $name to exist", file.isFile)
-            val src = file.readText(Charsets.UTF_8)
+            val src = waveDSource(gooseDir, name)
             for (rx in forbidden) {
                 assertFalse("Guard violation in $name matching '${rx.pattern}'", rx.containsMatchIn(src))
             }
@@ -192,12 +198,12 @@ class GooseIntakeNavigationAndSheetContractTest {
             assertFalse("$name must use runCatchingCancellable, never bare runCatching {", src.contains("runCatching {"))
         }
 
-        val captureSrc = File(gooseDir, "GooseIntakeCaptureSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("Capture sheet must confirm discard when staging tray is non-empty", captureSrc.contains("IntakeDiscardConfirmBanner("))
+        val captureSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
+        assertTrue("Capture sheet must confirm discard when staging tray is non-empty", captureSrc.contains("IntakeDiscardConfirmPrompt("))
         assertTrue("Capture sheet must show arithmetic disclaimer on reconstitution math", captureSrc.contains("PkReconstitutionMath.ARITHMETIC_DISCLAIMER"))
-        assertTrue("Capture sheet must embed shared IntakeStagingTray", captureSrc.contains("IntakeStagingTray("))
+        assertTrue("Capture sheet must embed shared IntakeStagingHost", captureSrc.contains("IntakeStagingHost("))
 
-        val stagingSrc = File(gooseDir, "GooseIntakeStagingState.kt").readText(Charsets.UTF_8)
+        val stagingSrc = waveDSource(gooseDir, "GooseIntakeStagingState.kt")
         assertTrue("Commit executor must eagerly invoke PkFoodSyncEngine.reconcileDay", stagingSrc.contains("PkFoodSyncEngine.reconcileDay("))
         assertTrue("Undo window must default to 5_000L ms", stagingSrc.contains("const val UNDO_WINDOW_MS: Long = 5_000L"))
 
@@ -215,17 +221,19 @@ class GooseIntakeNavigationAndSheetContractTest {
     @Test
     fun p1_1_gooseRootThreadsSelectedDateIntoGooseActionSheetAndHistoricalIntakeLogsToThatDay() = runBlocking {
         val gooseDir = locateGooseDir()
-        val rootSrc = File(gooseDir, "GooseRoot.kt").readText(Charsets.UTF_8)
+        val uiDir = requireNotNull(gooseDir.parentFile)
+        val rootSrc = File(uiDir, "GooseRoot.kt").readText(Charsets.UTF_8)
         val actionSheetCall = Regex("""GooseActionSheet\s*\(([\s\S]*?)\)""").find(rootSrc)?.groupValues?.get(1).orEmpty()
         assertTrue(
             "P1-1: GooseRoot must pass selectedDate = selectedDate into GooseActionSheet",
             actionSheetCall.contains("selectedDate = selectedDate"),
         )
 
-        val actionFlowsSrc = File(gooseDir, "GooseActionFlows.kt").readText(Charsets.UTF_8)
+        val quickLogSrc = File(uiDir, "today/QuickLogSheet.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "P1-1: GooseActionSheet must forward selectedDate = selectedDate into GooseIntakeCaptureSheet",
-            actionFlowsSrc.contains("GooseIntakeCaptureSheet(\n                selectedDate = selectedDate,"),
+            "P1-1: GooseActionSheet must forward selectedDate into IntakeCaptureSheet",
+            quickLogSrc.contains("IntakeCaptureSheet(\n            selectedDate = date,") &&
+                quickLogSrc.contains("intakeCaptureSlot(\n                selectedDate,"),
         )
 
         // Behavioral verification: historical selectedDate preserves wall-clock time-of-day (never clamping to 23:59:59)
@@ -273,26 +281,26 @@ class GooseIntakeNavigationAndSheetContractTest {
     @Test
     fun p1_2_unifiedFullScreenDialogHostsFoodAndDoseLoggersAndKeepsScanVoiceReachable() {
         val gooseDir = locateGooseDir()
-        val captureSrc = File(gooseDir, "GooseIntakeCaptureSheet.kt").readText(Charsets.UTF_8)
+        val captureSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
         assertTrue(
             "GooseIntakeCaptureSheet must host edge-to-edge full-screen Dialog",
             captureSrc.contains("DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)"),
         )
         assertTrue(
-            "GooseIntakeCaptureSheet must delegate FOOD_AND_DRINK to GooseFoodLoggerScreen",
-            captureSrc.contains("GooseFoodLoggerScreen("),
+            "GooseIntakeCaptureSheet must delegate FOOD_AND_DRINK to FoodLoggerScreen",
+            captureSrc.contains("FoodLoggerScreen("),
         )
         assertTrue(
-            "GooseIntakeCaptureSheet must delegate DOSE_AND_STACK to GooseDoseLoggerScreen",
-            captureSrc.contains("GooseDoseLoggerScreen("),
+            "GooseIntakeCaptureSheet must delegate DOSE_AND_STACK to DoseLoggerScreen",
+            captureSrc.contains("DoseLoggerScreen("),
         )
         assertFalse(
-            "P1-2: SCAN / VOICE › must not be trapped in an else-if branch behind AS USUAL habit",
+            "P1-2: SCAN › must not be trapped in an else-if branch behind AS USUAL habit",
             captureSrc.contains("else if (onOpenFullFoodScanner != null)"),
         )
         assertTrue(
-            "P1-2: SCAN / VOICE › shortcut must remain surfaced when provided",
-            captureSrc.contains("text = \"SCAN / VOICE ›\""),
+            "P1-2: SCAN › shortcut must remain surfaced when provided",
+            captureSrc.contains("GooseTextDoor(\"Scan\""),
         )
     }
 }

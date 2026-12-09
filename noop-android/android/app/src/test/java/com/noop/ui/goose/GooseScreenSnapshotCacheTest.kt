@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseScreenSnapshotCache
 import com.noop.core.CoreRead.TIME_SENSITIVE_DAY_TTL_MS
 import java.util.concurrent.Executors
 import org.junit.Assert.*
@@ -9,6 +11,15 @@ class GooseScreenSnapshotCacheTest {
     private val key = GooseScreenSnapshotCache.Key("today", "", 42, true, "UTC", "source", 4, 5, 6, 7, "")
     private val cache = GooseScreenSnapshotCache()
     private data class Snapshot(val points: List<Int> = emptyList())
+
+    @Test fun olderReadCannotPublishOrEvictCurrentDay() {
+        val updated = key.copy(foodRevision = key.foodRevision + 1)
+        val current = Snapshot(listOf(1))
+        cache.put(updated, current, 10)
+        cache.put(key, Snapshot(listOf(1)), 10)
+        assertSame(current, cache.peek<Snapshot>(updated)?.value)
+        assertNull(cache.peek<Snapshot>(key))
+    }
 
     @Test fun exactFreshHitReturnsStoredInstance() {
         val snap = Snapshot()

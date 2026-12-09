@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The doses widget, the dose-due notifications and the reminder settings (R5-04, DESIGN-SPEC-R5 §3). Every word they show lives here. -->
+<resources>
+    <!-- Shared words -->
+    <string name="doses_w_title">Doses</string>
+    <string name="doses_w_taken">Taken</string>
+    <string name="doses_w_undo">Undo</string>
+    <string name="doses_w_log">Log</string>
+    <string name="doses_w_open_chevron">›</string>
+    <string name="doses_w_goose_mark">goose</string>
+    <string name="doses_w_open_description">Open doses</string>
+
+    <!-- 2×1 tight: one line, at most 10 characters -->
+    <string name="doses_w_tight_due">Due %1$s</string>
+    <string name="doses_w_tight_late">Late %1$s</string>
+    <string name="doses_w_tight_multi">%1$d due</string>
+    <string name="doses_w_tight_logged">Logged</string>
+    <string name="doses_w_tight_low">%1$d low</string>
+    <string name="doses_w_tight_next">Next %1$s</string>
+    <string name="doses_w_tight_next_later">Next dose</string>
+    <string name="doses_w_tight_none">No doses</string>
+
+    <!-- 2×1 two-line: line 1 at most 11 characters, line 2 a time -->
+    <string name="doses_w_dose_due">Dose due</string>
+    <string name="doses_w_overdue">Overdue</string>
+    <plurals name="doses_w_n_doses_due">
+        <item quantity="one">%1$d dose due</item>
+        <item quantity="other">%1$d doses due</item>
+    </plurals>
+    <string name="doses_w_logged">Logged</string>
+    <string name="doses_w_running_low">Running low</string>
+    <plurals name="doses_w_n_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <string name="doses_w_next">Next</string>
+    <string name="doses_w_next_day">Next · %1$s</string>
+    <string name="doses_w_none">None</string>
+    <string name="doses_w_open">Open</string>
+
+    <!-- 4×2: line A, line B, row C -->
+    <string name="doses_w_a_due">Due %1$s</string>
+    <string name="doses_w_a_overdue">Overdue %1$s</string>
+    <string name="doses_w_a_since">Since %1$s</string>
+    <string name="doses_w_a_logged">Logged %1$s</string>
+    <string name="doses_w_a_next">Next %1$s</string>
+    <plurals name="doses_w_b_n_doses">
+        <item quantity="one">%1$d dose</item>
+        <item quantity="other">%1$d doses</item>
+    </plurals>
+    <string name="doses_w_b_more">%1$s +%2$d</string>
+    <string name="doses_w_b_dose_logged">Dose logged</string>
+    <string name="doses_w_b_next_dose">Next dose</string>
+    <string name="doses_w_b_no_schedule">No schedule</string>
+    <string name="doses_w_b_tap_to_open">Tap to open</string>
+    <string name="doses_w_c_until">until %1$s</string>
+    <string name="doses_w_c_nothing_else_today">Nothing else today</string>
+    <string name="doses_w_c_nothing_due_now">Nothing due now</string>
+    <string name="doses_w_c_low_named">Running low: %1$s</string>
+    <plurals name="doses_w_c_low_count">
+        <item quantity="one">Running low · %1$d item</item>
+        <item quantity="other">Running low · %1$d items</item>
+    </plurals>
+
+    <!-- Notifications: shade (names shown) and the public, name-free lock-screen line -->
+    <string name="doses_n_channel">Doses</string>
+    <string name="doses_n_snooze">Snooze 15 min</string>
+    <string name="doses_n_name_amount">%1$s · %2$s</string>
+    <string name="doses_n_due">Due %1$s</string>
+    <string name="doses_n_overdue_since">Overdue since %1$s</string>
+    <string name="doses_n_dose_logged">Dose logged</string>
+    <string name="doses_n_undo_until">Undo until %1$s</string>
+    <string name="doses_n_public_due">Dose due · %1$s</string>
+    <string name="doses_n_public_overdue">Dose overdue · %1$s</string>
+    <plurals name="doses_n_public_multi">
+        <item quantity="one">%1$d dose due · since %2$s</item>
+        <item quantity="other">%1$d doses due · since %2$s</item>
+    </plurals>
+    <string name="doses_n_public_logged">Dose logged · Undo until %1$s</string>
+    <plurals name="doses_n_public_low">
+        <item quantity="one">%1$d running low</item>
+        <item quantity="other">%1$d running low</item>
+    </plurals>
+
+    <!-- Doses › ⋯ › Reminders & widget, and the first schedule's one question -->
+    <string name="doses_s_more">Reminders and widget</string>
+    <string name="doses_s_title">Reminders &amp; widget</string>
+    <string name="doses_s_reminders">Due-dose reminders</string>
+    <string name="doses_s_reminders_sub">A notification when a scheduled dose is due</string>
+    <string name="doses_s_hide_names">Hide compound names</string>
+    <string name="doses_s_hide_names_sub">On the widget, notifications and the lock screen. Amounts are hidden too.</string>
+    <string name="doses_s_remind_first">Remind me when it\'s due</string>
+</resources>

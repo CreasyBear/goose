@@ -414,7 +414,7 @@ class GoosePondWorldEngineTest {
                     rx.containsMatchIn(combined),
                 )
             }
-            assertFalse("Zero MAC/path/email PII in inspector card: $combined", Regex("[/]Users/").containsMatchIn(combined))
+            assertFalse("Zero MAC/path/email PII in inspector card: $combined", combined.contains("/Users/"))
         }
     }
 

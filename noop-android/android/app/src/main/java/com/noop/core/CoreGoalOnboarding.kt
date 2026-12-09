@@ -65,7 +65,7 @@ object CoreGoalOnboarding {
             (0 until t.length()).map { t.getJSONObject(it).let { x -> x.getString("id") to x.getString("label") } },
             opt("kindNote"), o.getString("goalTitle"), o.getString("summary"),
             opt("warning"), o.optBoolean("veryAggressive"), o.optBoolean("requiresReason"),
-            opt("limit"), opt("replaceId"), o.optBoolean("hasRoom", true), opt("limitText"),
+            opt("limit"), opt("replaceId"), o.optBoolean("hasRoom", false), opt("limitText"),
             o.optBoolean("offer"), o.optBoolean("saved"), l.keys().asSequence().associateWith { l.getString(it) },
         )
     }

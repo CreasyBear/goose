@@ -472,7 +472,7 @@ class JournalRecurringDefaultsTest {
         }
         val day = JournalCheckInDay(dayKey, {
             val rows = if (importVisible) listOf(imported) else emptyList()
-            com.noop.ui.goose.resolveJournalSpellings(rows, catalog).associate { it.question to JournalAnswer(it.answeredYes, it.numericValue) }
+            com.noop.ui.biohack.resolveJournalSpellings(rows, catalog).associate { it.question to JournalAnswer(it.answeredYes, it.numericValue) }
         }, { _, _, _ -> error("Explicit write would clobber the import") },
             { d, question, answer -> store.insertDefaultIfAbsent(JOURNAL_DEVICE_ID, d, question, answer, expectedOwner = "fixture") })
         val defaults = mapOf("duration logged" to false)

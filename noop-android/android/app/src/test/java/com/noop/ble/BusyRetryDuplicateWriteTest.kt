@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * #791: a BUSY-refused write that was delivered anyway must not be repeated.
  *
- * A reporter on an Android device sent one `GET_DATA_RANGE` and received THREE CRC-valid responses whose
+ * A reporter on a Galaxy S24 Ultra sent one `GET_DATA_RANGE` and received THREE CRC-valid responses whose
  * strap-side sequence numbers advanced (0x7e/0x7f/0x80) while the origin-seq echo stayed at 0x0a — so the
  * strap really did receive the command three times. It happened only after a burst of `writeCharacteristic
  * busy; retry n/12` lines and never on ticks without them: the stack reported the write as refused, sent it

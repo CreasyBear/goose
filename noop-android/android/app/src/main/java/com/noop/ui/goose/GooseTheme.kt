@@ -1,6 +1,10 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
+import com.noop.ui.RecoveryTier
 import android.app.Activity
+import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -19,6 +23,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -32,45 +37,71 @@ import com.noop.R
  * [GooseTheme.tokens] (or the [GooseColors] semantic facade backed by [GooseDarkTokens]).
  */
 private object GoosePrimitives {
-    // Palette B — Nordic Slate architectural surface & border ramp (zero harsh pure black)
-    val Nordic950 = Color(0xFF131820)
-    val Nordic950Alpha92 = Color(0xEB131820)
-    val Nordic920 = Color(0xFF171D27)
-    val Nordic900 = Color(0xFF1C232E)
-    val Nordic900Alpha95 = Color(0xF21C232E)
-    val Nordic850 = Color(0xFF252F3D)
-    val Nordic820 = Color(0xFF283342)
-    val Nordic780 = Color(0xFF313D4E)
-    val Nordic760 = Color(0xFF334052)
-    val Nordic720 = Color(0xFF3B495E)
-    val Nordic680 = Color(0xFF44546B)
-    val Nordic600 = Color(0xFF5E6B7E)
-    val Nordic600Alpha24 = Color(0x3D5E6B7E)
+    // Neural-Cortex §1.1–1.4 — Void, ambient fields, graticule, and horizon
+    val PureOledBlack = Color(0xFF000000)
+    val PureOledScrimMid = Color(0xEB000000)
+    val Void = Color(0xFF030406)
+    val VoidScrimMid = Color(0xEB030406)
+    val FieldLunar = Color(0xFF2A3350)
+    val FieldPrism = Color(0xFF4A2E55)
+    val FieldOchre = Color(0xFF55402A)
+    val Graticule = Color(0x38FFFFFF)
+    val GraticuleFaint = Color(0x17FFFFFF)
+    val GraticuleWash = Color(0x0AFFFFFF)
+    val GraticuleOptimal = Color(0x12FFFFFF)
+    val GraticuleMask = Color(0x1AFFFFFF)
+    val Horizon = Color(0xFFECEFF3)
+    val BedPlane = Color(0xFF9EA4E9)
+    val BedPlaneBand = Color(0x339EA4E9)
 
-    // Crisp fog & cool slate neutral ink scale
-    val Fog50 = Color(0xFFE7ECF2)
-    val Fog50Alpha04 = Color(0x0AE7ECF2)
-    val Fog50Alpha14 = Color(0x24E7ECF2)
-    val Fog50Alpha26 = Color(0x42E7ECF2)
-    val Fog100 = Color(0xFFDCE4EE)
-    val Slate300 = Color(0xFF94A3B8)
-    val Slate400 = Color(0xFF8695AA)
-    val SlateLabel = Color(0xFF8D9DB2)
-    val Slate500 = Color(0xFF76859B)
+    // Ink ramp
+    val Ink100 = Color(0xFFECEFF3)
+    val Ink300 = Color(0xFFADB1B9)
+    val Ink500 = Color(0xFF878C95)
+    val Ink500HC = Color(0xFFA3A8B0)
 
-    // Desaturated instrument telemetry chromatics (WCAG AA >= 4.5:1 across all slate surfaces)
-    val Sage400 = Color(0xFF48C78E)
-    val Teal400 = Color(0xFF4EC2B4)
-    val Amber400 = Color(0xFFE0B65E)
-    val Amber400Alpha20 = Color(0x33E0B65E)
-    val Copper400 = Color(0xFFDF9358)
-    val Copper400Alpha18 = Color(0x2EDF9358)
-    val Coral400 = Color(0xFFEA7B7B)
-    val Sky400 = Color(0xFF65ADE8)
-    val Sky400Alpha12 = Color(0x1F65ADE8)
-    val Indigo300 = Color(0xFF8CA6D8)
-    val Indigo300Alpha20 = Color(0x338CA6D8)
-    val Violet300 = Color(0xFFA694DE)
+    // Signals
+    val RecoveryHigh = Color(0xFF68D7A1)
+    val RecoveryMid = Color(0xFFEBC669)
+    val RecoveryLow = Color(0xFFF07F77)
+    val Amber = Color(0xFFFFA659)
+    val AmberBand = Color(0x33FFA659)
+    val NeutralSilver = Color(0xFFC0C4CB)
+    val FoodWarm = Color(0xFFEEB97B)
+    val BurnCool = Color(0xFF64BCED)
+    val Protein = Color(0xFFA7B5E8)
+    val LabGlacier = Color(0xFF4EC2B4)
+    val DestructiveRose = Color(0xFFF27FA3)
+    val DoorCyan = Color(0xFF6CCBE0)
+
+    // Sleep stages
+    val StageDeep = Color(0xFF6568B6)
+    val StageLight = Color(0xFF8E9AD7)
+    val StageRem = Color(0xFF7FCBDE)
+    val StageAwake = Color(0xFFEDC793)
+    val StageUnknownSlate = Color(0xFF5E6673)
+    val GapOffWrist = Color(0x3D5E6673)
+
+    // HR zones (Z1..Z5)
+    val Zone1 = Color(0xFF7E8CA3)
+    val Zone2 = Color(0xFF3D9BB8)
+    val Zone3 = Color(0xFFA9CF6B)
+    val Zone4 = Color(0xFFF28B3D)
+    val Zone5 = Color(0xFFE5566F)
+
+    // 12 molecular light slots (compoundPalette order)
+    val CompoundTirzepatide = Color(0xFFED48BB)
+    val CompoundCaffeine = Color(0xFF7C8EFF)
+    val CompoundEthanol = Color(0xFFE06828)
+    val CompoundMagnesium = Color(0xFF73DFDF)
+    val CompoundVitaminD3 = Color(0xFFB0B6FE)
+    val CompoundCreatine = Color(0xFF6A7587)
+    val CompoundSemaglutide = Color(0xFF6EAC46)
+    val CompoundMelatonin = Color(0xFF8071C8)
+    val CompoundLTheanine = Color(0xFFB276CD)
+    val CompoundNicotine = Color(0xFFB47E60)
+    val CompoundOmega3 = Color(0xFF43A6C3)
+    val CompoundAshwagandha = Color(0xFFBEF2DE)
 }
 
 /**
@@ -99,6 +130,8 @@ data class GooseTokens(
     val contentSecondary: Color,
     val contentTertiary: Color,
     val contentDockInactive: Color,
+    /** Tappable text ("doors": Day clock ›, + Activity). Used for nothing static. */
+    val contentDoor: Color,
     val contentOnPrimarySurface: Color,
     val contentOnActionPrimary: Color,
     // Borders / Rules / Tracks
@@ -116,6 +149,8 @@ data class GooseTokens(
     val signalSleep: Color,
     val signalLabActive: Color,
     val signalWarning: Color,
+    /** Destructive actions (Delete, Remove). Never the warning colour. */
+    val signalDestructive: Color,
     // Sleep Stages
     val stageAwake: Color,
     val stageRem: Color,
@@ -136,8 +171,25 @@ data class GooseTokens(
     val chartSwatchActivity: Color,
     val chartCrosshair: Color,
     val chartHaloKnockout: Color,
-    // HR Zones (Z1..Z5)
+    // HR Zones (Z1..Z5): their own ramp, no hue shared with a signal role
     val zoneColors: List<Color>,
+    /** Palette the compound resolver (`GooseCompoundColors`) draws from; one colour per compound. */
+    val compoundPalette: List<Color>,
+    // Neural-Cortex additive tokens (defaulted for backwards compatibility)
+    val surfaceVoid: Color = GoosePrimitives.Void,
+    val borderGraticule: Color = GoosePrimitives.Graticule,
+    val borderGraticuleFaint: Color = GoosePrimitives.GraticuleFaint,
+    val ambientLunar: Color = GoosePrimitives.FieldLunar,
+    val ambientPrism: Color = GoosePrimitives.FieldPrism,
+    val ambientOchre: Color = GoosePrimitives.FieldOchre,
+    val signalAmber: Color = GoosePrimitives.Amber,
+    val signalNeutralSilver: Color = GoosePrimitives.NeutralSilver,
+    val signalFoodWarm: Color = GoosePrimitives.FoodWarm,
+    val signalBurnCool: Color = GoosePrimitives.BurnCool,
+    val signalProtein: Color = GoosePrimitives.Protein,
+    val contentTertiaryHighContrast: Color = GoosePrimitives.Ink500HC,
+    val lineNow: Color = GoosePrimitives.Horizon,
+    val lineBedtime: Color = GoosePrimitives.BedPlane,
 ) {
     fun forRecovery(charge: Double?): Color = when (GooseLogic.recoveryTier(charge)) {
         RecoveryTier.High -> signalRecoveryHigh
@@ -148,63 +200,82 @@ data class GooseTokens(
 }
 
 val GooseDarkTokens = GooseTokens(
-    surfaceCanvas = GoosePrimitives.Nordic950,
-    surfaceInstrument = GoosePrimitives.Nordic920,
-    surfaceSlab = GoosePrimitives.Nordic900,
-    surfaceSlabWash = GoosePrimitives.Fog50Alpha04,
-    surfaceElevated = GoosePrimitives.Nordic850,
-    surfaceDock = GoosePrimitives.Nordic900Alpha95,
-    surfaceDockActive = GoosePrimitives.Fog50Alpha14,
-    surfaceScrimBottomMid = GoosePrimitives.Nordic950Alpha92,
-    surfaceScrimBottomSolid = GoosePrimitives.Nordic950,
-    surfaceActionPrimary = GoosePrimitives.Fog100,
-    contentPrimary = GoosePrimitives.Fog50,
-    contentSecondary = GoosePrimitives.Slate300,
-    contentTertiary = GoosePrimitives.SlateLabel,
-    contentDockInactive = GoosePrimitives.Slate400,
-    contentOnPrimarySurface = GoosePrimitives.Nordic950,
-    contentOnActionPrimary = GoosePrimitives.Nordic950,
-    borderHairline = GoosePrimitives.Nordic780,
-    borderGridRule = GoosePrimitives.Nordic720,
-    borderDock = GoosePrimitives.Nordic680,
-    borderDockActive = GoosePrimitives.Fog50Alpha26,
-    trackSubtle = GoosePrimitives.Nordic820,
-    trackMicroTickUnlit = GoosePrimitives.Nordic760,
-    signalRecoveryHigh = GoosePrimitives.Sage400,
-    signalRecoveryMid = GoosePrimitives.Amber400,
-    signalRecoveryLow = GoosePrimitives.Coral400,
-    signalStrain = GoosePrimitives.Sky400,
-    signalSleep = GoosePrimitives.Indigo300,
-    signalLabActive = GoosePrimitives.Teal400,
-    signalWarning = GoosePrimitives.Copper400,
-    stageAwake = GoosePrimitives.Copper400,
-    stageRem = GoosePrimitives.Violet300,
-    stageLight = GoosePrimitives.Indigo300,
-    stageDeep = GoosePrimitives.Sky400,
-    stageUnknown = GoosePrimitives.Nordic600,
-    stageUnscored = GoosePrimitives.Nordic600,
-    stageUnsureRule = GoosePrimitives.Slate300,
-    stageAsleep = GoosePrimitives.Indigo300,
-    trackTrace = GoosePrimitives.Slate300,
-    chartBandOptimal = GoosePrimitives.Sky400Alpha12,
-    chartBandSleep = GoosePrimitives.Indigo300Alpha20,
-    chartBandActivity = GoosePrimitives.Amber400Alpha20,
-    chartBandActivityMask = GoosePrimitives.Copper400Alpha18,
-    chartGapOffWrist = GoosePrimitives.Nordic600Alpha24,
-    chartSwatchSleep = GoosePrimitives.Indigo300.copy(alpha = 0.80f),
-    chartSwatchActivity = GoosePrimitives.Amber400.copy(alpha = 0.86f),
-    chartCrosshair = GoosePrimitives.Slate300.copy(alpha = 0.82f),
-    chartHaloKnockout = GoosePrimitives.Nordic920,
+    surfaceCanvas = GoosePrimitives.Void,
+    surfaceInstrument = GoosePrimitives.Void,
+    surfaceSlab = GoosePrimitives.Void,
+    surfaceSlabWash = GoosePrimitives.GraticuleWash,
+    surfaceElevated = GoosePrimitives.Void,
+    surfaceDock = GoosePrimitives.Void,
+    surfaceDockActive = GoosePrimitives.GraticuleMask,
+    surfaceScrimBottomMid = GoosePrimitives.VoidScrimMid,
+    surfaceScrimBottomSolid = GoosePrimitives.Void,
+    surfaceActionPrimary = GoosePrimitives.Ink100,
+    contentPrimary = GoosePrimitives.Ink100,
+    contentSecondary = GoosePrimitives.Ink300,
+    contentTertiary = GoosePrimitives.Ink500,
+    contentDockInactive = GoosePrimitives.Ink500,
+    contentDoor = GoosePrimitives.DoorCyan,
+    contentOnPrimarySurface = GoosePrimitives.Void,
+    contentOnActionPrimary = GoosePrimitives.Void,
+    borderHairline = GoosePrimitives.GraticuleFaint,
+    borderGridRule = GoosePrimitives.Graticule,
+    borderDock = GoosePrimitives.GraticuleFaint,
+    borderDockActive = GoosePrimitives.Graticule,
+    trackSubtle = GoosePrimitives.GraticuleFaint,
+    trackMicroTickUnlit = GoosePrimitives.GraticuleFaint,
+    signalRecoveryHigh = GoosePrimitives.RecoveryHigh,
+    signalRecoveryMid = GoosePrimitives.RecoveryMid,
+    signalRecoveryLow = GoosePrimitives.RecoveryLow,
+    signalStrain = GoosePrimitives.BurnCool,
+    signalSleep = GoosePrimitives.BedPlane,
+    signalLabActive = GoosePrimitives.LabGlacier,
+    signalWarning = GoosePrimitives.Amber,
+    signalDestructive = GoosePrimitives.DestructiveRose,
+    stageAwake = GoosePrimitives.StageAwake,
+    stageRem = GoosePrimitives.StageRem,
+    stageLight = GoosePrimitives.StageLight,
+    stageDeep = GoosePrimitives.StageDeep,
+    stageUnknown = GoosePrimitives.StageUnknownSlate,
+    stageUnscored = GoosePrimitives.StageUnknownSlate,
+    stageUnsureRule = GoosePrimitives.Ink300,
+    stageAsleep = GoosePrimitives.BedPlane,
+    trackTrace = GoosePrimitives.Ink300,
+    chartBandOptimal = GoosePrimitives.GraticuleOptimal,
+    chartBandSleep = GoosePrimitives.BedPlaneBand,
+    chartBandActivity = GoosePrimitives.AmberBand,
+    chartBandActivityMask = GoosePrimitives.GraticuleMask,
+    chartGapOffWrist = GoosePrimitives.GapOffWrist,
+    chartSwatchSleep = GoosePrimitives.BedPlane.copy(alpha = 0.80f),
+    chartSwatchActivity = GoosePrimitives.Amber.copy(alpha = 0.86f),
+    chartCrosshair = GoosePrimitives.Ink300.copy(alpha = 0.82f),
+    chartHaloKnockout = GoosePrimitives.Void,
     zoneColors = listOf(
-        GoosePrimitives.Slate500,
-        GoosePrimitives.Indigo300,
-        GoosePrimitives.Teal400,
-        GoosePrimitives.Amber400,
-        GoosePrimitives.Coral400,
+        GoosePrimitives.Zone1,
+        GoosePrimitives.Zone2,
+        GoosePrimitives.Zone3,
+        GoosePrimitives.Zone4,
+        GoosePrimitives.Zone5,
+    ),
+    compoundPalette = listOf(
+        GoosePrimitives.CompoundTirzepatide,
+        GoosePrimitives.CompoundCaffeine,
+        GoosePrimitives.CompoundEthanol,
+        GoosePrimitives.CompoundMagnesium,
+        GoosePrimitives.CompoundVitaminD3,
+        GoosePrimitives.CompoundCreatine,
+        GoosePrimitives.CompoundSemaglutide,
+        GoosePrimitives.CompoundMelatonin,
+        GoosePrimitives.CompoundLTheanine,
+        GoosePrimitives.CompoundNicotine,
+        GoosePrimitives.CompoundOmega3,
+        GoosePrimitives.CompoundAshwagandha,
     ),
 )
 
 val LocalGooseTokens = staticCompositionLocalOf { GooseDarkTokens }
+val LocalGooseReducedMotion = staticCompositionLocalOf { false }
+val LocalGoosePureOled = staticCompositionLocalOf { false }
+val LocalGooseHighContrast = staticCompositionLocalOf { false }
 
 object GooseTheme {
     val tokens: GooseTokens
@@ -270,6 +341,8 @@ object GooseColors {
     val LabActive = GooseDarkTokens.signalLabActive
     val Teal = GooseDarkTokens.signalLabActive
     val Warning = GooseDarkTokens.signalWarning
+    val Destructive = GooseDarkTokens.signalDestructive
+    val Door = GooseDarkTokens.contentDoor
 
     // Sleep stage palette (refined dark-room luminance)
     val StageAwake = GooseDarkTokens.stageAwake
@@ -283,6 +356,24 @@ object GooseColors {
 
     fun forRecovery(charge: Double?): Color = GooseDarkTokens.forRecovery(charge)
 }
+
+/**
+ * Bundled SIL OFL 1.1 Space Grotesk static fonts (`res/font/space_grotesk_light.ttf`,
+ * `res/font/space_grotesk_regular.ttf`), locked strictly to weights 300 and 400.
+ */
+val GooseSpaceGroteskFamily: FontFamily = FontFamily(
+    Font(R.font.space_grotesk_light, FontWeight.Light),
+    Font(R.font.space_grotesk_regular, FontWeight.Normal),
+)
+
+/**
+ * Bundled SIL OFL 1.1 Plus Jakarta Sans static fonts (`res/font/plus_jakarta_sans_regular.ttf`,
+ * `res/font/plus_jakarta_sans_medium.ttf`), weights 400 and 500.
+ */
+val GoosePlusJakartaFamily: FontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+)
 
 /**
  * Bundled SIL OFL 1.1 Inter variable font (`res/font/inter.ttf`) set to real optical weights
@@ -299,47 +390,161 @@ val GooseInterFamily: FontFamily = FontFamily(
     },
 )
 
-val GooseMonoFamily: FontFamily = FontFamily.Monospace
+/**
+ * The one bundled mono face for numbers, units, axis ticks, times and table figures: Roboto Mono (SIL OFL 1.1,
+ * variable weight, `res/font/roboto_mono.ttf`, licence in `assets/licenses/RobotoMono-OFL.txt`), chosen by a
+ * blind specimen pick (`DECISIONS.md` row 19). Its zero is always slashed and its figures always tabular.
+ * Swapping the face is this one line plus the font file. The platform monospace is retired everywhere.
+ */
+private val GooseMonoFontRes = R.font.roboto_mono
 
+/** No ligatures or contextual alternates in numbers. */
+private const val MONO_FEATURES = "liga 0, calt 0"
+
+@OptIn(ExperimentalTextApi::class)
+val GooseMonoFamily: FontFamily = FontFamily(
+    listOf(400, 500, 600, 700).map { w ->
+        Font(
+            resId = GooseMonoFontRes,
+            weight = FontWeight(w),
+            variationSettings = FontVariation.Settings(FontVariation.weight(w)),
+        )
+    },
+)
+
+/**
+ * The type scale: every role a screen may use. Space Grotesk carries monuments and titles;
+ * Plus Jakarta Sans carries body and labels; Inter carries coordinates, captions and numeric tables;
+ * [GooseMonoFamily] carries diagnostics only.
+ * Screens do not override sizes: a size that is not here is a new role, added here once.
+ */
 object GooseType {
-    // --- Layer C: Editorial Dawn ---
-    val HeroLight = TextStyle(
-        fontFamily = GooseInterFamily,
+    // --- Neural-Cortex type ramp ---
+    val Monument = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
         fontWeight = FontWeight.Light,
-        fontSize = 48.sp,
-        lineHeight = 52.sp,
-        letterSpacing = (-1.5).sp,
+        fontSize = 84.sp,
+        lineHeight = 77.sp,
+        letterSpacing = (-4.2).sp,
         fontFeatureSettings = "tnum",
         color = GooseColors.Bone,
     )
-    val HeroMedium = TextStyle(
+    val MonumentUnit = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 21.sp,
+        lineHeight = 21.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Muted,
+    )
+    val Title = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 26.sp,
+        lineHeight = 30.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Bone,
+    )
+    val Label = TextStyle(
         fontFamily = GooseInterFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Muted,
+    )
+    val LabelMedium = TextStyle(
+        fontFamily = GooseInterFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Bone,
+    )
+    val Coordinate = TextStyle(
+        fontFamily = GooseInterFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Tertiary,
+    )
+    val DiagnosticsMono = TextStyle(
+        fontFamily = GooseMonoFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = MONO_FEATURES,
+        color = GooseColors.Bone,
+    )
+
+    // --- Backward-compatible roles mapped onto Space Grotesk / Plus Jakarta Sans / Inter ---
+    val Headline = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 34.sp,
         lineHeight = 38.sp,
-        letterSpacing = (-0.8).sp,
-        fontFeatureSettings = "tnum",
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum, zero",
+        color = GooseColors.Bone,
+    )
+    /** The Charge dial's number: Space Grotesk Light at dial size. */
+    val HeroLight = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 48.sp,
+        lineHeight = 52.sp,
+        letterSpacing = (-0.96).sp,
+        fontFeatureSettings = "tnum, zero",
+        color = GooseColors.Bone,
+    )
+    /** A headline's unit (ms, bpm, %): Space Grotesk Normal at half headline size, secondary. */
+    val HeadlineUnit = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Muted,
+    )
+    /** Display text in Space Grotesk (Welcome, privacy page): words, not numbers. */
+    val HeroMedium = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 34.sp,
+        lineHeight = 38.sp,
+        letterSpacing = 0.sp,
         color = GooseColors.Bone,
     )
     val EditorialTitle = TextStyle(
-        fontFamily = GooseInterFamily,
-        fontWeight = FontWeight.Medium,
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Normal,
         fontSize = 18.sp,
         lineHeight = 24.sp,
-        letterSpacing = (-0.2).sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Bone,
+    )
+    /** The page header title (56 dp header band, LAYOUT-GRAMMAR 2.2). */
+    val HeaderTitle = TextStyle(
+        fontFamily = GooseSpaceGroteskFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp,
         color = GooseColors.Bone,
     )
 
-    // --- Layer A: Obsidian Athletic Instrument ---
+    /** Section label and kicker: caps, Inter, tertiary. The one section-label style. */
     val Overline = TextStyle(
         fontFamily = GooseInterFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 1.2.sp,
-        fontFeatureSettings = "tnum",
-        color = GooseColors.Muted,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.sp,
+        color = GooseColors.Tertiary,
     )
+    /** The goose dial's number (inside the aperture; untouched by the spine). */
     val DialNumber = TextStyle(
         fontFamily = GooseInterFamily,
         fontWeight = FontWeight.SemiBold,
@@ -349,12 +554,11 @@ object GooseType {
         fontFeatureSettings = "tnum",
         color = GooseColors.Bone,
     )
-    val HeroNumber = HeroLight
     val MetricNumber = TextStyle(
         fontFamily = GooseInterFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        lineHeight = 23.sp,
+        fontSize = 20.sp,
+        lineHeight = 24.sp,
         letterSpacing = (-0.3).sp,
         fontFeatureSettings = "tnum",
         color = GooseColors.Bone,
@@ -364,7 +568,7 @@ object GooseType {
         fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 20.sp,
-        letterSpacing = (-0.1).sp,
+        letterSpacing = 0.sp,
         color = GooseColors.Bone,
     )
     val Body = TextStyle(
@@ -372,6 +576,7 @@ object GooseType {
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
+        letterSpacing = 0.sp,
         color = GooseColors.Muted,
     )
     val Caption = TextStyle(
@@ -379,63 +584,43 @@ object GooseType {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.1.sp,
-        fontFeatureSettings = "tnum",
+        letterSpacing = 0.sp,
         color = GooseColors.Tertiary,
     )
     val TabularSmall = TextStyle(
         fontFamily = GooseInterFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
-        lineHeight = 16.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
         fontFeatureSettings = "tnum",
         color = GooseColors.Bone,
     )
 
-    // --- Layer B: Braun / Leica Telemetry Grid (Monospace tabular) ---
-    val MonoHero = TextStyle(
-        fontFamily = GooseMonoFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 36.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.8).sp,
-        fontFeatureSettings = "tnum",
-        color = GooseColors.Bone,
-    )
-    val MonoMetric = TextStyle(
-        fontFamily = GooseMonoFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 24.sp,
-        letterSpacing = (-0.3).sp,
-        fontFeatureSettings = "tnum",
-        color = GooseColors.Bone,
-    )
-    val MonoValue = TextStyle(
-        fontFamily = GooseMonoFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
-        lineHeight = 17.sp,
-        fontFeatureSettings = "tnum",
-        color = GooseColors.Bone,
-    )
-    val MonoLabel = TextStyle(
-        fontFamily = GooseMonoFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 1.1.sp,
-        fontFeatureSettings = "tnum",
-        color = GooseColors.Muted,
-    )
-    val MonoCaption = TextStyle(
-        fontFamily = GooseMonoFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.2.sp,
-        fontFeatureSettings = "tnum",
-        color = GooseColors.Tertiary,
+    const val MIN_READABLE_SP = 12f
+
+    /** Every live role by name, for the scale test and the report. */
+    val roles: Map<String, TextStyle> = linkedMapOf(
+        "Monument" to Monument,
+        "MonumentUnit" to MonumentUnit,
+        "Title" to Title,
+        "Label" to Label,
+        "LabelMedium" to LabelMedium,
+        "Coordinate" to Coordinate,
+        "DiagnosticsMono" to DiagnosticsMono,
+        "Headline" to Headline,
+        "HeroLight" to HeroLight,
+        "HeadlineUnit" to HeadlineUnit,
+        "HeroMedium" to HeroMedium,
+        "EditorialTitle" to EditorialTitle,
+        "HeaderTitle" to HeaderTitle,
+        "Overline" to Overline,
+        "DialNumber" to DialNumber,
+        "MetricNumber" to MetricNumber,
+        "CardTitle" to CardTitle,
+        "Body" to Body,
+        "Caption" to Caption,
+        "TabularSmall" to TabularSmall,
     )
 }
 
@@ -450,6 +635,45 @@ object GooseShapes {
     val Panel = RoundedCornerShape(10.dp)
     val Sheet = RoundedCornerShape(14.dp)
     val Pill = RoundedCornerShape(999.dp)
+}
+
+/**
+ * The spacing scale: 4, 8, 12, 16, 24, 32. Screens take every gap from these steps; hand-typed values retire.
+ * - [S4] inside a value and its unit or label;
+ * - [S8] between a label row and its first row;
+ * - [S12] between rows' own parts;
+ * - [S16] module padding and the page edge;
+ * - [Group] between groups (never less than 16);
+ * - [Section] between a module's content and the next module's.
+ */
+object GooseSpacing {
+    val S4 = 4.dp
+    val S8 = 8.dp
+    val S12 = 12.dp
+    val S16 = 16.dp
+    val S24 = 24.dp
+    val S32 = 32.dp
+
+    /** Gap between groups on a page. At least 16 dp; 24 dp. */
+    val Group = S24
+    /** Gap between two modules' content. */
+    val Section = S32
+    /** The page's left and right edge. */
+    val PageEdge = S16
+
+    val PanelGap = S16
+    val PanelInsetH = S16
+    val PanelInsetV = S16
+
+    @Deprecated("6 dp is off the scale; use S8", ReplaceWith("S8"))
+    val S6 = S8
+    @Deprecated("10 dp is off the scale; use S12", ReplaceWith("S12"))
+    val S10 = S12
+    @Deprecated("14 dp is off the scale; use S16", ReplaceWith("S16"))
+    val S14 = S16
+
+    /** The scale, in dp, in order. */
+    val steps: List<Dp> = listOf(S4, S8, S12, S16, S24, S32)
 }
 
 internal fun gooseColorScheme(tokens: GooseTokens) = darkColorScheme(
@@ -477,9 +701,44 @@ internal fun gooseColorScheme(tokens: GooseTokens) = darkColorScheme(
     onError = tokens.contentPrimary,
 )
 
+internal fun resolveGooseTokens(
+    tokens: GooseTokens = GooseDarkTokens,
+    pureOled: Boolean = false,
+    highContrast: Boolean = false,
+): GooseTokens {
+    val oledTokens = if (pureOled) {
+        tokens.copy(
+            surfaceCanvas = GoosePrimitives.PureOledBlack,
+            surfaceVoid = GoosePrimitives.PureOledBlack,
+            surfaceInstrument = GoosePrimitives.PureOledBlack,
+            surfaceSlab = GoosePrimitives.PureOledBlack,
+            surfaceElevated = GoosePrimitives.PureOledBlack,
+            surfaceDock = GoosePrimitives.PureOledBlack,
+            surfaceScrimBottomMid = GoosePrimitives.PureOledScrimMid,
+            surfaceScrimBottomSolid = GoosePrimitives.PureOledBlack,
+            chartHaloKnockout = GoosePrimitives.PureOledBlack,
+            contentOnPrimarySurface = GoosePrimitives.PureOledBlack,
+            contentOnActionPrimary = GoosePrimitives.PureOledBlack,
+        )
+    } else {
+        tokens
+    }
+    return if (highContrast) {
+        oledTokens.copy(
+            contentTertiary = oledTokens.contentTertiaryHighContrast,
+            contentDockInactive = oledTokens.contentTertiaryHighContrast,
+        )
+    } else {
+        oledTokens
+    }
+}
+
 @Composable
 fun GooseTheme(
     tokens: GooseTokens = GooseDarkTokens,
+    pureOled: Boolean = false,
+    highContrast: Boolean = false,
+    reducedMotion: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
@@ -491,14 +750,31 @@ fun GooseTheme(
             controller.isAppearanceLightNavigationBars = false
         }
     }
-    CompositionLocalProvider(LocalGooseTokens provides tokens) {
+    val resolvedReducedMotion = reducedMotion ?: if (!view.isInEditMode) {
+        runCatching {
+            Settings.Global.getFloat(
+                view.context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    } else {
+        false
+    }
+    val resolvedTokens = resolveGooseTokens(tokens, pureOled, highContrast)
+    CompositionLocalProvider(
+        LocalGooseTokens provides resolvedTokens,
+        LocalGooseReducedMotion provides resolvedReducedMotion,
+        LocalGoosePureOled provides pureOled,
+        LocalGooseHighContrast provides highContrast,
+    ) {
         MaterialTheme(
-            colorScheme = gooseColorScheme(tokens),
+            colorScheme = gooseColorScheme(resolvedTokens),
             typography = Typography(
                 displayLarge = GooseType.HeroLight,
                 headlineMedium = GooseType.HeroMedium,
                 titleMedium = GooseType.CardTitle,
-                bodyLarge = GooseType.Body.copy(color = tokens.contentPrimary),
+                bodyLarge = GooseType.Body.copy(color = resolvedTokens.contentPrimary),
                 bodyMedium = GooseType.Body,
                 bodySmall = GooseType.Caption,
                 labelMedium = GooseType.TabularSmall,

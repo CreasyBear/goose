@@ -1,5 +1,8 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
+import com.noop.ui.StrapIdentityCell
 import com.noop.ble.LiveState
 import com.noop.ble.ledger.FirmwareCapabilityRecord
 import com.noop.ble.ledger.LinkIdentity
@@ -102,26 +105,26 @@ class GooseStrapIdentityReadoutTest {
     @Test
     fun disconnectedShowsTheLastPersistedLinkWithWhenItWasSeen() {
         val r = read(row(), live = offline)
-        assertEquals("Last seen 12 Nov 01:00", r.lastSeen)
+        assertEquals("Last seen Nov 12 01:00", r.lastSeen)
         assertEquals("WHOOP MG", r.model.value)
         assertEquals(StrapIdentityCell("50.42.0.0", "Hello"), r.firmware)
         // A row a dead process left open still has a time: when it started.
-        assertEquals("Last seen 12 Nov 00:00", read(row(endedAtMs = null), live = offline).lastSeen)
+        assertEquals("Last seen Nov 12 00:00", read(row(endedAtMs = null), live = offline).lastSeen)
     }
 
     @Test
     fun theFirmwareChangeLineIsDurableAndTheCapabilityNoteIsFactual() {
         val changedOn = row().copy(linkId = "link-change", firmwareChangedFrom = "50.41.1.0")
         // Read on the link the change happened on...
-        assertEquals(listOf("Firmware changed 50.41.1.0 → 50.42.0.0 · 12 Nov"), read(changedOn).notes)
+        assertEquals(listOf("Firmware changed 50.41.1.0 → 50.42.0.0 · Nov 12"), read(changedOn).notes)
         // ...and still there on a later link whose own row carries no change, connected or not.
         val later = row().copy(linkId = "link-later", startedAtMs = nov12 + 5 * 86_400_000L)
-        assertEquals(listOf("Firmware changed 50.41.1.0 → 50.42.0.0 · 12 Nov"), read(later, change = changedOn).notes)
-        assertEquals(listOf("Firmware changed 50.41.1.0 → 50.42.0.0 · 12 Nov"), read(later, live = offline, change = changedOn).notes)
+        assertEquals(listOf("Firmware changed 50.41.1.0 → 50.42.0.0 · Nov 12"), read(later, change = changedOn).notes)
+        assertEquals(listOf("Firmware changed 50.41.1.0 → 50.42.0.0 · Nov 12"), read(later, live = offline, change = changedOn).notes)
 
         val withheld = read(later, capability(history = TriState.NO), change = changedOn)
         assertEquals(
-            listOf("History not served while live HR flows", "Firmware changed 50.41.1.0 → 50.42.0.0 · 12 Nov"),
+            listOf("History not served while live HR flows", "Firmware changed 50.41.1.0 → 50.42.0.0 · Nov 12"),
             withheld.notes,
         )
         assertTrue("never more than two lines", withheld.notes.size <= 2)

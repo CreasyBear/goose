@@ -127,15 +127,15 @@ public enum Bridge {
         return box.value.line
     }
 
-    /// Demo builds only: writes the demo history into the session's store when it has no scored day; the days
-    /// written, 0 when it already had some, negative when no session runs or the write failed.
+    /// Demo builds only: the Android demo seeder owns days, nights and heart rate; this writes only yesterday's still-gravity nap
+    /// (once), and the meals. Returns the days written (always 0 here), negative when no session runs or the write failed.
     public static func seedDemo() -> Int32 {
         guard let reader = ShadowSession.reader else { return -1 }
         final class Box: @unchecked Sendable { var value: Int32 = -2 }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            if let n = try? await CoreDemo.seedIfEmpty(store: reader.store, deviceId: reader.activeDeviceId) {
+            if let n = try? await CoreDemo.seedIfEmpty(store: reader.store, deviceId: reader.activeDeviceId, appOwnsHistory: true) {
                 box.value = Int32(n)
             }
             // A week of meals for the Food page, as the Apple demo has.

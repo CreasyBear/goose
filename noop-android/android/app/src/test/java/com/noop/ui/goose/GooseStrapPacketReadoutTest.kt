@@ -1,5 +1,11 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
+import com.noop.ui.PacketTone
+import com.noop.ui.StrapPacketReadout
+import com.noop.ui.StrapPacketRow
+import com.noop.ui.strain.matches
 import com.noop.ble.ledger.PacketInventory
 import com.noop.ble.ledger.PacketSeen
 import com.noop.protocol.PacketStreamKey
@@ -129,7 +135,7 @@ class GooseStrapPacketReadoutTest {
     fun aTimeOnAnotherLocalDayShowsItsDateAndTheZoneDecidesTheDay() {
         val inv = PacketInventory(types = mapOf(40 to PacketSeen(1L, nov12 - 60_000L, nov12 - 60_000L), 48 to PacketSeen(1L, nov12 + 60_000L, nov12 + 60_000L)))
         val utcRows = read(inv, nowMs = nov12 + 120_000L).rows
-        assertEquals("11 NOV", utcRows.first { it.type == "40" }.last)       // 23:59 the day before
+        assertEquals("NOV 11", utcRows.first { it.type == "40" }.last)       // 23:59 the day before
         assertEquals("00:01:00", utcRows.first { it.type == "48" }.last)
         // In Sydney (UTC+11) both fall on the same local day as now.
         val sydney = read(inv, nowMs = nov12 + 120_000L, zone = ZoneId.of("Australia/Sydney")).rows

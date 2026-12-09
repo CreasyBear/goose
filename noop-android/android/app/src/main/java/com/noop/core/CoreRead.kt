@@ -58,12 +58,12 @@ object CoreRead {
     data class HeartPoint(val ts: Long, val bpm: Double)
 
     /** One value of a metric on one day. */
-    data class Point(val day: String, val value: Double)
+    data class Point(val day: String, val value: Double, val stepSource: String? = null)
 
     /** The metrics a trend screen can chart; the name is the core's. */
     enum class Metric(val key: String) {
         Charge("charge"), Effort("effort"), Rest("rest"), Hrv("hrv"), RestingHr("restingHr"),
-        SleepMinutes("sleepMinutes"), RespRate("respRate"), Spo2("spo2"), Steps("steps"), SkinTemp("skinTemp"),
+        SleepMinutes("sleepMinutes"), RespRate("respRate"), Spo2("spo2"), Steps("steps"), SkinTemp("skinTemp"), Weight("weight"),
     }
 
     /**
@@ -102,7 +102,7 @@ object CoreRead {
         key = CoreReadCache.key("read.day", day),
         estimateBytes = { 512L },
         ttlMs = { resolved ->
-            if (!resolved.sleepSettled || day == CoreReadCache.dayBoundaryProvider()) {
+            if (!resolved.sleepSettled || includesLogicalToday(day)) {
                 TIME_SENSITIVE_DAY_TTL_MS
             } else {
                 null
@@ -132,8 +132,17 @@ object CoreRead {
         return CoreReadCache.shared.getOrCompute(
             key = CoreReadCache.key("read.series", "${metric.key}:$from..$to"),
             estimateBytes = { list -> 128L + list.size * 48L },
+            ttlMs = { if (metric == Metric.Effort && includesLogicalToday(to)) TIME_SENSITIVE_DAY_TTL_MS else null },
         ) { read { CoreRuntime.readSeries(metric.key, from, to) }?.let(::parseSeries) }.orEmpty()
     }
+
+    /**
+     * Today's Effort in the series is the live score, which moves with every heart-rate write while the data
+     * revision does not, so a range that ends on today expires on the same 60 s rule as `day()`. The logical
+     * day (rolls at 04:00) is the calendar day or the one before it, so a range ending on either counts.
+     */
+    internal fun includesLogicalToday(to: String): Boolean =
+        to >= java.time.LocalDate.parse(CoreReadCache.dayBoundaryProvider()).minusDays(1).toString()
 
     fun heartRate(from: Long, to: Long): List<HeartPoint> {
         if (!CoreRuntime.available) return emptyList()
@@ -199,7 +208,7 @@ object CoreRead {
 
     internal fun parseSeries(json: String): List<Point> {
         val a = JSONArray(json)
-        return (0 until a.length()).map { i -> a.getJSONObject(i).let { Point(it.getString("day"), it.getDouble("value")) } }
+        return (0 until a.length()).map { i -> a.getJSONObject(i).let { Point(it.getString("day"), it.getDouble("value"), it.optString("stepSource").takeIf(String::isNotEmpty)) } }
     }
 
     internal fun parseHeartRate(json: String): List<HeartPoint> {

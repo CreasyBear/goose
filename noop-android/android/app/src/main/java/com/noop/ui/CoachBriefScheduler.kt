@@ -12,7 +12,6 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.glance.appwidget.updateAll
 import com.noop.R
 import com.noop.ai.AiCoach
 import com.noop.ai.AiKeyStore
@@ -164,9 +163,8 @@ object CoachBriefScheduler {
     /// Suspend version — called from the worker's `doWork`. Writes prefs + nudges Glance.
     private suspend fun publishToWidget(context: Context, text: String?) {
         writeBriefToWidgetPrefs(context, text)
-        if (text != null) {
-            runCatching { com.noop.widget.CoachBriefGlanceWidget().updateAll(context.applicationContext) }
-        }
+        // Placed-widget check first: with no coach widget on a home screen there is nothing to redraw.
+        if (text != null) com.noop.widget.CoachBriefGlanceWidget.refreshIfPlaced(context)
     }
 
     /// Non-suspend version — called from `reschedule` (disable path). Writes prefs only; the

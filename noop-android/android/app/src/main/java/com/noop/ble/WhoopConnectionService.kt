@@ -19,6 +19,7 @@ import com.noop.R
 import com.noop.alarm.SleepWindowWatcher
 import com.noop.alarm.SmartAlarmScheduler
 import com.noop.alarm.SmartAlarmStore
+import com.noop.alarm.SmartWake
 import com.noop.analytics.BatteryEstimator
 import com.noop.analytics.IllnessWatch
 import com.noop.analytics.RestScorer
@@ -52,7 +53,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -302,6 +305,16 @@ class WhoopConnectionService : Service() {
 
     /** The smart-alarm HR collector, alive for the life of the service. */
     private var alarmJob: Job? = null
+
+    /** Motion over the minutes before [nowMs], read only when the HR detector fires; no data reads as UNKNOWN. */
+    private suspend fun motionAt(nowMs: Long): SmartWake.Motion = withContext(Dispatchers.IO) {
+        val toSec = nowMs / 1000L
+        val fromSec = toSec - SmartWake.MOTION_LOOKBACK_SEC
+        val device = (application as NoopApplication).activeDeviceId
+        runCatching {
+            SmartWake.motion(fromSec, toSec, repo.gravitySamplesForDevice(device, fromSec, toSec), repo.stepSamples(device, fromSec, toSec))
+        }.getOrDefault(SmartWake.Motion.UNKNOWN)
+    }
 
     private val ble get() = (application as NoopApplication).ble
     private val repo get() = (application as NoopApplication).repository
@@ -705,13 +718,12 @@ class WhoopConnectionService : Service() {
                 }
         }
 
-        // Smart alarm light-sleep watcher (#207). While the alarm is enabled and we're inside the wake
-        // window, feed each live HR reading to the pure detector; on a lighter-phase reading, advance
-        // the GUARANTEED alarm earlier (the scheduler clamps to the window and can never move it later
-        // or cancel it — the hard deadline set via AlarmManager is independent of this collector). The
-        // FGS is the only long-lived BLE collector, so this is what lets the smart move happen with the
-        // app closed. If the service isn't running (user opted out of background) the hard deadline
-        // still fires — that's the point of the fallback.
+        // Smart alarm light-sleep watcher (#207). Live HR samples count only inside
+        // [deadline - window - 30 min, deadline] (SmartWake.phase): the pre-window learns the trough, the window may
+        // move the GUARANTEED alarm earlier once per schedule (persisted, so a restart cannot do it twice), and a
+        // perfectly still wrist vetoes an HR-only rise. The scheduler clamps any move into the window and can never
+        // push it later or cancel it; the AlarmManager deadline is independent of this collector, so if the
+        // service is not running the hard deadline still fires.
         alarmJob?.cancel()
         alarmJob = scope.launch {
             val store = SmartAlarmStore.from(this@WhoopConnectionService)
@@ -736,62 +748,80 @@ class WhoopConnectionService : Service() {
                     inAlarmWindow = false
                     return@collectLatest
                 }
+                // Event-driven: each HR sample re-reads the wall clock, so no timer can stall in deep sleep. Samples
+                // before the pre-window are dropped; the first one inside it starts a fresh night.
+                var opened = false
                 ble.state
                     .map { it.heartRate ?: 0 }
                     .conflate()
+                    .takeWhile { SmartWake.phase(schedule, System.currentTimeMillis()) != SmartWake.Phase.PAST }
                     .collect { hr ->
                         val now = System.currentTimeMillis()
-                        val inWindow = now in schedule.windowStartMs until schedule.deadlineMs
-                        if (inWindow && !inAlarmWindow) {
-                            sleepWatcher.reset()   // fresh night
+                        if (SmartWake.phase(schedule, now) == SmartWake.Phase.DORMANT) return@collect
+                        if (!opened) {
+                            opened = true
+                            sleepWatcher.reset()
                             loggedAlarmWindowHr = false
                         }
-                        // #1858: the alarm package had no logging at all, so "the smart alarm never works"
-                        // could not be told apart from "nothing was streaming all night" — the two need
-                        // opposite fixes. These lines are diagnostics ONLY; every decision below is
-                        // unchanged.
-                        //
-                        // Reading an exported log. It takes BOTH the window line and the end line, because
-                        // the end line carries the sample count and only that separates a detector that
-                        // declined to fire from a stream that stopped underneath it:
-                        //
-                        //   window + advance                  -> worked
-                        //   window + end (no fire, samples n) -> HR flowed all window and it still never
-                        //                                        fired: the detector's own defect
-                        //   window, NO end line               -> the stream stopped before the window ended
-                        //                                        (no post-deadline sample to log on)
-                        //   no window + end (samples 0)       -> nothing streamed inside the window at all
-                        //   neither line                      -> the collector never ran in-window: the
-                        //                                        service was down, or the alarm was off
-                        if (!inWindow && inAlarmWindow) {
-                            ble.externalLog(
-                                "Smart alarm: wake window ended, detector ${if (sleepWatcher.hasFired) "fired" else "never fired"} " +
-                                    "- ${sleepWatcher.trough?.let { "trough $it bpm" } ?: "trough never established"} " +
-                                    "from ${sleepWatcher.samples} readings",
-                            )
+                        if (SmartWake.phase(schedule, now) == SmartWake.Phase.WINDOW) {
+                            // #1858: the alarm package had no logging at all, so "the smart alarm never works"
+                            // could not be told apart from "nothing was streaming all night" — the two need
+                            // opposite fixes. These lines are diagnostics ONLY.
+                            //
+                            // Reading an exported log. It takes BOTH the window line and the end line, because
+                            // the end line carries the sample count and only that separates a detector that
+                            // declined to fire from a stream that stopped underneath it:
+                            //
+                            //   window + advance                  -> worked
+                            //   window + end (no fire, samples n) -> HR flowed all window and it still never
+                            //                                        fired: the detector's own defect
+                            //   window, NO end line               -> the stream stopped before the window ended
+                            //                                        (no post-deadline sample to log on)
+                            //   no window + end (samples 0)       -> nothing streamed inside the window at all
+                            //   neither line                      -> the collector never ran in-window: the
+                            //                                        service was down, or the alarm was off
+                            inAlarmWindow = true
+                            if (hr > 0 && !loggedAlarmWindowHr) {
+                                loggedAlarmWindowHr = true
+                                store.noteLiveHr(schedule.deadlineMs, (application as NoopApplication).activeDeviceId)
+                                val mins = (schedule.deadlineMs - now) / 60_000L
+                                ble.externalLog("Smart alarm: in wake window with live HR $hr bpm, deadline in $mins min")
+                            }
                         }
-                        inAlarmWindow = inWindow
-                        if (!inWindow) return@collect
-                        if (hr > 0 && !loggedAlarmWindowHr) {
-                            loggedAlarmWindowHr = true
-                            val mins = (schedule.deadlineMs - now) / 60_000L
-                            ble.externalLog("Smart alarm: in wake window with live HR $hr bpm, deadline in $mins min")
-                        }
-                        if (sleepWatcher.shouldWake(hr)) {
-                            // advanceTo() returns silently when the OS will not honour an exact alarm (the
-                            // API 31+ permission can be revoked AFTER the alarm was armed, leaving a
-                            // deadline that can never be moved). Claiming "advancing" would then assert
-                            // something this line cannot attribute - and that is precisely the case someone
-                            // reading the log would be hunting. State the request and the permission apart.
-                            val permitted = SmartAlarmScheduler.canScheduleExact(this@WhoopConnectionService)
-                            ble.externalLog(
-                                "Smart alarm: detector fired, asking to advance the wake - HR $hr bpm vs " +
-                                    "trough ${sleepWatcher.trough} after ${sleepWatcher.samples} readings" +
-                                    if (permitted) "" else " - IGNORED, exact alarms are not permitted",
+                        val alreadyAdvanced = store.advancedDeadlineMs == schedule.deadlineMs
+                        when (val step = SmartWake.onSample(schedule, now, hr, sleepWatcher, alreadyAdvanced) { motionAt(now) }) {
+                            SmartWake.Step.Quiet -> Unit
+                            is SmartWake.Step.Declined -> ble.externalLog(
+                                "Smart alarm: detector fired at HR $hr bpm but " +
+                                    if (step.alreadyAdvanced) "this schedule was already advanced" else "a still wrist vetoed it",
                             )
-                            SmartAlarmScheduler.advanceTo(this@WhoopConnectionService, store, now)
+                            is SmartWake.Step.Advance -> {
+                                // advanceTo() returns silently when the OS will not honour an exact alarm (the
+                                // API 31+ permission can be revoked AFTER the alarm was armed, leaving a
+                                // deadline that can never be moved). Claiming "advancing" would then assert
+                                // something this line cannot attribute - and that is precisely the case someone
+                                // reading the log would be hunting. State the request and the permission apart.
+                                val permitted = SmartAlarmScheduler.canScheduleExact(this@WhoopConnectionService)
+                                ble.externalLog(
+                                    "Smart alarm: detector fired, asking to advance the wake - HR $hr bpm vs " +
+                                        "trough ${sleepWatcher.trough} after ${sleepWatcher.samples} readings, motion ${step.motion}" +
+                                        if (permitted) "" else " - IGNORED, exact alarms are not permitted",
+                                )
+                                if (permitted) {
+                                    store.markAdvanced(schedule.deadlineMs, step.riseBpm, step.motion == SmartWake.Motion.CONFIRM)
+                                    SmartAlarmScheduler.advanceTo(this@WhoopConnectionService, store, step.atMs)
+                                }
+                            }
                         }
                     }
+                if (inAlarmWindow) {
+                    ble.externalLog(
+                        "Smart alarm: wake window ended, detector ${if (sleepWatcher.hasFired) "fired" else "never fired"} " +
+                            "- ${sleepWatcher.trough?.let { "trough $it bpm" } ?: "trough never established"} " +
+                            "from ${sleepWatcher.samples} readings",
+                    )
+                }
+                inAlarmWindow = false
             }
         }
 

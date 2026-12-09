@@ -71,7 +71,7 @@ object IllnessAlertNotifier {
         // Defensive: never let a notify() throw (revoked POST_NOTIFICATIONS, OEM quirk) crash a collector.
         runCatching {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-            if (com.noop.ui.goose.GooseRestMode(NoopPrefs.of(context)).read()?.active(System.currentTimeMillis()) == true) {
+            if (com.noop.ui.recovery.GooseRestMode(NoopPrefs.of(context)).read()?.active(System.currentTimeMillis()) == true) {
                 NoopPrefs.setIllnessLastNotifiedDay(context, today)
                 return
             }

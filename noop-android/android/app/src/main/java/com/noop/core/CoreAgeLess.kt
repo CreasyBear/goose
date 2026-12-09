@@ -11,7 +11,12 @@ import org.json.JSONObject
  * the main thread.
  */
 object CoreAgeLess {
-    data class Output(val weeks: List<Week>, val today: String)
+    /**
+     * [gapNights] and [gapMissing] say why there is no week yet: nights of sleep in the age window and the core
+     * measures (`HealthspanWindow.coreComponents` order) with no day at all; null and empty when no pass stored a gap.
+     */
+    data class Output(val weeks: List<Week>, val today: String, val gapNights: Int? = null,
+                      val gapMissing: List<String> = emptyList())
     data class Week(
         val day: String, val provisional: Boolean, val coveredDays: Int, val age: Double, val actualAge: Double,
         val delta: Double, val pace: Double?, val paceClass: String?, val projectedAge: Double?, val narrative: String,
@@ -21,8 +26,11 @@ object CoreAgeLess {
     data class Domain(val domain: String, val years: Double, val measures: List<Measure>)
     data class Measure(
         val component: String, val value: Double?, val years: Double?, val position: Double?,
-        val targetPosition: Double?, val trendRising: Boolean?, val trendBetter: Boolean?,
+        val targetPosition: Double?, val trendRising: Boolean?, val trendBetter: Boolean?, val target: Double? = null,
     )
+
+    /** `HealthspanWindow.coreComponents`: bit i of the stored gap mask names entry i. */
+    private val CORE_COMPONENTS = listOf("sleepDuration", "sleepConsistency", "dailySteps", "restingHR")
 
     fun snapshot(context: Context): Output? {
         if (!CoreRuntime.available) return null
@@ -36,7 +44,9 @@ object CoreAgeLess {
     internal fun parse(json: String): Output? {
         val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
         if (o.has("error")) return null
-        return Output(o.optJSONArray("weeks").objects().map(::week), o.optString("today"))
+        val mask = o.dbl("gapMissingMask")?.toInt() ?: 0
+        return Output(o.optJSONArray("weeks").objects().map(::week), o.optString("today"), o.int("gapNights"),
+                      CORE_COMPONENTS.filterIndexed { i, _ -> mask and (1 shl i) != 0 })
     }
 
     private fun week(w: JSONObject) = Week(
@@ -51,13 +61,14 @@ object CoreAgeLess {
         domains = w.optJSONArray("domains").objects().map { d ->
             Domain(d.getString("domain"), d.getDouble("years"), d.optJSONArray("measures").objects().map {
                 Measure(it.getString("component"), it.dbl("value"), it.dbl("years"), it.dbl("position"),
-                        it.dbl("targetPosition"), it.bool("trendRising"), it.bool("trendBetter"))
+                        it.dbl("targetPosition"), it.bool("trendRising"), it.bool("trendBetter"), it.dbl("target"))
             })
         },
     )
 
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
     private fun JSONObject.dbl(k: String): Double? = if (has(k) && !isNull(k)) getDouble(k) else null
+    private fun JSONObject.int(k: String): Int? = if (has(k) && !isNull(k)) getInt(k) else null
     private fun JSONObject.str(k: String): String? = if (has(k) && !isNull(k)) getString(k) else null
     private fun JSONObject.bool(k: String): Boolean? = if (has(k) && !isNull(k)) getBoolean(k) else null
 }

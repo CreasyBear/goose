@@ -1,6 +1,21 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.designsystem.GooseCompoundColors
+import com.noop.ui.formatDayLabel
+import com.noop.ui.formatShortDayLabel
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -9,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
@@ -20,6 +36,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -41,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -57,10 +77,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -86,6 +106,7 @@ object GooseColorResolver {
         GooseChartColorRole.PRIMARY -> tokens.contentPrimary
         GooseChartColorRole.SECONDARY -> tokens.contentSecondary
         GooseChartColorRole.RECOVERY -> if (recoveryValue != null) tokens.forRecovery(recoveryValue) else tokens.signalRecoveryHigh
+        GooseChartColorRole.RECOVERY_MID -> tokens.signalRecoveryMid
         GooseChartColorRole.STRAIN -> tokens.signalStrain
         GooseChartColorRole.SLEEP -> tokens.signalSleep
         GooseChartColorRole.LAB -> tokens.signalLabActive
@@ -145,9 +166,75 @@ class GooseScrubStateHolder(initialKey: DatasetKey) {
     }
 }
 
+/**
+ * Saves a pinned day or bucket reading as primitives so a chart's pin survives a pushed visit, rotation and
+ * process recreation. Other modes (drags, time samples) restore idle. A changed dataset key still resets the pin.
+ */
+internal object GooseScrubStateSaver {
+    fun save(state: ChartScrubState): List<Any?> {
+        val k = state.key
+        val head = listOf<Any?>(k.sourceIdentity, k.metricKey, k.windowKey, k.zoneId, k.revision)
+        val hit = (state.mode as? ScrubMode.Pinned)?.hit
+        val pin: List<Any?> = when (hit) {
+            is ChartHit.DayCell -> listOf("day", hit.day.toEpochDay(), hit.canonicalIndex, hit.state.numericValue)
+            is ChartHit.BucketCell -> listOf(
+                "bucket", hit.bucketIndex, hit.startDay.toEpochDay(), hit.endDay.toEpochDay(),
+                hit.observedDays, hit.expectedDays, hit.mean, hit.min, hit.max,
+                hit.minDay?.toEpochDay(), hit.maxDay?.toEpochDay(),
+            )
+            else -> emptyList()
+        }
+        return head + pin
+    }
+
+    fun restore(saved: List<Any?>): ChartScrubState? = runCatching {
+        val key = DatasetKey(
+            sourceIdentity = saved[0] as String,
+            metricKey = saved[1] as String,
+            windowKey = saved[2] as String,
+            zoneId = saved[3] as String,
+            revision = (saved[4] as Number).toLong(),
+        )
+        val hit: ChartHit? = when (saved.getOrNull(5)) {
+            "day" -> ChartHit.DayCell(
+                day = LocalDate.ofEpochDay((saved[6] as Number).toLong()),
+                canonicalIndex = (saved[7] as Number).toInt(),
+                state = (saved[8] as Number?)?.let { ValueState.Measured(it.toDouble()) } ?: ValueState.Missing,
+            )
+            "bucket" -> ChartHit.BucketCell(
+                bucketIndex = (saved[6] as Number).toInt(),
+                startDay = LocalDate.ofEpochDay((saved[7] as Number).toLong()),
+                endDay = LocalDate.ofEpochDay((saved[8] as Number).toLong()),
+                observedDays = (saved[9] as Number).toInt(),
+                expectedDays = (saved[10] as Number).toInt(),
+                mean = (saved[11] as Number?)?.toDouble(),
+                min = (saved[12] as Number?)?.toDouble(),
+                max = (saved[13] as Number?)?.toDouble(),
+                minDay = (saved[14] as Number?)?.toLong()?.let(LocalDate::ofEpochDay),
+                maxDay = (saved[15] as Number?)?.toLong()?.let(LocalDate::ofEpochDay),
+            )
+            else -> null
+        }
+        ChartScrubState(key, hit?.let { ScrubMode.Pinned(it) } ?: ScrubMode.Idle)
+    }.getOrNull()
+
+    val Saver: Saver<GooseScrubStateHolder, Any> = listSaver(
+        save = { save(it.state) },
+        restore = { saved ->
+            restore(saved)?.let { restored -> GooseScrubStateHolder(restored.key).also { it.state = restored } }
+        },
+    )
+}
+
+/** Saves a chart anchor date as its epoch day. */
+internal val GooseLocalDateStateSaver: Saver<androidx.compose.runtime.MutableState<LocalDate>, Long> = Saver(
+    save = { it.value.toEpochDay() },
+    restore = { mutableStateOf(LocalDate.ofEpochDay(it)) },
+)
+
 @Composable
 fun rememberGooseScrubState(datasetKey: DatasetKey): GooseScrubStateHolder {
-    val holder = remember { GooseScrubStateHolder(datasetKey) }
+    val holder = rememberSaveable(saver = GooseScrubStateSaver.Saver) { GooseScrubStateHolder(datasetKey) }
     LaunchedEffect(datasetKey) {
         if (holder.state.key != datasetKey) {
             holder.state = ChartScrubState(datasetKey, ScrubMode.Idle)
@@ -284,6 +371,32 @@ internal fun settleGestureExitIfNeeded(
 }
 
 /**
+ * The plot's left and right edge inside a chart [totalWidthPx] wide, for drawing and for the scrub's x-to-point mapping
+ * alike. A secondary axis reserves a left gutter for its tick labels (the widest plus 4 dp, on a whole pixel), so they
+ * never sit on the first bar; without one the plot starts at 0. [rightGutterPx] is the y-label gutter and its gap.
+ */
+internal fun computePlotHorizontalBounds(totalWidthPx: Float, secTickMaxWidthPx: Float, fourDpPx: Float, rightGutterPx: Float): PlotX {
+    val left = if (secTickMaxWidthPx > 0f) ceil(secTickMaxWidthPx + fourDpPx) else 0f
+    val right = (totalWidthPx - rightGutterPx).coerceAtLeast(left + 1f)
+    return PlotX(left.toDouble(), right.toDouble())
+}
+
+/**
+ * Which x-axis labels to draw so none sits within [minGapPx] of its neighbour. [spans] are the labels left to right,
+ * each a left edge and a width in px; the result is indices into it. The first label always stays, and the last (the
+ * newest date) wins over the ones just before it.
+ */
+internal fun nonCollidingTickIndices(spans: List<Pair<Float, Float>>, minGapPx: Float): List<Int> {
+    val kept = ArrayList<Int>()
+    fun clearOfLastKept(left: Float) = kept.isEmpty() || left >= spans[kept.last()].let { it.first + it.second } + minGapPx
+    spans.forEachIndexed { i, (left, _) ->
+        if (i == spans.lastIndex) while (kept.size > 1 && !clearOfLastKept(left)) kept.removeAt(kept.lastIndex)
+        if (clearOfLastKept(left)) kept += i
+    }
+    return kept
+}
+
+/**
  * Single `awaitEachGesture` scrub modifier cooperating with outer `verticalScroll` (`1.1`, `C11`).
  */
 @Composable
@@ -402,8 +515,6 @@ fun Modifier.gooseScrubGesture(
         }
 }
 
-private val hudDayFmt = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.US)
-private val hudShortDayFmt = DateTimeFormatter.ofPattern("d MMM", Locale.US)
 
 @Composable
 fun GooseScrubbableChart(
@@ -411,12 +522,17 @@ fun GooseScrubbableChart(
     modifier: Modifier = Modifier,
     plotHeight: Dp = 148.dp,
     scrubHolder: GooseScrubStateHolder = rememberGooseScrubState(series.datasetKey),
+    /** Draws the fixed readout line under the plot (see [showReadout]). Kept for call-site compatibility. */
     showHeader: Boolean = true,
     showRangeStrip: Boolean = true,
+    expandToFillParent: Boolean = false,
     onJumpToDay: ((LocalDate) -> Unit)? = null,
     onZoomBucket: ((LocalDate) -> Unit)? = null,
     onActiveIndexChanged: ((Int?) -> Unit)? = null,
     customReadoutFor: ((Int, ChartPoint) -> ScrubReadout)? = null,
+    onEntryMarkTap: ((String) -> Unit)? = null,
+    /** The one fixed readout line under the plot: rest line when idle, the scrubbed instant otherwise. */
+    showReadout: Boolean = showHeader,
 ) {
     val context = LocalContext.current
     val tokens = GooseTheme.tokens
@@ -459,9 +575,9 @@ fun GooseScrubbableChart(
         else -> null
     }
 
-    val domain = remember(series.datasetKey, series.explicitYDomain, series.points) {
+    val domain = remember(series.datasetKey, series.explicitYDomain, series.points, series.overlaySeries, series.markStyle) {
         series.explicitYDomain ?: GooseChartMath.yDomain(
-            series.points.mapNotNull { it.value },
+            series.points.flatMap { if (series.markStyle == ChartMarkStyle.RANGE_BAR) listOfNotNull(it.value, it.min, it.max) else listOfNotNull(it.value) } + series.overlaySeries.flatMap { ov -> ov.points.mapNotNull { it.value } },
             series.domainPolicy,
         )
     }
@@ -480,32 +596,53 @@ fun GooseScrubbableChart(
         )
     }
     val lineSegmentIndexRuns = remember(series.datasetKey, series.points, series.markStyle) {
-        if (series.markStyle == ChartMarkStyle.LINE || series.markStyle == ChartMarkStyle.LINE_WITH_DOTS) {
+        if (series.markStyle == ChartMarkStyle.LINE || series.markStyle == ChartMarkStyle.LINE_WITH_DOTS || series.markStyle == ChartMarkStyle.AREA) {
             GooseChartMath.lineSegmentIndices(series.points)
         } else {
             emptyList()
         }
     }
-    val secDomain = remember(series.datasetKey, series.secondaryPoints) {
-        if (series.secondaryPoints.isNotEmpty()) {
-            GooseChartMath.yDomain(
-                series.secondaryPoints.mapNotNull { it.value },
-                DomainPolicy(minPadding = 5.0, paddingFraction = 0.12),
-            )
+    val secDomain = remember(series.datasetKey, series.secondaryPoints, series.secondaryLabel, domain, yTicks) {
+        if (series.secondaryLabel == "Active" && series.datasetKey.metricKey == "caloriesBurned") {
+            domain
+        } else if (series.secondaryPoints.isNotEmpty()) {
+            val rawVals = series.secondaryPoints.mapNotNull { it.value?.takeIf(Double::isFinite) }
+            if (rawVals.isEmpty()) null else snapSecondaryDomainToGridlines(rawVals, yTicks.size)
         } else null
+    }
+
+    // Snap secondary-axis ticks onto the exact normalized heights of primary gridlines (`A14`), never floating between rules.
+    val secTicks = remember(secDomain, domain, yTicks, series.secondaryLabel, series.secondaryUnit) {
+        if (secDomain != null && secDomain != domain && domain != null && series.secondaryLabel != null) {
+            val gridPositions = if (yTicks.size >= 2) {
+                yTicks.map { GooseChartMath.normalizedY(domain, it).coerceIn(0.0, 1.0) }.distinct()
+            } else {
+                listOf(0.0, 0.5, 1.0)
+            }
+            gridPositions.map { nY ->
+                val secVal = secDomain.low + nY * (secDomain.high - secDomain.low)
+                secVal to "${secVal.roundToInt()} ${series.secondaryUnit.orEmpty()}".trim()
+            }
+        } else emptyList()
+    }
+    val secTickMaxWidthPx = remember(secTicks, textMeasurer) {
+        secTicks.maxOfOrNull { textMeasurer.measure(it.second, style = GooseType.Caption).size.width }?.toFloat() ?: 0f
     }
 
     val rightGutterPx = with(density) { 34.dp.toPx() }
     val plotGapPx = with(density) { 8.dp.toPx() }
     var canvasWidthPx by remember { mutableStateOf(0f) }
-    val currentPlotX = remember(canvasWidthPx, rightGutterPx, plotGapPx) {
-        val right = (canvasWidthPx - rightGutterPx - plotGapPx).coerceAtLeast(1f)
-        if (canvasWidthPx > 0f) PlotX(0.0, right.toDouble()) else PlotX(0.0, 0.0)
+    val plotBounds = remember(canvasWidthPx, secTickMaxWidthPx, rightGutterPx, plotGapPx) {
+        computePlotHorizontalBounds(canvasWidthPx, secTickMaxWidthPx, with(density) { 4.dp.toPx() }, rightGutterPx + plotGapPx)
     }
+    val currentPlotX = if (canvasWidthPx > 0f) plotBounds else PlotX(0.0, 0.0)
+    // Every layer that draws in plot coordinates starts after the gutter, so none of them repeats the arithmetic.
+    val secGutter = with(density) { plotBounds.leftPx.toFloat().toDp() }
 
     val primaryColor = GooseColorResolver.resolve(series.colorRole, tokens)
-    val yLabelStyle = remember(tokens) { GooseType.MonoCaption.copy(fontSize = 9.sp, color = tokens.contentTertiary) }
-    val xLabelStyle = remember(tokens) { GooseType.MonoCaption.copy(fontSize = 10.sp, color = tokens.contentTertiary) }
+    val zoneFillAlpha = ChartZoneBands.fillAlpha(LocalGoosePureOled.current)
+    val yLabelStyle = remember(tokens) { GooseType.Caption.copy(color = tokens.contentTertiary) }
+    val xLabelStyle = remember(tokens) { GooseType.Caption.copy(color = tokens.contentTertiary) }
 
     val summaryA11y = remember(series.title, series.restSummaryValue, stats) {
         val rangeDesc = if (stats != null) {
@@ -542,51 +679,16 @@ fun GooseScrubbableChart(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        if (showHeader) {
-            GooseChartHudHeader(
-                kicker = series.kicker,
-                kickerColor = if (series.colorRole == GooseChartColorRole.RECOVERY) {
-                    tokens.forRecovery(stats?.avg)
-                } else primaryColor,
-                title = series.title,
-                restValue = series.restSummaryValue,
-                restTag = series.restSummaryTag,
-                restLegend = series.restLegendText,
-                activeReadout = activeReadout,
-                isPinned = scrubHolder.state.isPinned,
-                supportsNudge = series.supportsNudge || (series.isBucketedAggregate && series.points.size >= 2),
-                onNudgePrev = {
-                    val prev = scrubHolder.state.activeHit
-                    val res = scrubHolder.dispatch(ScrubEvent.SelectPrevious(series.datasetKey), prepared, currentPlotX, 8.0)
-                    fireHaptic(prev, res.state.activeHit, false)
-                },
-                onNudgeNext = {
-                    val prev = scrubHolder.state.activeHit
-                    val res = scrubHolder.dispatch(ScrubEvent.SelectNext(series.datasetKey), prepared, currentPlotX, 8.0)
-                    fireHaptic(prev, res.state.activeHit, false)
-                },
-                onClearPin = { scrubHolder.dismiss() },
-                onActionClick = {
-                    val targetDay = activeReadout?.actionDay
-                    if (targetDay != null) {
-                        if (series.isBucketedAggregate && activeHit is ChartHit.BucketCell && onZoomBucket != null) {
-                            scrubHolder.dismiss()
-                            onZoomBucket(targetDay)
-                        } else if (onJumpToDay != null) {
-                            scrubHolder.dismiss()
-                            onJumpToDay(targetDay)
-                        }
-                    }
-                },
-            )
-            Spacer(Modifier.height(6.dp))
-        }
-
         // Extended +12dp top/bottom gesture hit box (`1.1`, `4.4`)
+        val plotBoxSizing = if (expandToFillParent) {
+            Modifier.weight(1f).heightIn(min = 96.dp)
+        } else {
+            Modifier.height(plotHeight + 24.dp)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(plotHeight + 24.dp)
+                .then(plotBoxSizing)
                 .onSizeChanged { canvasWidthPx = it.width.toFloat() }
                 .semantics(mergeDescendants = true) {
                     contentDescription = activeReadout?.let {
@@ -633,14 +735,18 @@ fun GooseScrubbableChart(
                 bucketEnvelopes,
                 lineSegmentIndexRuns,
                 secDomain,
+                secTicks,
+                secGutter,
                 primaryColor,
                 tokens,
                 yLabelStyle,
                 textMeasurer,
                 scrubHolder,
+                zoneFillAlpha,
             ) {
                 Modifier
                     .fillMaxSize()
+                    .padding(start = secGutter)
                     .drawWithCache {
                         val rightGutter = 34.dp.toPx()
                         val plotGap = 8.dp.toPx()
@@ -673,7 +779,10 @@ fun GooseScrubbableChart(
                         val strokeLowConf = Stroke(width = onePoint25Dp)
                         val strokeLineMain = Stroke(width = onePoint5Dp, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         val strokeHollowDot = Stroke(width = onePoint25Dp)
+                        val strokeOverlayDashed = Stroke(width = onePoint5Dp, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashRule)
                         val strokeSecLine = Stroke(width = onePoint25Dp, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+                        val zoneSpans = if (dom != null) ChartZoneBands.spans(series.zoneBands, dom) else emptyList()
 
                         fun yFor(v: Double): Float {
                             if (dom == null || !v.isFinite()) return topPad + plotH
@@ -694,6 +803,34 @@ fun GooseScrubbableChart(
                                         y = (gy - measured.size.height / 2f).coerceIn(0f, (size.height - measured.size.height).coerceAtLeast(0f)),
                                     ),
                                 )
+                            }
+                        } else emptyList()
+
+                        // The second scale's tick labels sit in the gutter left of the plot (negative x in this frame).
+                        val secTickLayouts = if (secDomain != null) {
+                            val secLabelStyle = yLabelStyle.copy(color = tokens.contentPrimary.copy(alpha = 0.78f))
+                            secTicks.map { (tv, text) ->
+                                val gy = topPad + plotH * (1f - GooseChartMath.normalizedY(secDomain, tv).toFloat().coerceIn(0f, 1f))
+                                val measured = textMeasurer.measure(text, style = secLabelStyle)
+                                Pair(
+                                    measured,
+                                    Offset(
+                                        -secGutter.toPx(),
+                                        (gy - measured.size.height / 2f).coerceIn(0f, (size.height - measured.size.height).coerceAtLeast(0f)),
+                                    ),
+                                )
+                            }
+                        } else emptyList()
+
+                        // Optional value above each bar when standalone (suppressed when overlaid lines or rules exist, `A14`)
+                        val hasOverlaidTracesOrRules = series.secondaryPoints.isNotEmpty() ||
+                            series.overlaySeries.isNotEmpty() ||
+                            series.markers.isNotEmpty()
+                        val barValueLayouts = if (series.showBarValues && !hasOverlaidTracesOrRules && series.points.size <= 12) {
+                            series.points.map { pt ->
+                                pt.value?.takeIf { pt.isMeasured }?.let {
+                                    textMeasurer.measure(series.valueFormatter(it), style = yLabelStyle)
+                                }
                             }
                         } else emptyList()
 
@@ -863,6 +1000,47 @@ fun GooseScrubbableChart(
                             if (curPath != null && curCount >= 2) secSegments.add(curPath!!)
                         }
 
+                        // AREA fills: each connected run closed down to the x axis (cached with the line paths)
+                        val areaPaths = ArrayList<Path>()
+                        if (dom != null && series.markStyle == ChartMarkStyle.AREA) {
+                            for (seg in lineSegmentIndexRuns) {
+                                if (seg.size < 2) continue
+                                val ap = Path()
+                                seg.forEachIndexed { pos, idx ->
+                                    val pt = series.points[idx]
+                                    val px = (pt.xFraction * plotW).toFloat()
+                                    if (pos == 0) ap.moveTo(px, topPad + plotH)
+                                    ap.lineTo(px, yFor(pt.value!!))
+                                }
+                                ap.lineTo((series.points[seg.last()].xFraction * plotW).toFloat(), topPad + plotH)
+                                ap.close()
+                                areaPaths.add(ap)
+                            }
+                        }
+
+                        // Overlaid series on the primary axes (Substances week: every compound on one plot)
+                        val overlayPaths = ArrayList<Pair<Path, ChartOverlaySeries>>()
+                        val overlayLoneDots = ArrayList<Pair<Offset, ChartOverlaySeries>>()
+                        if (dom != null) {
+                            for (ov in series.overlaySeries) {
+                                for (seg in GooseChartMath.lineSegmentIndices(ov.points)) {
+                                    if (seg.size >= 2) {
+                                        val op = Path()
+                                        seg.forEachIndexed { pos, idx ->
+                                            val pt = ov.points[idx]
+                                            val px = (pt.xFraction * plotW).toFloat()
+                                            val py = yFor(pt.value!!)
+                                            if (pos == 0) op.moveTo(px, py) else op.lineTo(px, py)
+                                        }
+                                        overlayPaths.add(op to ov)
+                                    } else if (seg.size == 1) {
+                                        val pt = ov.points[seg[0]]
+                                        overlayLoneDots.add(Offset((pt.xFraction * plotW).toFloat(), yFor(pt.value!!)) to ov)
+                                    }
+                                }
+                            }
+                        }
+
                         val slotW = if (series.points.isNotEmpty()) plotW / series.points.size.toFloat() else plotW
                         val barW = (slotW * 0.48f).coerceIn(twoPoint5Dp, 11.dp.toPx())
                         val barCapHalf = (barW * 0.55f).coerceIn(2.25.dp.toPx(), 4.5.dp.toPx())
@@ -906,6 +1084,16 @@ fun GooseScrubbableChart(
                                 is ChartHit.DayCell -> if (series.isBucketedAggregate) null else drawActiveHit.canonicalIndex
                                 is ChartHit.BucketCell -> drawActiveHit.bucketIndex
                                 else -> null
+                            }
+
+                            // 0. Heart-rate zone tints, each with a 0.5 dp rule on its boundaries, behind the grid and everything else.
+                            for ((zone, top, bottom) in zoneSpans) {
+                                val color = tokens.zoneColors.getOrElse(zone - 1) { tokens.contentTertiary }
+                                val yTop = topPad + plotH * top.toFloat()
+                                val yBot = topPad + plotH * bottom.toFloat()
+                                drawRect(color.copy(alpha = zoneFillAlpha), Offset(0f, yTop), Size(plotW, yBot - yTop))
+                                drawLine(color.copy(alpha = ChartZoneBands.RULE_ALPHA), Offset(0f, yTop), Offset(plotW, yTop), halfDp)
+                                drawLine(color.copy(alpha = ChartZoneBands.RULE_ALPHA), Offset(0f, yBot), Offset(plotW, yBot), halfDp)
                             }
 
                             // 1. Horizontal grid rules + pre-measured right-gutter Y labels
@@ -991,15 +1179,7 @@ fun GooseScrubbableChart(
                                             val cx = (pt.xFraction * plotW).toFloat()
                                             val isDim = (drawActiveIdx != null && drawActiveIdx != idx) ||
                                                 (drawActiveIdx == null && drawActiveHit is ChartHit.DayCell && series.isBucketedAggregate)
-                                            if (!pt.isMeasured || pt.value == null) {
-                                                // Honest 2dp baseline stub for empty/unscored slot (`1.6`)
-                                                drawLine(
-                                                    color = tokens.borderGridRule,
-                                                    start = Offset(cx - barW * 0.5f, topPad + plotH),
-                                                    end = Offset(cx + barW * 0.5f, topPad + plotH),
-                                                    strokeWidth = twoDp,
-                                                )
-                                            } else {
+                                            if (pt.isMeasured && pt.value != null) {
                                                 val baseColor = when {
                                                     series.colorRole == GooseChartColorRole.RECOVERY -> tokens.forRecovery(pt.value)
                                                     series.markStyle == ChartMarkStyle.SIGNED_BAR && pt.value < 0.0 -> tokens.signalWarning
@@ -1057,6 +1237,13 @@ fun GooseScrubbableChart(
                                                     )
                                                 }
 
+                                                barValueLayouts.getOrNull(idx)?.let { tl ->
+                                                    drawText(
+                                                        textLayoutResult = tl,
+                                                        topLeft = Offset(cx - tl.size.width / 2f, (rectTop - tl.size.height - twoDp).coerceAtLeast(0f)),
+                                                    )
+                                                }
+
                                                 // Sharp median cap across the bucket body ONLY when real median exists (never fabricated from mean)
                                                 val barMedian = env?.median
                                                 if (barMedian != null) {
@@ -1072,7 +1259,10 @@ fun GooseScrubbableChart(
                                             }
                                         }
                                     }
-                                    ChartMarkStyle.LINE, ChartMarkStyle.LINE_WITH_DOTS, ChartMarkStyle.STEP -> {
+                                    ChartMarkStyle.LINE, ChartMarkStyle.LINE_WITH_DOTS, ChartMarkStyle.STEP, ChartMarkStyle.AREA -> {
+                                        for (i in areaPaths.indices) {
+                                            drawPath(areaPaths[i], color = primaryColor.copy(alpha = 0.18f))
+                                        }
                                         // Bucketed min-max whiskers + IQR slab + median cap behind line trace (`6M`/`1Y`/`ALL`)
                                         if (bucketEnvelopes.isNotEmpty()) {
                                             for (idx in series.points.indices) {
@@ -1163,6 +1353,26 @@ fun GooseScrubbableChart(
                                             }
                                         }
                                     }
+                                    ChartMarkStyle.RANGE_BAR -> {
+                                        for (idx in series.points.indices) {
+                                            val pt = series.points[idx]
+                                            val v = pt.value
+                                            if (!pt.isMeasured || v == null) continue
+                                            val cx = (pt.xFraction * plotW).toFloat()
+                                            val hi = yFor(pt.max ?: v)
+                                            val lo = yFor(pt.min ?: v)
+                                            val isDim = drawActiveIdx != null && drawActiveIdx != idx
+                                            val a = if (isDim) 0.42f else 1f
+                                            drawRoundRect(
+                                                color = primaryColor.copy(alpha = a * 0.45f),
+                                                topLeft = Offset(cx - barW / 2f, minOf(hi, lo)),
+                                                size = Size(barW, abs(lo - hi).coerceAtLeast(twoDp)),
+                                                cornerRadius = barCorner,
+                                            )
+                                            val vy = yFor(v)
+                                            drawLine(primaryColor.copy(alpha = a), Offset(cx - barW / 2f, vy), Offset(cx + barW / 2f, vy), onePoint5Dp, cap = StrokeCap.Round)
+                                        }
+                                    }
                                     ChartMarkStyle.DOTS -> {
                                         for (idx in series.points.indices) {
                                             val pt = series.points[idx]
@@ -1175,6 +1385,8 @@ fun GooseScrubbableChart(
                                 }
                             }
 
+                            for ((measured, pos) in secTickLayouts) drawText(textLayoutResult = measured, topLeft = pos)
+
                             // 5. Secondary overlay trace (e.g. HRV over Charge)
                             for (i in secSegments.indices) {
                                 drawPath(
@@ -1182,6 +1394,20 @@ fun GooseScrubbableChart(
                                     color = tokens.contentPrimary.copy(alpha = 0.78f),
                                     style = strokeSecLine,
                                 )
+                            }
+
+                            // 5b. Overlaid series on the shared axes (cached paths)
+                            for (i in overlayPaths.indices) {
+                                val (op, ov) = overlayPaths[i]
+                                drawPath(
+                                    path = op,
+                                    color = GooseColorResolver.resolve(ov.colorRole, tokens),
+                                    style = if (ov.dashed) strokeOverlayDashed else strokeLineMain,
+                                )
+                            }
+                            for (i in overlayLoneDots.indices) {
+                                val (c, ov) = overlayLoneDots[i]
+                                drawCircle(GooseColorResolver.resolve(ov.colorRole, tokens), radius = twoPoint5Dp, center = c)
                             }
 
                             // 6. Multi-week dose-step / protocol markers (`series.markers`, Layer 1 cached)
@@ -1195,6 +1421,7 @@ fun GooseScrubbableChart(
                                     halfDp = halfDp,
                                     dashRule = dashRule,
                                     pillCorner = markerPillCorner,
+                                    drawLabels = false,
                                 )
                             }
                         }
@@ -1207,12 +1434,14 @@ fun GooseScrubbableChart(
                 series,
                 domain,
                 secDomain,
+                secGutter,
                 primaryColor,
                 tokens,
                 scrubHolder,
             ) {
                 Modifier
                     .fillMaxSize()
+                    .padding(start = secGutter)
                     .drawWithCache {
                         val rightGutter = 34.dp.toPx()
                         val plotGap = 8.dp.toPx()
@@ -1324,10 +1553,7 @@ fun GooseScrubbableChart(
                             }
 
                             // Longitudinal PK depot active halo
-                            val depotPt = GooseLongitudinalOverlayMath.nearestDepotPoint(
-                                overlay = series.longitudinalOverlay,
-                                xFraction = activeXFraction.toFloat(),
-                            )
+                            val depotPt = series.longitudinalOverlay?.nearestDepotPoint(activeXFraction.toFloat())
                             if (depotPt != null) {
                                 val depotY = topPad + plotH * (1f - depotPt.peakNorm.coerceIn(0f, 1f))
                                 drawCircle(color = tokens.chartHaloKnockout, radius = fiveDp, center = Offset(sx, depotY))
@@ -1341,20 +1567,26 @@ fun GooseScrubbableChart(
 
         // Positioned X-axis ticks (cached text measurements & stable modifier identity across scrub recompositions)
         if (series.xTicks.isNotEmpty()) {
-            val xTicksModifier = remember(series.xTicks, xLabelStyle, textMeasurer) {
+            val xTicksModifier = remember(series.xTicks, xLabelStyle, textMeasurer, secGutter) {
                 Modifier
                     .fillMaxWidth()
                     .height(16.dp)
+                    .padding(start = secGutter)
                     .drawWithCache {
                         val rightGutter = 34.dp.toPx()
                         val plotGap = 8.dp.toPx()
                         val plotW = (size.width - rightGutter - plotGap).coerceAtLeast(24f)
-                        val tickLayouts = series.xTicks.map { tick ->
+                        val placed = series.xTicks.sortedBy { it.fraction }.map { tick ->
                             val measured = textMeasurer.measure(tick.label, style = xLabelStyle)
                             val rawX = (tick.fraction * plotW).toFloat() - measured.size.width / 2f
                             val clampedX = rawX.coerceIn(0f, (plotW - measured.size.width).coerceAtLeast(0f))
                             measured to Offset(clampedX, 0f)
                         }
+                        // Labels closer than 8 dp read as one run, so some are dropped on a narrow plot or at a large
+                        // font scale.
+                        val tickLayouts = nonCollidingTickIndices(
+                            placed.map { (measured, at) -> at.x to measured.size.width.toFloat() }, GooseSpacing.S8.toPx(),
+                        ).map { placed[it] }
                         onDrawBehind {
                             for (i in tickLayouts.indices) {
                                 val (measured, pos) = tickLayouts[i]
@@ -1365,6 +1597,62 @@ fun GooseScrubbableChart(
             }
             Spacer(modifier = xTicksModifier)
         }
+
+        if (series.markers.any { it.label.isNotBlank() }) {
+            GooseChartMarkLane(markers = series.markers, leftInset = secGutter)
+        }
+
+        // Entry marks (logged doses) are a lane UNDER the plot on the same x-range as the points: fraction of plotW
+        // from the left edge. Nothing is drawn over the data.
+        if (series.entryMarks.isNotEmpty() && onEntryMarkTap != null && currentPlotX.isValid) {
+            ChartEntryMarkLayer(
+                marks = series.entryMarks,
+                plotWidthPx = currentPlotX.widthPx.toFloat(),
+                onTap = onEntryMarkTap,
+                modifier = Modifier.padding(start = secGutter),
+            )
+        }
+
+        if (showReadout) {
+            Spacer(Modifier.height(GooseSpacing.S8))
+            GooseChartHudHeader(
+                kicker = series.kicker,
+                kickerColor = if (series.colorRole == GooseChartColorRole.RECOVERY) {
+                    tokens.forRecovery(stats?.avg)
+                } else primaryColor,
+                title = series.title,
+                restValue = series.restSummaryValue,
+                restTag = series.restSummaryTag,
+                restLegend = chartReadoutLegend(series),
+                activeReadout = activeReadout,
+                isPinned = scrubHolder.state.isPinned,
+                supportsNudge = series.supportsNudge || (series.isBucketedAggregate && series.points.size >= 2),
+                onNudgePrev = {
+                    val prev = scrubHolder.state.activeHit
+                    val res = scrubHolder.dispatch(ScrubEvent.SelectPrevious(series.datasetKey), prepared, currentPlotX, 8.0)
+                    fireHaptic(prev, res.state.activeHit, false)
+                },
+                onNudgeNext = {
+                    val prev = scrubHolder.state.activeHit
+                    val res = scrubHolder.dispatch(ScrubEvent.SelectNext(series.datasetKey), prepared, currentPlotX, 8.0)
+                    fireHaptic(prev, res.state.activeHit, false)
+                },
+                onClearPin = { scrubHolder.dismiss() },
+                onActionClick = {
+                    val targetDay = activeReadout?.actionDay
+                    if (targetDay != null) {
+                        if (series.isBucketedAggregate && activeHit is ChartHit.BucketCell && onZoomBucket != null) {
+                            scrubHolder.dismiss()
+                            onZoomBucket(targetDay)
+                        } else if (onJumpToDay != null) {
+                            // Keep the pin: Back from the dated Day visit returns to this reading.
+                            onJumpToDay(targetDay)
+                        }
+                    }
+                },
+            )
+        }
+
 
         if (showRangeStrip) {
             GooseRangeStrip(
@@ -1377,6 +1665,114 @@ fun GooseScrubbableChart(
     }
 }
 
+/** Snaps secondary axis bounds to clean round steps matching the primary gridline interval count (`A14`). */
+internal fun snapSecondaryDomainToGridlines(values: List<Double>, primaryTickCount: Int): YAxisDomain {
+    val rawMin = values.min()
+    val rawMax = values.max()
+    val rawSpan = (rawMax - rawMin).coerceAtLeast(10.0)
+    val pad = (rawSpan * 0.12).coerceAtLeast(5.0)
+    val intervals = (primaryTickCount - 1).coerceIn(2, 4)
+    val targetMin = if (rawMin >= 0.0) (rawMin - pad).coerceAtLeast(0.0) else rawMin - pad
+    val targetMax = rawMax + pad
+    val rawStep = ((targetMax - targetMin) / intervals).coerceAtLeast(5.0)
+    val niceStep = when {
+        rawStep <= 5.0 -> 5.0
+        rawStep <= 10.0 -> 10.0
+        rawStep <= 15.0 -> 15.0
+        rawStep <= 20.0 -> 20.0
+        rawStep <= 25.0 -> 25.0
+        rawStep <= 50.0 -> 50.0
+        else -> kotlin.math.ceil(rawStep / 25.0) * 25.0
+    }
+    val lo = kotlin.math.floor(targetMin / niceStep) * niceStep
+    val stepsNeeded = kotlin.math.ceil((targetMax - lo) / (intervals * niceStep)).coerceAtLeast(1.0)
+    val hi = lo + intervals * niceStep * stepsNeeded
+    return YAxisDomain(lo, hi)
+}
+
+internal const val MAJOR_CHART_READOUT_TAG = "goose_major_chart_readout"
+
+/** Live scrub or rest legend readout rendered inside `GooseMajorInstrument`'s `readout` slot (`A5`). */
+@Composable
+fun GooseMajorChartReadout(
+    series: GooseChartSeries,
+    scrubHolder: GooseScrubStateHolder,
+    modifier: Modifier = Modifier,
+    onJumpToDay: ((LocalDate) -> Unit)? = null,
+    onZoomBucket: ((LocalDate) -> Unit)? = null,
+    customReadoutFor: ((Int, ChartPoint) -> ScrubReadout)? = null,
+) {
+    val context = LocalContext.current
+    val tokens = GooseTheme.tokens
+    val haptics = LocalHapticFeedback.current
+    val hapticsEnabled = remember { HapticPrefs.enabled(context, HapticPrefs.LIVE_SESSION) }
+    val prepared = remember(series.datasetKey, series.points, series.canonicalDaily) {
+        PreparedPointListChart(series.points, series.canonicalDaily)
+    }
+    val stats = remember(series.datasetKey, series.windowStats, series.points) {
+        series.windowStats ?: GooseChartMath.windowStatsFromPoints(series.points)
+    }
+    val primaryColor = GooseColorResolver.resolve(series.colorRole, tokens)
+    val activeHit = scrubHolder.state.activeHit
+    val activeIdx: Int? = when (activeHit) {
+        is ChartHit.DayCell -> if (series.isBucketedAggregate) null else activeHit.canonicalIndex
+        is ChartHit.BucketCell -> activeHit.bucketIndex
+        else -> null
+    }
+    val activePoint = activeIdx?.let { series.points.getOrNull(it) }
+    val activeReadout: ScrubReadout? = when {
+        activeIdx != null && activePoint != null -> {
+            customReadoutFor?.invoke(activeIdx, activePoint) ?: buildDefaultReadout(series, activePoint)
+        }
+        activeHit is ChartHit.DayCell && series.isBucketedAggregate -> {
+            buildDailyHitReadout(series, activeHit)
+        }
+        else -> null
+    }
+    fun fireNudgeHaptic(prev: ChartHit?, next: ChartHit?) {
+        if (prev != next && hapticsEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    Box(modifier.fillMaxWidth().testTag(MAJOR_CHART_READOUT_TAG)) {
+        GooseChartHudHeader(
+            kicker = series.kicker,
+            kickerColor = if (series.colorRole == GooseChartColorRole.RECOVERY) {
+                tokens.forRecovery(stats?.avg)
+            } else primaryColor,
+            title = series.title,
+            restValue = series.restSummaryValue,
+            restTag = series.restSummaryTag,
+            restLegend = chartReadoutLegend(series),
+            activeReadout = activeReadout,
+            isPinned = scrubHolder.state.isPinned,
+            supportsNudge = series.supportsNudge || (series.isBucketedAggregate && series.points.size >= 2),
+            onNudgePrev = {
+                val prev = scrubHolder.state.activeHit
+                val res = scrubHolder.dispatch(ScrubEvent.SelectPrevious(series.datasetKey), prepared, PlotX(0.0, 0.0), 8.0)
+                fireNudgeHaptic(prev, res.state.activeHit)
+            },
+            onNudgeNext = {
+                val prev = scrubHolder.state.activeHit
+                val res = scrubHolder.dispatch(ScrubEvent.SelectNext(series.datasetKey), prepared, PlotX(0.0, 0.0), 8.0)
+                fireNudgeHaptic(prev, res.state.activeHit)
+            },
+            onClearPin = { scrubHolder.dismiss() },
+            onActionClick = {
+                val targetDay = activeReadout?.actionDay
+                if (targetDay != null) {
+                    if (series.isBucketedAggregate && activeHit is ChartHit.BucketCell && onZoomBucket != null) {
+                        scrubHolder.dismiss()
+                        onZoomBucket(targetDay)
+                    } else if (onJumpToDay != null) {
+                        onJumpToDay(targetDay)
+                    }
+                }
+            },
+        )
+    }
+}
+
 private fun buildDailyHitReadout(
     series: GooseChartSeries,
     hit: ChartHit.DayCell,
@@ -1384,13 +1780,13 @@ private fun buildDailyHitReadout(
     val isGap = !hit.state.isScorable
     val valueText = hit.numericValue?.let { series.valueFormatter(it) } ?: "—"
     val tag = when (val st = hit.state) {
-        ValueState.Missing, ValueState.Invalid -> "NO DATA"
+        ValueState.Missing, ValueState.Invalid -> "No data"
         ValueState.Unscored -> "UNSCORED"
         is ValueState.Excluded -> st.reason.label
         else -> null
     }
     return ScrubReadout(
-        primaryLabel = hit.day.format(hudDayFmt).uppercase(Locale.US),
+        primaryLabel = formatDayLabel(hit.day, today = null).uppercase(Locale.US),
         contextLabel = series.kicker,
         valueText = valueText,
         deltaOrTag = tag,
@@ -1407,11 +1803,11 @@ internal fun buildDefaultReadout(
 ): ScrubReadout {
     val primaryLabel = when {
         series.isBucketedAggregate && pt.day != null && pt.endDay != null -> {
-            val s = pt.day.format(hudShortDayFmt).uppercase(Locale.US)
-            val e = pt.endDay.format(hudShortDayFmt).uppercase(Locale.US)
-            "$s – $e · ${pt.observedDays} OF ${pt.expectedDays} NIGHTS"
+            val s = formatShortDayLabel(pt.day).uppercase(Locale.US)
+            val e = formatShortDayLabel(pt.endDay).uppercase(Locale.US)
+            "$s – $e · ${pt.observedDays} OF ${pt.expectedDays} ${series.coverageUnit}"
         }
-        pt.day != null -> pt.day.format(hudDayFmt).uppercase(Locale.US)
+        pt.day != null -> formatDayLabel(pt.day, today = null).uppercase(Locale.US)
         else -> pt.xKey.uppercase(Locale.US)
     }
 
@@ -1425,7 +1821,7 @@ internal fun buildDefaultReadout(
     val isGap = !pt.isMeasured || pt.value == null
     val valueText = if (isGap) "—" else series.valueFormatter(pt.value!!)
     val deltaOrTag = when {
-        isGap -> pt.qualityTag ?: "NO DATA"
+        isGap -> pt.qualityTag ?: "No data"
         pt.qualityTag != null && pt.quality != PointQuality.SCORED -> pt.qualityTag
         series.isBucketedAggregate && pt.min != null && pt.max != null ->
             "${series.valueFormatter(pt.min)}–${series.valueFormatter(pt.max)}"
@@ -1582,7 +1978,7 @@ private fun buildBucketWhiskerEnvelopeFromObserved(
     )
 }
 
-private fun percentileLinear(sorted: List<Double>, p: Double): Double {
+internal fun percentileLinear(sorted: List<Double>, p: Double): Double {
     if (sorted.size == 1) return sorted[0]
     val pos = p.coerceIn(0.0, 1.0) * (sorted.size - 1).toDouble()
     val lo = floor(pos).toInt().coerceIn(0, sorted.lastIndex)
@@ -1708,18 +2104,18 @@ private fun prepareChartMarkerDrawSpecs(
 ): List<PreparedChartMarkerDraw> {
     if (markers.isEmpty() || plotW <= 0f) return emptyList()
     val measured = markers.map { m ->
-        val color = if (m.isWarning) tokens.signalWarning else tokens.signalLabActive
+        val color = if (m.isWarning) tokens.signalWarning else tokens.contentSecondary
         if (m.label.isBlank()) {
             null
         } else {
-            textMeasurer.measure(m.label, style = GooseType.MonoLabel.copy(color = color))
+            textMeasurer.measure(m.label, style = GooseType.Caption.copy(color = color))
         }
     }
     val pillWidths = measured.map { tl -> if (tl != null) tl.size.width + padH * 2f else 0f }
     val layouts = computeChartMarkerPillLayouts(markers, plotW, pillWidths, minGapPx)
     return layouts.map { lay ->
         val m = markers[lay.markerIndex]
-        val color = if (m.isWarning) tokens.signalWarning else tokens.signalLabActive
+        val color = if (m.isWarning) tokens.signalWarning else tokens.contentSecondary
         val tl = if (lay.showPill) measured[lay.markerIndex] else null
         if (tl != null) {
             val pillH = tl.size.height + padV * 2f
@@ -1753,8 +2149,9 @@ private fun DrawScope.drawChartMarkers(
     halfDp: Float,
     dashRule: PathEffect,
     pillCorner: CornerRadius,
+    /** Draws each label as plain text at the top of the plot. Never boxed: a tag does not sit on the data. */
+    drawLabels: Boolean = true,
 ) {
-    val borderStroke = Stroke(width = halfDp)
     for (i in markers.indices) {
         val m = markers[i]
         drawLine(
@@ -1768,21 +2165,27 @@ private fun DrawScope.drawChartMarkers(
         val pSize = m.pillSize
         val tl = m.textLayout
         val tPos = m.textTopLeft
-        if (pPos != null && pSize != null && tl != null && tPos != null) {
-            drawRoundRect(
-                color = tokens.surfaceElevated,
-                topLeft = pPos,
-                size = pSize,
-                cornerRadius = pillCorner,
-            )
-            drawRoundRect(
-                color = m.color.copy(alpha = 0.72f),
-                topLeft = pPos,
-                size = pSize,
-                cornerRadius = pillCorner,
-                style = borderStroke,
-            )
+        if (drawLabels && pPos != null && pSize != null && tl != null && tPos != null) {
             drawText(textLayoutResult = tl, topLeft = tPos)
+        }
+    }
+}
+
+/** Applies the shared chart's event markers to an interval plot with a full-width time axis. */
+@Composable
+internal fun chartMarkerOverlay(markers: List<ChartMarker>): Modifier {
+    if (markers.isEmpty()) return Modifier
+    val tokens = GooseTheme.tokens
+    val measurer = rememberTextMeasurer()
+    return remember(markers, tokens, measurer) {
+        Modifier.drawWithCache {
+            val specs = prepareChartMarkerDrawSpecs(markers, size.width, 0f, 5.dp.toPx(), 2.dp.toPx(),
+                4.dp.toPx(), tokens, measurer)
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+            onDrawWithContent {
+                drawContent()
+                drawChartMarkers(specs, 0f, size.height, tokens, 1.dp.toPx(), 0.5.dp.toPx(), dash, CornerRadius.Zero)
+            }
         }
     }
 }
@@ -1932,4 +2335,90 @@ private fun DrawScope.drawLongitudinalOverlay(
     spec.peakRailPath?.let { drawPath(path = it, color = spec.color.copy(alpha = 0.50f), style = spec.boundStroke) }
     spec.troughRailPath?.let { drawPath(path = it, color = spec.color.copy(alpha = 0.50f), style = spec.boundStroke) }
     spec.forecastPath?.let { drawPath(path = it, color = spec.color.copy(alpha = 0.72f), style = spec.forecastStroke) }
+}
+
+/** The resting legend line: the series legend plus every marker label, so no label is lost when the lane cannot fit it. */
+internal fun chartReadoutLegend(series: GooseChartSeries): String? {
+    val labels = series.markers.map { it.label.trim() }.filter { it.isNotEmpty() }.distinct()
+    val marks = if (labels.isEmpty()) null else labels.joinToString(" · ")
+    return listOfNotNull(series.restLegendText?.takeIf { it.isNotBlank() }, marks).joinToString(" · ").ifBlank { null }
+}
+
+/**
+ * The marks lane under the plot: each marker's label as plain text at its x position, in the marker's colour.
+ * Labels that would touch are left out of the lane and stay in the readout's legend line ([chartReadoutLegend]).
+ * [rightInset] is the plot's right gutter plus gap (a full-width plot passes zero).
+ */
+@Composable
+internal fun GooseChartMarkLane(markers: List<ChartMarker>, rightInset: Dp = 42.dp, leftInset: Dp = 0.dp) {
+    val tokens = GooseTheme.tokens
+    val measurer = rememberTextMeasurer()
+    val style = remember(tokens) { GooseType.Caption.copy(color = tokens.contentSecondary) }
+    Spacer(
+        Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+            .padding(start = leftInset)
+            .drawWithCache {
+                val plotW = (size.width - rightInset.toPx()).coerceAtLeast(24f)
+                val measured = markers.map { m ->
+                    if (m.label.isBlank()) null else measurer.measure(m.label, style = style)
+                }
+                val layouts = computeChartMarkerPillLayouts(
+                    markers = markers,
+                    plotW = plotW,
+                    pillWidths = measured.map { it?.size?.width?.toFloat() ?: 0f },
+                    minGapPx = 8.dp.toPx(),
+                )
+                onDrawBehind {
+                    for (lay in layouts) {
+                        val m = markers[lay.markerIndex]
+                        val color = if (m.isWarning) tokens.signalWarning else tokens.contentSecondary
+                        val tl = measured[lay.markerIndex]
+                        if (lay.showPill && tl != null) {
+                            drawText(tl, color = color, topLeft = Offset(lay.pillLeft, 6.dp.toPx()))
+                        }
+                    }
+                }
+            },
+    )
+}
+
+/** Dots on a chart's plot for [ChartEntryMark]s, each a 48x48 dp accessible tap target (`A12`). */
+@Composable
+private fun ChartEntryMarkLayer(
+    marks: List<ChartEntryMark>,
+    plotWidthPx: Float,
+    onTap: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = GooseTheme.tokens
+    val density = LocalDensity.current
+    Box(modifier.fillMaxWidth().height(48.dp)) {
+        for (mark in marks) {
+            val xPx = (mark.fraction.coerceIn(0.0, 1.0) * plotWidthPx).toInt()
+            val halfTargetPx = with(density) { 24.dp.roundToPx() }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(xPx - halfTargetPx, 0) }
+                    .size(48.dp)
+                    .semantics { contentDescription = mark.description }
+                    .goosePressable(pressedScale = 0.9f, role = Role.Button) { onTap(mark.tapKey) },
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Column(
+                    modifier = Modifier.padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    for (id in mark.entryIds.distinct().take(3)) {
+                        Box(
+                            Modifier.size(6.dp).clip(CircleShape)
+                                .background(GooseCompoundColors.forCompound(id, tokens)),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

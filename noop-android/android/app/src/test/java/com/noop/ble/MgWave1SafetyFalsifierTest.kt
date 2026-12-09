@@ -71,6 +71,7 @@ import com.noop.testcentre.TestDomain
 import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,6 +109,13 @@ import kotlin.concurrent.thread
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class MgWave1SafetyFalsifierTest {
+    // Waits for work on real Dispatchers.IO threads end when their condition holds. This bound only stops a hang:
+    // a short one failed whenever a loaded JVM held the IO pool longer than it, before any Stop was tapped.
+    private val hangGuardNs = TimeUnit.SECONDS.toNanos(120)
+
+    // Each client's IO scope outlives its test unless cancelled, and its late work then lands in whichever test runs next.
+    private val clients = mutableListOf<WhoopBleClient>()
+    @org.junit.After fun cancelClientIo() = clients.forEach { it.assembly.ioScope.cancel() }
 
     private fun putU32Le(dst: ByteArray, off: Int, v: Long) {
         for (k in 0..3) dst[off + k] = ((v shr (8 * k)) and 0xFFL).toByte()
@@ -208,7 +216,7 @@ class MgWave1SafetyFalsifierTest {
             WhoopBleClient(ctx, historyRepo ?: SyntheticStrapHistory.inMemoryWhoopRepository(), deviceId = deviceId, bleLooper = Looper.getMainLooper())
         } else {
             WhoopBleClient(ctx, deviceId = deviceId, bleLooper = Looper.getMainLooper())
-        }
+        }.also { clients += it }
         client.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
         val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
         val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(mac)
@@ -730,7 +738,7 @@ class MgWave1SafetyFalsifierTest {
     /** Legacy probes complete the same off-main durable journal handoff as the capture screen. */
     private fun startEcgProbe(client: WhoopBleClient) {
         client.ecgStartCapture()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + hangGuardNs
         while ((field(client.claspEcg, "preparing") == true || (field(client.claspEcg, "cleaningUnsent") as Set<*>).isNotEmpty()) &&
             System.nanoTime() < deadline) {
             ShadowLooper.runUiThreadTasks()
@@ -3114,7 +3122,7 @@ class MgWave1SafetyFalsifierTest {
     }
 
     private fun drainUntil(client: WhoopBleClient, description: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + hangGuardNs
         while (!done() && System.nanoTime() < deadline) {
             ShadowLooper.runUiThreadTasks()
             drainWrites(client)
@@ -3421,6 +3429,10 @@ class MgWave1SafetyFalsifierTest {
 
     /** Native capture armed on the wire, then stopped. Returns the ON pair and the OFF pair. */
     private fun nativeStartThenStop(client: WhoopBleClient, writes: MutableList<ByteArray>): Pair<List<ByteArray>, List<ByteArray>> {
+        // Start is refused while the previous recording still seals on IO, even after its stop is confirmed.
+        drainUntil(client, "previous IMU recording sealed") {
+            (field(client.imuSession, "writer") as kotlinx.coroutines.Job?)?.isCompleted != false
+        }
         writes.clear()
         client.imuSession.start(30)
         drainUntil(client, "IMU arm reached GATT") { imuWrites(writes).size == 2 }
@@ -3453,7 +3465,7 @@ class MgWave1SafetyFalsifierTest {
             // The rival transfer acquires while the legacy request is still outstanding.
             if (rival == CaptureTransferLease.Owner.HISTORY) call(client, "beginBackfill") else startEcgProbe(client)
             assertEquals(rival, lease(client).owner)
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            val deadline = System.nanoTime() + hangGuardNs
             while (worker.isAlive && System.nanoTime() < deadline) { ShadowLooper.runUiThreadTasks(); worker.join(20) }
             assertEquals(false, admitted.get())
             ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
@@ -4263,7 +4275,7 @@ class MgWave1SafetyFalsifierTest {
             true
         }
         recon.start()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + hangGuardNs
         while (recon.changes.value == 0 && System.nanoTime() < deadline) {
             ShadowLooper.idleMainLooper()
             Thread.yield()
@@ -4907,7 +4919,7 @@ class MgWave1SafetyFalsifierTest {
         assertTrue("legacy start decided off the BLE looper", worker.isAlive)
         com.noop.ui.RawDonationRecorder.finish(RuntimeEnvironment.getApplication(), client, "whoop5", null)
         assertNull(com.noop.ui.RawDonationRecorder.activeId)
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + hangGuardNs
         while (worker.isAlive && System.nanoTime() < deadline) { ShadowLooper.runUiThreadTasks(); worker.join(20) }
         assertFalse(worker.isAlive)
         ShadowLooper.idleMainLooper(3000, TimeUnit.MILLISECONDS)

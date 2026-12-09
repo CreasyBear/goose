@@ -136,7 +136,7 @@ public enum NutritionReads {
     /// The balance estimate over the logged intake and the weigh-ins, up to yesterday.
     public static func adaptiveEstimate(reader: StoreReader, asOf: Date = Date(),
                                         healthSourceNames: [String: String] = [:]) async -> AdaptiveExpenditureEstimate? {
-        let calendar = Calendar.current
+        let calendar = HostTimeZone.calendar
         let cutoff = calendar.startOfDay(for: asOf)
         guard let firstDate = calendar.date(byAdding: .day, value: -(AdaptiveExpenditureEngine.maximumWindowDays + 1), to: cutoff),
               let yesterday = calendar.date(byAdding: .day, value: -1, to: cutoff) else { return nil }
@@ -152,7 +152,7 @@ public enum NutritionReads {
         for (day, kcal) in intake where day >= from && day <= to { byDay[day, default: (nil, nil)].calories = kcal }
         for point in weights where point.day >= from && point.day <= to { byDay[point.day, default: (nil, nil)].weight = point.value }
         let inputs = byDay.compactMap { day, values -> AdaptiveExpenditureDay? in
-            guard let date = WeightSeries.date(forDay: day) else { return nil }
+            guard let date = HostTimeZone.noon(forDayKey: day) else { return nil }
             return .init(date: date, caloriesIn: values.calories, weightKg: values.weight)
         }
         return AdaptiveExpenditureEngine.estimate(days: inputs, asOf: asOf, calendar: calendar)

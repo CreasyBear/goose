@@ -157,7 +157,7 @@ class TsSourceStoreTest {
                         mapOf("deviceId" to args[0], "from" to args[1], "to" to args[2], "limit" to args[3]),
                     ).map(::rowRrTimed)
                 }
-                "flagWhoop5RrFill" -> Unit
+                "flagWhoop5RrFill", "flagWhoop5RrSentinel" -> Unit
                 else -> throw AssertionError("unexpected DAO call ${method.name}")
             }
         } as WhoopDao

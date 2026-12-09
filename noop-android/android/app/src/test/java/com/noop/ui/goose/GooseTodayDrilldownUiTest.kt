@@ -1,17 +1,44 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.StrainTargetBand
+import com.noop.ui.biohack.GoosePkActivityRowModel
+import com.noop.ui.glossary.GooseMethodWorking
+import com.noop.ui.trends.GooseMetricKey
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.ChargeTermBaselineProvenance
 import com.noop.analytics.ChargeTermProvenance
 import com.noop.analytics.ChargeTermSensitivity
 import com.noop.analytics.EffortScore
 import com.noop.core.CoreRead
 import com.noop.data.WorkoutRow
+import com.noop.ui.trends.GooseMetricSeriesLoader
+import com.noop.ui.trends.buildStackedStageCalendarAxis
+import com.noop.ui.trends.buildStackedStageXTicks
+import com.noop.ui.trends.formatStackedStageReadout
+import com.noop.ui.trends.formatStackedStageSlotReadout
+import com.noop.ui.trends.stackedStagesMaxMinutes
+import com.noop.ui.trends.stackedStagesWindowLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import com.noop.biohack.PkPendingScheduleItem
+import com.noop.biohack.pk.DoseQuantity
+import com.noop.biohack.pk.DoseUnit
+import com.noop.biohack.pk.Formulation
+import com.noop.biohack.pk.Route
+import com.noop.ui.today.buildTodayPkSummaryRow
+import com.noop.ui.today.carriedCompoundCount
+import com.noop.ui.today.chargeComparisonLine
+import com.noop.ui.today.computeIntradayCardiacSummary
+import com.noop.ui.today.formatTodayDueStatus
+import com.noop.ui.today.formatTodayQuietMeterDeltas
+import com.noop.ui.today.isTodayNoStrapData
 
 class GooseTodayDrilldownUiTest {
 
@@ -36,41 +63,62 @@ class GooseTodayDrilldownUiTest {
         )
         val baselines = mapOf(
             CoreRead.Metric.Rest to 85.0,
-            CoreRead.Metric.Effort to 50.0, // 10.5 on 0..21 scale
+            CoreRead.Metric.Effort to 10.5, // already 0..21 (display units)
         )
         val deltas = formatTodayQuietMeterDeltas(day, baselines)
-        assertEquals("7D 85%", deltas.sleepBaselineLabel)
-        assertEquals("+7% vs 7d", deltas.sleepDelta7d)
-        assertEquals("7D 10.5", deltas.strainBaselineLabel)
-        assertEquals("+2.1 vs 7d", deltas.strainDelta7d)
+        assertEquals("7d 85%", deltas.sleepBaselineLabel)
+        assertEquals("+7% vs prior 7d", deltas.sleepDelta7d)
+        assertEquals("7d 10.5", deltas.strainBaselineLabel)
+        assertEquals("+2.1 vs prior 7d", deltas.strainDelta7d)
 
         val emptyDeltas = formatTodayQuietMeterDeltas(day, emptyMap())
         assertNull(emptyDeltas.sleepDelta7d)
         assertNull(emptyDeltas.strainDelta7d)
 
-        // Hierarchical 1-row Body Load PK summary aggregates multiple logged doses into one calm Today row
+        val noWearZeroEffort = CoreRead.Day(
+            day = "2026-12-08",
+            charge = null,
+            effort = 0.0,
+            rest = null,
+            sleepMinutes = null,
+            deepMinutes = null,
+            remMinutes = null,
+            lightMinutes = null,
+            efficiency = null,
+            restingHr = null,
+            hrv = null,
+            respRate = null,
+            spo2 = null,
+            skinTempDev = null,
+            steps = null,
+        )
+        assertTrue(isTodayNoStrapData(noWearZeroEffort, dayWorkoutsCount = 0))
+        val noWearDeltas = formatTodayQuietMeterDeltas(noWearZeroEffort, baselines, dayWorkoutsCount = 0)
+        assertNull(noWearDeltas.strainDelta7d)
+        assertEquals("7d 10.5", noWearDeltas.strainBaselineLabel)
+
+        // One Body load row: logged doses are entries above and never named again; carried compounds appear once.
         assertNull(buildTodayPkSummaryRow(emptyList(), null))
         val d1 = GoosePkActivityRowModel(
             doseId = "d1",
             compoundId = "caffeine",
             takenAtEpochSec = 1000L,
-            colorRole = PkSeriesColorRole.entries.first(),
             title = "Caffeine",
             subtitle = "08:00 · 120 mg",
             anchoredTrailingValue = "18 mg now",
         )
         val d2 = d1.copy(doseId = "d2", compoundId = "creatine", title = "Creatine", takenAtEpochSec = 2000L)
+        // Logged doses are entries; the row names only what is carried, so doses alone make no row.
+        assertNull(buildTodayPkSummaryRow(listOf(d1, d2), null))
         val withCarryover = buildTodayPkSummaryRow(listOf(d1, d2), "Caffeine 3.4–43 mg now")!!
-        assertEquals("Body Load", withCarryover.title)
-        assertEquals("2 logged · Caffeine 3.4–43 mg now", withCarryover.subtitle)
-        assertEquals("2", withCarryover.trailingText)
-
-        val namesOnly = buildTodayPkSummaryRow(listOf(d1, d2), null)!!
-        assertEquals("2 logged · Caffeine, Creatine", namesOnly.subtitle)
-
-        val carryoverOnly = buildTodayPkSummaryRow(emptyList(), "Caffeine 8 mg now")!!
-        assertEquals("Active carryover · Caffeine 8 mg now", carryoverOnly.subtitle)
-        assertEquals("24H LOAD", carryoverOnly.trailingText)
+        assertEquals("On board", withCarryover.title)
+        assertEquals("Caffeine 3.4–43 mg now", withCarryover.subtitle)
+        assertEquals("1 carried", withCarryover.trailingText)
+        assertEquals("Yesterday 44% · prior 7d 43%", chargeComparisonLine(44.2, 43.0))
+        assertEquals("prior 7d 43%", chargeComparisonLine(null, 43.0))
+        assertNull(chargeComparisonLine(null, null))
+        assertEquals(2, carriedCompoundCount("Tirzepatide Day 6 · 4.2 mg est. · Alcohol 0.02 g/dL now"))
+        assertEquals(0, carriedCompoundCount(null))
     }
 
     @Test
@@ -97,24 +145,24 @@ class GooseTodayDrilldownUiTest {
         assertEquals(140, summary.peakBpm)
         assertEquals(49, summary.rhrBpm)
         assertTrue(summary.isSplitBySleep)
-        assertEquals("DAY HR", summary.secondaryHrLabel)
+        assertEquals("Day HR", summary.secondaryHrLabel)
 
-        // Without night window, sleepHrBpm stays null and 2nd cell labels AVG HR (never DAY HR)
+        // Without night window, sleepHrBpm stays null and 2nd cell labels Average HR (never Day HR)
         val noNight = computeIntradayCardiacSummary(hrPoints, night = null, restingHr = null)
         assertNull(noNight.sleepHrBpm)
         assertEquals(80, noNight.dayHrBpm)
         assertEquals(140, noNight.peakBpm)
         assertNull(noNight.rhrBpm)
         assertFalse(noNight.isSplitBySleep)
-        assertEquals("AVG HR", noNight.secondaryHrLabel)
+        assertEquals("Average HR", noNight.secondaryHrLabel)
     }
 
     @Test
     fun usualRangeBoundsAndProvenanceDrawerRows_formatCleanly() {
-        assertEquals("52 ms", formatUsualRangeBound("hrv", 52.4))
-        assertEquals("48 bpm", formatUsualRangeBound("rhr", 47.6))
-        assertEquals("14.3 rpm", formatUsualRangeBound("resp", 14.32))
-        assertEquals("86%", formatUsualRangeBound("sleep", 85.9))
+        assertEquals("52 ms", formatUsualRangeBound("hrv", 52.4, temp = TemperatureUnit.CELSIUS))
+        assertEquals("48 bpm", formatUsualRangeBound("rhr", 47.6, temp = TemperatureUnit.CELSIUS))
+        assertEquals("14.3 rpm", formatUsualRangeBound("resp", 14.32, temp = TemperatureUnit.CELSIUS))
+        assertEquals("86%", formatUsualRangeBound("sleep", 85.9, temp = TemperatureUnit.CELSIUS))
 
         val term = ChargeTermProvenance(
             id = "hrv",
@@ -139,56 +187,29 @@ class GooseTodayDrilldownUiTest {
             effectiveWeight = 0.45,
             sensitivity = ChargeTermSensitivity(plus1Sigma = 7.2, minus1Sigma = -7.8),
         )
-        val rows = buildProvenanceDrawerRows(term)
-        assertEquals(4, rows.size)
-        assertEquals("BASELINE", rows[0].key)
-        assertEquals("64 ± 8 ms", rows[0].value)
-        assertEquals("28N · READY", rows[0].meta)
-        assertEquals("Z-SCORE", rows[1].key)
-        assertEquals("+1.25", rows[1].value)
-        assertEquals("WT 0.45", rows[1].meta)
-        assertEquals("±1σ IMPACT", rows[2].key)
-        assertEquals("+7.2 / −7.8 pts", rows[2].value)
-        assertEquals("INPUT", rows[3].key)
-        assertEquals("MEASURED", rows[3].value)
-
-        // Move C: inline 3-row contributor provenance (`Z`, `WT`, `±1σ IMPACT`) + metric drilldown routing
-        val inlineRows = buildInlineContributorProvenanceRows(term)
-        assertEquals(3, inlineRows.size)
-        assertEquals("Z", inlineRows[0].key)
-        assertEquals("+1.25", inlineRows[0].value)
-        assertEquals("WT", inlineRows[1].key)
-        assertEquals("0.45", inlineRows[1].value)
-        assertEquals("28N · READY", inlineRows[1].meta)
-        assertEquals("±1σ IMPACT", inlineRows[2].key)
-        assertEquals("+7.2 / −7.8 pts", inlineRows[2].value)
+        // The scoring working is the glossary's plain rows, one tap below the driver.
+        val working = com.noop.ui.glossary.GooseMethodWorking.recoveryDriver(term, com.noop.prefs.TemperatureUnit.CELSIUS)
+        assertEquals("Measured", working.rows.first { it.first == "Input" }.second)
+        assertEquals("64 ± 8 ms · 28 nights", working.rows.first { it.first == "Your baseline" }.second)
+        assertEquals("45%", working.rows.first { it.first == "Weight in Recovery" }.second)
         assertEquals(GooseMetricKey.SleepMinutes, metricKeyForContributorTerm("rest"))
         assertEquals(GooseMetricKey.Hrv, metricKeyForContributorTerm("hrv"))
 
         // Move D: Breathe biofeedback delta strip stays hidden < 30s and formats BPM + RMSSD >= 30s
         assertNull(formatBreatheBiofeedbackDelta(29L, 74, 66, 38.0, 52.0))
         assertEquals(
-            "HR 74→66 bpm (-8)  ·  RMSSD 38→52 ms (+14)",
+            "HR 74→66 bpm (-8)  ·  HRV 38→52 ms (+14)",
             formatBreatheBiofeedbackDelta(30L, 74, 66, 38.0, 52.0),
         )
     }
 
     @Test
-    fun driverStripHeaderValue_updatesDynamicallyWhileScrubbing() {
+    fun driverTrendValue_followsTheScrubbedDay() {
         val vals = listOf(62.0, null, 75.4)
         val fmt: (Double) -> String = { "${Math.round(it)} ms" }
-
-        val atRest = resolveDriverStripHeaderValue(vals, activeIdx = null, latestText = "75 ms", valueFormatter = fmt)
-        assertEquals("75 ms", atRest.first)
-        assertFalse(atRest.second)
-
-        val activeMeasured = resolveDriverStripHeaderValue(vals, activeIdx = 0, latestText = "75 ms", valueFormatter = fmt)
-        assertEquals("62 ms", activeMeasured.first)
-        assertTrue(activeMeasured.second)
-
-        val activeGap = resolveDriverStripHeaderValue(vals, activeIdx = 1, latestText = "75 ms", valueFormatter = fmt)
-        assertEquals("—", activeGap.first)
-        assertTrue(activeGap.second)
+        assertEquals("75 ms", driverTrendValue(vals, activeIndex = null, format = fmt))
+        assertEquals("62 ms", driverTrendValue(vals, activeIndex = 0, format = fmt))
+        assertEquals("—", driverTrendValue(vals, activeIndex = 1, format = fmt))
     }
 
     @Test
@@ -243,192 +264,18 @@ class GooseTodayDrilldownUiTest {
             dayEffortResult = effort,
             dayWorkouts = listOf(workout),
             zoneTotalMinutes = 70.0,
-            target = target,
+            dayWindow = EpochWindow(0L, 86_400L),
+            nowEpochSec = 200_000L,
         )
         assertEquals("1h 30m", summary.activeDurationText)
-        assertEquals("93% HR COV", summary.activeSubText)
+        // 90 credited minutes of a finished 24 h day, not of the span between the first and last sample.
+        assertEquals("6% of day", summary.activeSubText)
+        val midday = summarizeDayStrainMetrics(60.0, effort, listOf(workout), 70.0, EpochWindow(0L, 86_400L), 54_000L)
+        assertEquals("10% of day so far", midday.activeSubText)
         assertEquals("45m", summary.workoutDurationText)
-        assertEquals("1 SESSION", summary.workoutSubText)
+        assertEquals("1 session", summary.workoutSubText)
         assertEquals("10.5", summary.strainValueText)
-        assertEquals("OF 12.6 DAY", summary.strainSubText)
-    }
-
-    @Test
-    fun recoveryScrubSync_updatesBidirectionallyAcrossDragReleasePinAndUnpin() {
-        val day4Hit = ChartHit.DayCell(LocalDate.of(2026, 11, 20), canonicalIndex = 4, state = ValueState.Measured(72.0))
-        val day9Hit = ChartHit.DayCell(LocalDate.of(2026, 11, 25), canonicalIndex = 9, state = ValueState.Measured(81.0))
-
-        // 1. Driver drag sets isPinned = false (never falsely pins Charge)
-        var sync = RecoveryScrubSync()
-        sync = reduceRecoverySyncFromMode(
-            current = sync,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Dragging(day4Hit, previousPin = null, startedFromPin = false, gestureId = 1L),
-            wasActiveInOrigin = false,
-        )
-        assertEquals(4, sync.activeIdx)
-        assertEquals(RecoveryScrubSource.DRIVERS, sync.source)
-        assertFalse(sync.isPinned)
-
-        // Mirrored Dragging(-1L) observed on Charge is ignored (no feedback loop)
-        val afterMirror = reduceRecoverySyncFromMode(
-            current = sync,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = ScrubMode.Dragging(day4Hit, previousPin = null, startedFromPin = false, gestureId = MIRROR_GESTURE_ID),
-            wasActiveInOrigin = false,
-        )
-        assertEquals(sync, afterMirror)
-
-        // 2. Driver drag release (Idle) clears shared sync cleanly
-        val afterRelease = reduceRecoverySyncFromMode(
-            current = sync,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Idle,
-            wasActiveInOrigin = true,
-        )
-        assertNull(afterRelease.activeIdx)
-        assertEquals(RecoveryScrubSource.NONE, afterRelease.source)
-        assertFalse(afterRelease.isPinned)
-
-        // 3. Driver pin -> same-day unpin (Idle) clears shared sync cleanly
-        val pinnedDriver = reduceRecoverySyncFromMode(
-            current = afterRelease,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Pinned(day4Hit),
-            wasActiveInOrigin = false,
-        )
-        assertEquals(4, pinnedDriver.activeIdx)
-        assertEquals(RecoveryScrubSource.DRIVERS, pinnedDriver.source)
-        assertTrue(pinnedDriver.isPinned)
-
-        val unpinnedDriver = reduceRecoverySyncFromMode(
-            current = pinnedDriver,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Idle,
-            wasActiveInOrigin = true,
-        )
-        assertNull(unpinnedDriver.activeIdx)
-        assertEquals(RecoveryScrubSource.NONE, unpinnedDriver.source)
-
-        // 4. Charge drag -> pin -> drag release / unpin clears both Charge and Drivers
-        val draggedCharge = reduceRecoverySyncFromMode(
-            current = unpinnedDriver,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = ScrubMode.Dragging(day9Hit, previousPin = null, startedFromPin = false, gestureId = 2L),
-            wasActiveInOrigin = false,
-        )
-        assertEquals(9, draggedCharge.activeIdx)
-        assertEquals(RecoveryScrubSource.CHARGE, draggedCharge.source)
-        assertFalse(draggedCharge.isPinned)
-
-        // Idle on non-active Drivers does NOT clobber active Charge scrub
-        val driversIdleNoop = reduceRecoverySyncFromMode(
-            current = draggedCharge,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Idle,
-            wasActiveInOrigin = false,
-        )
-        assertEquals(draggedCharge, driversIdleNoop)
-
-        val releasedCharge = reduceRecoverySyncFromMode(
-            current = draggedCharge,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = ScrubMode.Idle,
-            wasActiveInOrigin = true,
-        )
-        assertNull(releasedCharge.activeIdx)
-        assertEquals(RecoveryScrubSource.NONE, releasedCharge.source)
-        assertFalse(releasedCharge.isPinned)
-
-        // 5. Same-day tap on sibling chart unpins: (CHARGE, 5, isPinned=true) + real Pinned(5) from DRIVERS -> Idle
-        val day5Hit = ChartHit.DayCell(LocalDate.of(2026, 11, 21), canonicalIndex = 5, state = ValueState.Measured(76.0))
-        val chargePinned5 = reduceRecoverySyncFromMode(
-            current = releasedCharge,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = ScrubMode.Pinned(day5Hit),
-            wasActiveInOrigin = false,
-        )
-        assertEquals(5, chargePinned5.activeIdx)
-        assertEquals(RecoveryScrubSource.CHARGE, chargePinned5.source)
-        assertTrue(chargePinned5.isPinned)
-
-        val siblingSameDayUnpin = reduceRecoverySyncFromMode(
-            current = chargePinned5,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Pinned(day5Hit),
-            wasActiveInOrigin = false,
-        )
-        assertNull(siblingSameDayUnpin.activeIdx)
-        assertEquals(RecoveryScrubSource.NONE, siblingSameDayUnpin.source)
-        assertFalse(siblingSameDayUnpin.isPinned)
-
-        // 6. Pinned -> Pending(previousPin) -> Idle on mirrored chart clears shared sync cleanly
-        val driverPinned5 = reduceRecoverySyncFromMode(
-            current = siblingSameDayUnpin,
-            origin = RecoveryScrubSource.DRIVERS,
-            mode = ScrubMode.Pinned(day5Hit),
-            wasActiveInOrigin = false,
-        )
-        val pendingMode = ScrubMode.Pending(downX = 10.0, downY = 10.0, downMs = 1L, previousPin = day5Hit, gestureId = 7L)
-        assertTrue(isActiveOrPinnedPending(pendingMode))
-        val afterPending = reduceRecoverySyncFromMode(
-            current = driverPinned5,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = pendingMode,
-            wasActiveInOrigin = true,
-        )
-        assertEquals(driverPinned5, afterPending)
-        val afterUnpinIdle = reduceRecoverySyncFromMode(
-            current = afterPending,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = ScrubMode.Idle,
-            wasActiveInOrigin = isActiveOrPinnedPending(pendingMode),
-        )
-        assertNull(afterUnpinIdle.activeIdx)
-        assertEquals(RecoveryScrubSource.NONE, afterUnpinIdle.source)
-        assertFalse(afterUnpinIdle.isPinned)
-
-        // 7. Vertical scroll or outside-plot cancel restoration preserves mirrored pin without desync
-        val verticalMode = ScrubMode.Vertical(previousPin = day5Hit, gestureId = 8L)
-        val restoredPinned5 = ScrubMode.Pinned(day5Hit)
-        assertTrue(isRestoredSamePin(verticalMode, restoredPinned5))
-        assertTrue(isRestoredSamePin(pendingMode, restoredPinned5))
-        assertFalse(isRestoredSamePin(ScrubMode.Idle, restoredPinned5))
-
-        val afterVerticalRestore = reduceRecoverySyncFromMode(
-            current = driverPinned5,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = restoredPinned5,
-            wasActiveInOrigin = false,
-            restoredSamePin = isRestoredSamePin(verticalMode, restoredPinned5),
-        )
-        assertEquals(driverPinned5, afterVerticalRestore)
-
-        val afterOutsidePlotRestore = reduceRecoverySyncFromMode(
-            current = driverPinned5,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = restoredPinned5,
-            wasActiveInOrigin = true,
-            restoredSamePin = isRestoredSamePin(pendingMode, restoredPinned5),
-        )
-        assertEquals(driverPinned5, afterOutsidePlotRestore)
-
-        // 8. Pending from Idle NEVER dismisses chargeScrubHolder when scrubSync.activeIdx == null
-        val idleSync = RecoveryScrubSync()
-        val freshPending = ScrubMode.Pending(downX = 12.0, downY = 12.0, downMs = 2L, previousPin = null, gestureId = 9L)
-        val afterFreshPending = reduceRecoverySyncFromMode(
-            current = idleSync,
-            origin = RecoveryScrubSource.CHARGE,
-            mode = freshPending,
-            wasActiveInOrigin = false,
-            restoredSamePin = false,
-        )
-        assertEquals(idleSync, afterFreshPending)
-        assertFalse(shouldDismissOriginAfterSync(idleSync, afterFreshPending, freshPending))
-
-        // Whereas an actual toggle-off from an active pin (prevSync.activeIdx != null -> next.activeIdx == null) DOES dismiss
-        assertTrue(shouldDismissOriginAfterSync(chargePinned5, siblingSameDayUnpin, ScrubMode.Pinned(day5Hit)))
-        assertFalse(shouldDismissOriginAfterSync(chargePinned5, siblingSameDayUnpin, ScrubMode.Idle))
+        assertEquals("", summary.strainSubText) // the day total is the page headline, not repeated in the cell
     }
 
     @Test
@@ -444,9 +291,9 @@ class GooseTodayDrilldownUiTest {
         assertEquals(3, slots.size)
         val ticks = buildStackedStageXTicks(slots)
         assertEquals(3, ticks.size)
-        assertEquals("20 NOV", ticks[0].label)
-        assertEquals("21 NOV", ticks[1].label)
-        assertEquals("22 NOV", ticks[2].label)
+        assertEquals(novDay(20), ticks[0].label)
+        assertEquals(novDay(21), ticks[1].label)
+        assertEquals(novDay(22), ticks[2].label)
 
         // M1: Missing calendar days between Nov 20 and Nov 24 are NOT compressed
         val sparseStacks = listOf(
@@ -463,31 +310,31 @@ class GooseTodayDrilldownUiTest {
         assertEquals(LocalDate.of(2026, 11, 24), sparseSlots[4].day)
         assertEquals(0.9, sparseSlots[4].centerFraction, 0.0001)
         val sparseTicks = buildStackedStageXTicks(sparseSlots)
-        assertEquals(listOf("20 NOV", "22 NOV", "24 NOV"), sparseTicks.map { it.label })
+        assertEquals(listOf(novDay(20), novDay(22), novDay(24)), sparseTicks.map { it.label })
 
         // M1: Never conflate scored sample count with elapsed calendar span or 30D cap
         val sparse12Across28Days = (0 until 11).map { i ->
             GooseMetricSeriesLoader.SleepStageDayStack(LocalDate.of(2026, 11, 1).plusDays(i * 2L), 80.0, 90.0, 220.0)
         } + GooseMetricSeriesLoader.SleepStageDayStack(LocalDate.of(2026, 11, 28), 80.0, 90.0, 220.0)
-        assertEquals("12 NIGHTS · 28D SPAN", stackedStagesWindowLabel(sparse12Across28Days, GooseChartRange.D30))
-        assertEquals("12 NIGHTS · 28D / 30D CAP", stackedStagesWindowLabel(sparse12Across28Days, GooseChartRange.D90))
-        assertEquals("12 NIGHTS · 28D / 30D CAP", stackedStagesWindowLabel(sparse12Across28Days, GooseChartRange.ALL))
+        assertEquals("12 nights · 28d span", stackedStagesWindowLabel(sparse12Across28Days, GooseChartRange.D30))
+        assertEquals("12 nights · 28d / 30d cap", stackedStagesWindowLabel(sparse12Across28Days, GooseChartRange.D90))
+        assertEquals("12 nights · 28d / 30d cap", stackedStagesWindowLabel(sparse12Across28Days, GooseChartRange.ALL))
 
         val sparse12Across20Days = (0 until 11).map { i ->
             GooseMetricSeriesLoader.SleepStageDayStack(LocalDate.of(2026, 11, 1).plusDays(i.toLong()), 80.0, 90.0, 220.0)
         } + GooseMetricSeriesLoader.SleepStageDayStack(LocalDate.of(2026, 11, 20), 80.0, 90.0, 220.0)
-        assertEquals("12 NIGHTS · 20D / 30D CAP", stackedStagesWindowLabel(sparse12Across20Days, GooseChartRange.D90))
+        assertEquals("12 nights · 20d / 30d cap", stackedStagesWindowLabel(sparse12Across20Days, GooseChartRange.D90))
 
         val singleNight = listOf(
             GooseMetricSeriesLoader.SleepStageDayStack(LocalDate.of(2026, 11, 20), 80.0, 90.0, 220.0),
         )
-        assertEquals("1 SCORED NIGHT · 30D CAP", stackedStagesWindowLabel(singleNight, GooseChartRange.D90))
-        assertEquals("1 SCORED NIGHT", stackedStagesWindowLabel(singleNight, GooseChartRange.D30))
+        assertEquals("1 scored night · 30d cap", stackedStagesWindowLabel(singleNight, GooseChartRange.D90))
+        assertEquals("1 scored night", stackedStagesWindowLabel(singleNight, GooseChartRange.D30))
 
         val contiguous7 = (0 until 7).map { i ->
             GooseMetricSeriesLoader.SleepStageDayStack(LocalDate.of(2026, 11, 20).plusDays(i.toLong()), 80.0, 90.0, 220.0)
         }
-        assertEquals("7 NIGHTS", stackedStagesWindowLabel(contiguous7, GooseChartRange.D7))
+        assertEquals("7 nights", stackedStagesWindowLabel(contiguous7, GooseChartRange.D7))
 
         // H3: Explicit window preserves leading & trailing all-missing edge nights as blank unscored slots
         val edgeWindowSlots = buildStackedStageCalendarAxis(
@@ -501,22 +348,22 @@ class GooseTodayDrilldownUiTest {
         assertNull(edgeWindowSlots.first().stack)
         assertNull(edgeWindowSlots.last().stack)
         val leadingReadout = formatStackedStageSlotReadout(edgeWindowSlots.first().day, edgeWindowSlots.first().stack)
-        assertEquals("NO STAGE DATA", leadingReadout.contextLabel)
-        assertEquals("UNSCORED", leadingReadout.deltaOrTag)
+        assertEquals("No stage data", leadingReadout.contextLabel)
+        assertEquals("Unscored", leadingReadout.deltaOrTag)
         assertEquals("—", leadingReadout.valueText)
         assertTrue(leadingReadout.isGapOrMissing)
 
         // Measured stage night readout
         val readout = formatStackedStageReadout(stacks[0])
         assertEquals("7h 00m", readout.valueText)
-        assertEquals("TOTAL", readout.deltaOrTag)
+        assertEquals("Total", readout.deltaOrTag)
         assertFalse(readout.isGapOrMissing)
-        assertTrue(readout.contextLabel.contains("DEEP 1h 30m"))
+        assertTrue(readout.contextLabel.contains("Deep 1h 30m"))
         assertTrue(readout.contextLabel.contains("REM 1h 40m"))
-        assertTrue(readout.contextLabel.contains("LIGHT 3h 50m"))
-        assertEquals("OPEN DAY ›", readout.actionLabel)
+        assertTrue(readout.contextLabel.contains("Light 3h 50m"))
+        assertEquals("Open day ›", readout.actionLabel)
 
-        // H3: Partial night renders unknown REM stage as "REM —" (never "REM 0m") and tags PARTIAL
+        // H3: Partial night renders unknown REM stage as "REM —" (never "REM 0m") and tags Partial
         val partialStageStack = GooseMetricSeriesLoader.SleepStageDayStack(
             day = LocalDate.of(2026, 11, 23),
             deepMin = 80.0,
@@ -528,12 +375,12 @@ class GooseTodayDrilldownUiTest {
         )
         val partialReadout = formatStackedStageReadout(partialStageStack)
         assertEquals("4h 50m", partialReadout.valueText)
-        assertEquals("PARTIAL", partialReadout.deltaOrTag)
+        assertEquals("Partial", partialReadout.deltaOrTag)
         assertFalse(partialReadout.isGapOrMissing)
         assertTrue(partialReadout.contextLabel.contains("REM —"))
         assertFalse(partialReadout.contextLabel.contains("REM 0m"))
 
-        // H3: Explicitly known-zero night stays consistently scored ("0m" / "TOTAL", isGapOrMissing = false)
+        // H3: Explicitly known-zero night stays consistently scored ("0m" / "Total", isGapOrMissing = false)
         val knownZeroStageStack = GooseMetricSeriesLoader.SleepStageDayStack(
             day = LocalDate.of(2026, 11, 23),
             deepMin = 0.0,
@@ -545,11 +392,11 @@ class GooseTodayDrilldownUiTest {
         )
         val knownZeroReadout = formatStackedStageReadout(knownZeroStageStack)
         assertEquals("0m", knownZeroReadout.valueText)
-        assertEquals("DEEP 0m · REM 0m · LIGHT 0m", knownZeroReadout.contextLabel)
-        assertEquals("TOTAL", knownZeroReadout.deltaOrTag)
+        assertEquals("Deep 0m · REM 0m · Light 0m", knownZeroReadout.contextLabel)
+        assertEquals("Total", knownZeroReadout.deltaOrTag)
         assertFalse(knownZeroReadout.isGapOrMissing)
 
-        // H3: Truly all-missing night (all known == false or null stack) reports NO STAGE DATA / UNSCORED
+        // H3: Truly all-missing night (all known == false or null stack) reports No stage data / Unscored
         val emptyStageStack = GooseMetricSeriesLoader.SleepStageDayStack(
             day = LocalDate.of(2026, 11, 23),
             deepMin = 0.0,
@@ -561,21 +408,56 @@ class GooseTodayDrilldownUiTest {
         )
         val emptyReadout = formatStackedStageReadout(emptyStageStack)
         assertEquals("—", emptyReadout.valueText)
-        assertEquals("NO STAGE DATA", emptyReadout.contextLabel)
-        assertEquals("UNSCORED", emptyReadout.deltaOrTag)
+        assertEquals("No stage data", emptyReadout.contextLabel)
+        assertEquals("Unscored", emptyReadout.deltaOrTag)
         assertTrue(emptyReadout.isGapOrMissing)
         assertFalse(emptyReadout.contextLabel.contains("0m"))
 
-        val (posS, posE) = correlationBarSpan(0.6)
+        val (posS, posE) = divergingBarSpan(0.6)
         assertEquals(0.5f, posS, 0.0001f)
         assertEquals(0.8f, posE, 0.0001f)
 
-        val (negS, negE) = correlationBarSpan(-0.4)
+        val (negS, negE) = divergingBarSpan(-0.4)
         assertEquals(0.3f, negS, 0.0001f)
         assertEquals(0.5f, negE, 0.0001f)
 
-        val (nanS, nanE) = correlationBarSpan(Double.NaN)
+        val (nanS, nanE) = divergingBarSpan(Double.NaN)
         assertEquals(0.5f, nanS, 0.0001f)
         assertEquals(0.5f, nanE, 0.0001f)
+
+        // A CI whisker maps each end on its own: an interval that does not cross zero never reaches the centre tick.
+        for ((ci, want) in listOf((0.2..0.6) to (0.6f to 0.8f), (-0.6..-0.2) to (0.2f to 0.4f), (-0.3..0.4) to (0.35f to 0.7f))) {
+            val (lo, hi) = divergingWhiskerSpan(ci)!!
+            assertEquals("$ci start", want.first, lo, 0.0001f)
+            assertEquals("$ci end", want.second, hi, 0.0001f)
+        }
+        assertNull(divergingWhiskerSpan(Double.NaN..0.4))
+        assertNull(divergingWhiskerSpan(-0.3..Double.POSITIVE_INFINITY))
+    }
+
+    /** "20 NOV" or "NOV 20": the date order follows the phone's locale, as on the page header. */
+    private fun novDay(day: Int) =
+        GooseDateFormats(is24Hour = true).dayMonth(java.time.LocalDate.of(2026, 11, day)).uppercase(java.util.Locale.getDefault())
+
+    @Test
+    fun formatTodayDueStatusMatchesOverdueVsUpcoming() {
+        val scheduled = 1_765_000_000L
+        val item = PkPendingScheduleItem(
+            scheduleId = "sched-1",
+            slotKey = "creatine@1765000000",
+            compoundId = "creatine",
+            compoundName = "Creatine",
+            doseQuantity = DoseQuantity(5.0, DoseUnit.G),
+            scheduledEpochSec = scheduled,
+            stepIndex = 0,
+            stepLabel = "Daily",
+            isWeeklyOrMultiDay = false,
+            route = Route.ORAL,
+            formulation = Formulation.IMMEDIATE_RELEASE,
+            halfLifeHours = 0.0,
+        )
+        assertEquals("Overdue 8:00 AM", formatTodayDueStatus(item, nowEpochSec = scheduled + 3_600L, timeLabel = "8:00 AM"))
+        assertEquals("Due 8:00 AM", formatTodayDueStatus(item, nowEpochSec = scheduled, timeLabel = "8:00 AM"))
+        assertEquals("overdue 8:00 AM", formatTodayDueStatus(item, nowEpochSec = scheduled + 1L, timeLabel = "8:00 AM", capitalize = false))
     }
 }

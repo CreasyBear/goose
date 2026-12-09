@@ -123,11 +123,11 @@ object PkDayContextTag {
     const val SICK = "SICK"
 
     fun displayLabel(tag: String): String = when (tag.uppercase(Locale.US)) {
-        LATE_MEAL -> "LATE MEAL"
-        ALCOHOL -> "ALCOHOL"
-        HIGH_STRAIN -> "HIGH STRAIN"
-        SICK -> "REST MODE"
-        else -> tag.replace('_', ' ').uppercase(Locale.US)
+        LATE_MEAL -> "Late meal"
+        ALCOHOL -> "Alcohol"
+        HIGH_STRAIN -> "High strain"
+        SICK -> "Rest mode"
+        else -> tag.replace('_', ' ').lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
     }
 }
 
@@ -158,6 +158,7 @@ data class PkWorkoutSummaryRaw(
     val strain: Double? = null,
     val avgHr: Int? = null,
     val maxHr: Int? = null,
+    val record: com.noop.data.WorkoutRow? = null,
 )
 
 /**
@@ -249,6 +250,10 @@ data class PkPreSleepContextSnapshot(
     val isLateMeal: Boolean = false,
     val rhrNadirOffsetHours: Double? = null,
     val contextTags: Set<String> = emptySet(),
+    /** Doses taken after sleep onset and before wake: listed as taken during the night, never as bedtime load. */
+    val nightDoses: List<DoseEvent> = emptyList(),
+    /** Bedtime load: only doses at or before onset, read at onset. [activeCompounds] keeps every dose for the curves. */
+    val bedtimeLoad: List<PkActiveCompoundWindowItem> = emptyList(),
 )
 
 /**
@@ -275,6 +280,10 @@ data class PkDoseNightContext(
     val ethanolClearedNominalEpochSec: Long? = null,
     val ethanolClearedSlowEpochSec: Long? = null,
     val contextTags: Set<String> = emptySet(),
+    /** The night's name: its local wake date in the loader's zone ([com.noop.biohack.pk.DoseNight]). */
+    val wakeDate: LocalDate? = null,
+    /** Where [sleepStartEpochSec] and the at-onset estimate came from; null when nothing was known. */
+    val onsetSource: com.noop.biohack.pk.DoseNightOnsetSource? = null,
 )
 
 /**
@@ -299,6 +308,7 @@ data class PkDoseActivityDetailSnapshot(
     val thisDayOutcome: PkDayBodyOutcome,
     val similarDays: List<PkSimilarDayMatch>,
     val disclaimer: String? = null,
+    val impactWithOutcomes: List<PkDayBodyOutcome> = listOf(thisDayOutcome) + similarDays.map { it.outcome },
 )
 
 enum class PkStepMarkerKind {
@@ -355,7 +365,10 @@ data class PkPendingScheduleItem(
     val formulation: Formulation,
     val halfLifeHours: Double,
 ) {
-    fun toConfirmDoseEvent(takenAtEpochSec: Long = scheduledEpochSec): DoseEvent {
+    fun toConfirmDoseEvent(
+        takenAtEpochSec: Long = scheduledEpochSec,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): DoseEvent {
         val canonicalMg = if (doseQuantity.family == UnitFamily.MASS) doseQuantity.toCanonical() else 0.0
         return DoseEvent(
             id = slotKey,
@@ -373,14 +386,18 @@ data class PkPendingScheduleItem(
             sourceKind = DoseSourceKind.SCHEDULE,
             externalRefId = slotKey,
             userModified = false,
+            utcOffsetSeconds = captureOffsetSeconds(takenAtEpochSec, zone),
         )
     }
 
-    fun toConfirmation(takenAtEpochSec: Long = scheduledEpochSec): ScheduledDoseConfirmation =
+    fun toConfirmation(
+        takenAtEpochSec: Long = scheduledEpochSec,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): ScheduledDoseConfirmation =
         ScheduledDoseConfirmation(
             scheduleId = scheduleId,
             slotKey = slotKey,
-            doseEvent = toConfirmDoseEvent(takenAtEpochSec),
+            doseEvent = toConfirmDoseEvent(takenAtEpochSec, zone),
         )
 }
 
@@ -591,7 +608,7 @@ class AndroidPkTelemetrySource(context: Context) : PkTelemetrySource {
         } ?: return null
         return PkDaySummaryRaw(
             dayIso = day.day,
-            sleepPerfPct = day.rest ?: day.efficiency,
+            sleepPerfPct = day.rest,
             asleepMinutes = day.sleepMinutes,
             deepMinutes = day.deepMinutes,
             remMinutes = day.remMinutes,
@@ -614,7 +631,7 @@ class AndroidPkTelemetrySource(context: Context) : PkTelemetrySource {
         return rows.associate { m ->
             m.day to PkDaySummaryRaw(
                 dayIso = m.day,
-                sleepPerfPct = m.efficiency,
+                sleepPerfPct = null,
                 asleepMinutes = m.totalSleepMin,
                 deepMinutes = m.deepMin,
                 remMinutes = m.remMin,
@@ -650,6 +667,7 @@ class AndroidPkTelemetrySource(context: Context) : PkTelemetrySource {
                     strain = w.strain,
                     avgHr = w.avgHr,
                     maxHr = w.maxHr,
+                    record = w,
                 )
             }
             .toList()
@@ -736,10 +754,13 @@ class PkSnapshotLoader(
         stepSec: Long = 900L,
         plannedBedtimeHour: Int = 23,
         bodyContextOverride: PkBodyContext? = null,
+        /** Doses not yet saved (a draft being confirmed), run through the same model as the stored ones. */
+        extraDoses: List<DoseEvent> = emptyList(),
     ): Pk24hSnapshot = withContext(ioDispatcher) {
-        val windowStart = day.atStartOfDay(zone).toEpochSecond()
-        val windowEnd = day.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
-        val plannedBedtimeSec = day.atTime(plannedBedtimeHour.coerceIn(0, 23), 0).atZone(zone).toEpochSecond()
+        val dayWindow = com.noop.ui.today.captureWindowSec(day, zone)
+        val windowStart = dayWindow.first
+        val windowEnd = dayWindow.last
+        val plannedBedtimeSec = bedtimeFor(day, zone, plannedBedtimeHour)
         val dayKey = day.toString()
         val syncDays = listOf(day.minusDays(1), day)
 
@@ -754,7 +775,7 @@ class PkSnapshotLoader(
         val allCompounds = resolveAllCompounds(customCompounds, overridesByKey, baseCatalog)
 
         val maxHalfLifeHours = computeMaxHalfLifeHours(allCompounds, overridesList)
-        val lookbackDoses = store.dosesForWindowWithLookback(windowStart, windowEnd, maxHalfLifeHours)
+        val lookbackDoses = store.dosesForWindowWithLookback(windowStart, windowEnd, maxHalfLifeHours) + extraDoses
         val todayDoses = lookbackDoses.filter { it.takenAtEpochSec in windowStart..windowEnd }
 
         val bodyContext = bodyContextOverride ?: safeTelemetryCall(PkBodyContext()) { telemetry.readBodyContext() }
@@ -897,12 +918,24 @@ class PkSnapshotLoader(
         )
     }
 
+    suspend fun loadDoseHistory(doseId: String): Pair<PkCompoundSpec?, List<DoseEvent>>? = withContext(ioDispatcher) {
+        val all = store.listAllDoses()
+        val anchor = all.firstOrNull { it.id == doseId } ?: return@withContext null
+        val catalog = catalogProvider()
+        val compound = resolveEffectiveCompound(anchor.compoundId, store.listCustomCompounds(), emptyMap(), catalog)
+        val matching = all.filter {
+            if (compound == null) it.compoundId.equals(anchor.compoundId, ignoreCase = true)
+            else matchesCompound(it.compoundId, compound, catalog)
+        }
+        compound to matching.sortedWith(compareByDescending<DoseEvent> { it.takenAtEpochSec }.thenByDescending { it.id })
+    }
+
     /**
      * Loads a 30d/90d longitudinal accumulation & WHOOP MG RHR/HRV overlay snapshot for [compoundId]
      * on [ioDispatcher], strictly enforcing [PkSteadyState.recommendedLookbackSec] prior to
      * `windowStart` so slow-clearing GLP-1 depots show exact steady-state troughs at the left edge.
      *
-     * Day boundaries (`windowStartDayIso`..`windowEndDayIso`) are anchored to [ZoneOffset.UTC] to
+     * Day boundaries (`windowStartDayIso`..`windowEndDayIso`) are anchored to [zone] to
      * align identically with [PkForecast.evaluateBiometricOverlay] daily PK sampling.
      */
     suspend fun loadBiometricOverlay(
@@ -911,6 +944,7 @@ class PkSnapshotLoader(
         windowDays: Int = 30,
         includeForecast: Boolean = true,
         forecastHorizonDays: Int = PkForecast.DEFAULT_FORECAST_HORIZON_DAYS,
+        zone: ZoneId = ZoneId.systemDefault(),
     ): PkOverlaySnapshot? = withContext(ioDispatcher) {
         require(windowDays >= 1) { "windowDays must be >= 1" }
         val baseCatalog = catalogProvider()
@@ -923,8 +957,8 @@ class PkSnapshotLoader(
         val startDay = endDay.minusDays((windowDays - 1).toLong())
         val startIso = startDay.toString()
         val endIso = endDay.toString()
-        val windowStartEpochSec = startDay.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
-        val windowEndEpochSec = endDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond() - 1L
+        val windowStartEpochSec = startDay.atStartOfDay(zone).toEpochSecond()
+        val windowEndEpochSec = endDay.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
 
         val effectiveMaxHalfLife = maxOf(
             compound.halfLifeHours ?: 0.0,
@@ -959,6 +993,7 @@ class PkSnapshotLoader(
             dailyHrvMs = dailyHrv,
             windowStartDayIso = startIso,
             windowEndDayIso = endIso,
+            zone = zone,
         )
 
         val activeSchedule = store.activeSchedules().firstOrNull { sched ->
@@ -1042,9 +1077,11 @@ class PkSnapshotLoader(
         preFetchedMealEpochs.putAll(reconcileFoodDays(listOf(day.minusDays(1), day), zone))
 
         val dose = store.getDoseById(doseId) ?: return@withContext null
-        val doseZdt = Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(zone)
+        val doseZone = dose.captureZoneOr(zone)
+        val doseZdt = Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(doseZone)
         val doseDay = doseZdt.toLocalDate()
-        val isPostMidnightPreSleep = doseZdt.hour < POST_MIDNIGHT_PRE_SLEEP_END_HOUR
+        val isPostMidnightPreSleep = com.noop.biohack.pk.DoseNight.isPostMidnightPreSleep(dose.takenAtEpochSec, doseZone)
+        val nightWakeDate = com.noop.biohack.pk.DoseNight.wakeDate(dose.takenAtEpochSec, doseZone)
         if (doseDay != day && doseDay != day.minusDays(1)) {
             preFetchedMealEpochs.putAll(reconcileFoodDays(listOf(doseDay.minusDays(1), doseDay), zone))
         }
@@ -1075,7 +1112,7 @@ class PkSnapshotLoader(
 
         val nocturnalAnchorDay = if (isPostMidnightPreSleep) doseDay.minusDays(1) else doseDay
         val nocturnalSleep = safeTelemetryCall(null) { telemetry.readNocturnalSleepAndHr(nocturnalAnchorDay, zone) }
-        val plannedBedtimeSec = nocturnalAnchorDay.atTime(plannedBedtimeHour.coerceIn(0, 23), 0).atZone(zone).toEpochSecond()
+        val plannedBedtimeSec = bedtimeFor(nocturnalAnchorDay, zone, plannedBedtimeHour)
         val sleepStartSec = nocturnalSleep?.sleepStartEpochSec ?: doseDayMetabolic?.bedtimeEpochSec
         val sleepEndSec = nocturnalSleep?.sleepEndEpochSec
 
@@ -1090,7 +1127,7 @@ class PkSnapshotLoader(
             else -> doseDayStart
         }
         val provisionalWindowEnd = when {
-            isLongActingWeekly -> dose.takenAtEpochSec + 72L * 3_600L
+            isLongActingWeekly -> dose.takenAtEpochSec + 7L * 24L * 3_600L
             compound.model is KineticModel.Bateman1Comp ||
                 compound.model is KineticModel.BimodalRelease -> maxOf(
                 dose.takenAtEpochSec + 36L * 3_600L,
@@ -1216,7 +1253,7 @@ class PkSnapshotLoader(
         val historyEndSec = doseDay.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
         val historyDoses = store.dosesForWindow(historyStartSec, historyEndSec)
         val dosesByLocalDayIso = historyDoses.groupBy { ev ->
-            Instant.ofEpochSecond(ev.takenAtEpochSec).atZone(zone).toLocalDate().toString()
+            Instant.ofEpochSecond(ev.takenAtEpochSec).atZone(ev.captureZoneOr(zone)).toLocalDate().toString()
         }
 
         val computedNadir = nocturnalSleep?.let { raw ->
@@ -1270,6 +1307,12 @@ class PkSnapshotLoader(
             ethanolClearedNominalEpochSec = (curve as? PkCurveResult.EthanolBacCurve)?.clearedByEpochSec,
             ethanolClearedSlowEpochSec = (curve as? PkCurveResult.EthanolBacCurve)?.clearedBySlowEpochSec,
             contextTags = doseDayTags,
+            wakeDate = nightWakeDate,
+            onsetSource = when {
+                nocturnalSleep?.sleepStartEpochSec != null -> com.noop.biohack.pk.DoseNightOnsetSource.MEASURED
+                doseDayMetabolic?.bedtimeEpochSec != null -> com.noop.biohack.pk.DoseNightOnsetSource.LOGGED_BEDTIME
+                else -> com.noop.biohack.pk.DoseNightOnsetSource.PLANNED
+            },
         )
 
         val thisDayOutcome = PkDayBodyOutcome(
@@ -1336,15 +1379,17 @@ class PkSnapshotLoader(
             .map { ev -> if (ev.compoundId == compound.id) ev else ev.copy(compoundId = compound.id) }
             .toList()
 
-        val similarDays = PkSimilarDayMatcher.findSimilarDays(
+        val impactMatches = PkSimilarDayMatcher.findSimilarDays(
             targetDose = normalizedTargetDose,
             candidateDoses = normalizedCandidates,
             outcomesByDayIso = outcomesByDayIso,
             compoundSpec = compound,
             zoneId = zone,
             maxLookbackDays = PkSimilarDayMatcher.DEFAULT_LOOKBACK_DAYS,
-            maxMatches = PkSimilarDayMatcher.DEFAULT_MAX_MATCHES,
+            maxMatches = IMPACT_ARM_MAX_MATCHES,
         )
+        val similarDays = impactMatches.take(PkSimilarDayMatcher.DEFAULT_MAX_MATCHES)
+        val impactWithOutcomes = listOf(thisDayOutcome) + impactMatches.map { it.outcome }
 
         val disclaimer = when (curve) {
             is PkCurveResult.EthanolBacCurve -> curve.disclaimer
@@ -1371,6 +1416,7 @@ class PkSnapshotLoader(
             thisDayOutcome = thisDayOutcome,
             similarDays = similarDays,
             disclaimer = disclaimer,
+            impactWithOutcomes = impactWithOutcomes,
         )
     }
 
@@ -1466,6 +1512,21 @@ class PkSnapshotLoader(
         val bodyContext = safeTelemetryCall(PkBodyContext()) { telemetry.readBodyContext() }
         val mealEpochs = collectMealEpochs(syncDays, preFetchedMealEpochs)
 
+        // Bedtime load is what was taken before onset, read at onset; later doses are listed apart.
+        val (bedtimeDoses, nightDoses) = lookbackDoses.partition { it.takenAtEpochSec <= nightStartEpochSec }
+        val bedtimeItems = evaluateActiveCompoundsForWindow(
+            windowStartEpochSec = nightStartEpochSec,
+            windowEndEpochSec = safeEnd,
+            chartStartEpochSec = nightStartEpochSec,
+            chartEndEpochSec = safeEnd,
+            stepSec = stepSec,
+            baseCatalog = baseCatalog,
+            customCompounds = customCompounds,
+            overridesByKey = overridesByKey,
+            lookbackDoses = bedtimeDoses,
+            bodyContext = bodyContext,
+            mealEpochs = mealEpochs,
+        )
         // Exact 1:1 [nightStartEpochSec, nightEndEpochSec] curve domain for hypnogram alignment.
         val activeItems = evaluateActiveCompoundsForWindow(
             windowStartEpochSec = nightStartEpochSec,
@@ -1481,14 +1542,14 @@ class PkSnapshotLoader(
             mealEpochs = mealEpochs,
         )
 
-        val ethanolItem = activeItems.firstOrNull { it.isEthanol }
+        val ethanolItem = bedtimeItems.firstOrNull { it.isEthanol }
         val ethanolCurve = ethanolItem?.curve as? PkCurveResult.EthanolBacCurve
         val ethanolActiveDuringSleep = ethanolItem != null && (
             ethanolItem.startHigh >= 0.005 ||
                 (ethanolCurve?.clearedBySlowEpochSec != null && ethanolCurve.clearedBySlowEpochSec!! > nightStartEpochSec)
             )
 
-        val weeklyDepots = activeItems
+        val weeklyDepots = bedtimeItems
             .filter { it.isLongActingWeekly && it.displayUnit != null }
             .map { item ->
                 val postDay = item.postDoseDay ?: 0
@@ -1561,8 +1622,14 @@ class PkSnapshotLoader(
             isLateMeal = isLateMeal,
             rhrNadirOffsetHours = rhrNadirOffsetHours,
             contextTags = contextTags,
+            nightDoses = nightDoses.filter { it.takenAtEpochSec <= safeEnd }.sortedBy { it.takenAtEpochSec },
+            bedtimeLoad = bedtimeItems,
         )
     }
+
+    /** Every logged dose taken inside `[startEpochSec, endEpochSec]`, read on [ioDispatcher]. */
+    suspend fun loadDosesForWindow(startEpochSec: Long, endEpochSec: Long): List<DoseEvent> =
+        withContext(ioDispatcher) { store.dosesForWindow(startEpochSec, endEpochSec) }
 
     /**
      * Loads multi-week titration step-ups (`2.5 -> 5.0 mg`), protocol starts, and factual per-day
@@ -1634,7 +1701,7 @@ class PkSnapshotLoader(
             val stepIntervals = mutableListOf<Triple<LocalDate, Double, DoseUnit>>()
 
             for ((idx, dose) in sorted.withIndex()) {
-                val doseDate = Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(zone).toLocalDate()
+                val doseDate = Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(dose.captureZoneOr(zone)).toLocalDate()
                 val doseIso = doseDate.toString()
                 val curCanonical = DoseQuantity(dose.doseAmount, dose.doseUnit).toCanonical()
 
@@ -1688,11 +1755,15 @@ class PkSnapshotLoader(
             }
 
             // Populate factual active regimen summary per day in [startDay, endDay].
-            val lastDoseDate = Instant.ofEpochSecond(sorted.last().takenAtEpochSec).atZone(zone).toLocalDate()
+            val lastDoseDate = Instant.ofEpochSecond(sorted.last().takenAtEpochSec).atZone(sorted.last().captureZoneOr(zone)).toLocalDate()
             val activeCutoffDate = lastDoseDate.plusDays(14)
+            var stepIdx = -1
             var cursor = startDay
             while (!cursor.isAfter(endDay)) {
-                val activeStep = stepIntervals.lastOrNull { !it.first.isAfter(cursor) }
+                while (stepIdx + 1 < stepIntervals.size && !stepIntervals[stepIdx + 1].first.isAfter(cursor)) {
+                    stepIdx++
+                }
+                val activeStep = if (stepIdx >= 0) stepIntervals[stepIdx] else null
                 if (activeStep != null && !cursor.isAfter(activeCutoffDate)) {
                     val weekNum = (ChronoUnit.DAYS.between(activeStep.first, cursor) / 7L).toInt() + 1
                     val label = "$shortName ${formatStepNumber(activeStep.second)} ${activeStep.third.symbol} W$weekNum"
@@ -1712,7 +1783,7 @@ class PkSnapshotLoader(
         val metabolicByIso = store.listMetabolicLogs().associateBy { it.date }
         val windowDosesByIso = lookbackDoses
             .filter { it.takenAtEpochSec in windowStartSec..windowEndSec }
-            .groupBy { Instant.ofEpochSecond(it.takenAtEpochSec).atZone(zone).toLocalDate().toString() }
+            .groupBy { Instant.ofEpochSecond(it.takenAtEpochSec).atZone(it.captureZoneOr(zone)).toLocalDate().toString() }
 
         val contextTagsByIso = linkedMapOf<String, Set<String>>()
         var dayCursor = startDay
@@ -1878,7 +1949,10 @@ class PkSnapshotLoader(
         stepSec: Long = 900L,
     ): List<PkOverlapNote> = withContext(ioDispatcher) {
         val windowStart = day.atStartOfDay(zone).toEpochSecond()
-        val windowEnd = day.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
+        val windowEnd = maxOf(
+            day.plusDays(1).atStartOfDay(zone).toEpochSecond() + 6L * 3_600L,
+            bedtimeEpochSec?.plus(8L * 3_600L) ?: 0L,
+        )
         val baseCatalog = catalogProvider()
         val customCompounds = store.listCustomCompounds()
         val overridesList = store.listCompoundOverrides()
@@ -1942,9 +2016,11 @@ class PkSnapshotLoader(
                 safeTelemetryCall(null) { telemetry.readFoodEntriesForDay(dayKey) }
             } ?: continue
             try {
-                PkFoodSyncEngine.reconcileDayInputs(dayKey, entries, store, zone)
-                if (revToken != null) {
-                    markFoodDayReconciledForRevision(store, dayKey, revToken)
+                synchronized(CoreFood) {
+                    if (revToken == null || revToken == telemetry.foodReconcileRevisionToken()) {
+                        PkFoodSyncEngine.reconcileDayInputs(dayKey, entries, store, zone)
+                        if (revToken != null) markFoodDayReconciledForRevision(store, dayKey, revToken)
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -2495,6 +2571,12 @@ class PkSnapshotLoader(
     }
 
     companion object {
+        const val PLANNED_BEDTIME_HOUR = 23
+
+        /** The one planned bedtime for [day]; screens use this instead of their own `atTime(23, 0)`. */
+        fun bedtimeFor(day: LocalDate, zone: ZoneId = ZoneId.systemDefault(), hour: Int = PLANNED_BEDTIME_HOUR): Long =
+            day.atTime(hour.coerceIn(0, 23), 0).atZone(zone).toEpochSecond()
+
         private const val RECONCILE_MEMO_MAX_DAYS_PER_STORE = 64
         private val reconcileMemoLock = Any()
         private val reconciledRevisionByStore = WeakHashMap<BiohackStore, LinkedHashMap<String, String>>()
@@ -2531,7 +2613,8 @@ class PkSnapshotLoader(
         private const val WEEKLY_LATE_WINDOW_SEC = 48L * 3_600L
         private const val WEEKLY_ALREADY_LOGGED_TOLERANCE_SEC = 36L * 3_600L
         private const val NON_KINETIC_ACTIVE_PRE_WINDOW_SEC = 4L * 3_600L
-        private const val POST_MIDNIGHT_PRE_SLEEP_END_HOUR = 5
+        // BIO-1: Cap similar-day impact arm at 19 matches (+ thisDayOutcome = 20 max); uncapping inflates blocks FWER to 15.6%.
+        private const val IMPACT_ARM_MAX_MATCHES = 19
         private val CAFFEINE_FALLBACK_ALIASES = setOf("coffee", "espresso", "matcha")
         private val JOURNAL_SICK_REGEX = Regex("\\b(?:sick|ill|illness|fever|flu|rest\\s+mode)\\b", RegexOption.IGNORE_CASE)
         private val JOURNAL_ALCOHOL_REGEX = Regex("\\b(?:alcohol|alcoholic|beer|wine|liquor|cocktail|spirits)\\b", RegexOption.IGNORE_CASE)

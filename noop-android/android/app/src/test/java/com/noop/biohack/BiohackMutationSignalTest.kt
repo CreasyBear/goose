@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class BiohackMutationSignalTest {
     private val day = LocalDate.of(2026, 1, 2)
-    private val dose = DoseEvent("synthetic-dose", "caffeine", "Caffeine", 40.0, day.atTime(9, 0).toEpochSecond(ZoneOffset.UTC), 5.5)
+    private val dose = DoseEvent("synthetic-dose", "caffeine", "Caffeine", 40.0, day.atTime(9, 0).toEpochSecond(ZoneOffset.UTC), 5.5, utcOffsetSeconds = 0)
     private val foodDose = dose.copy(id = "synthetic-food", externalRefId = "food:synthetic:caffeine", sourceKind = DoseSourceKind.FOOD_LOG_ESTIMATED)
 
     private fun bothStores(block: (BiohackStore) -> Unit) {
@@ -67,8 +67,10 @@ class BiohackMutationSignalTest {
             steps = listOf(TitrationStep(0, DoseQuantity(40.0, DoseUnit.MG), 24.0, 7)),
         )
         raised { store.upsertSchedule(schedule) }
-        assertEquals(true, raised { store.confirmScheduledDose(schedule.id, "slot-1", dose) })
         assertEquals(false, raised(0) { store.confirmScheduledDose(schedule.id, "slot-1", dose) })
+        val scheduled = dose.copy(id = "scheduled-dose")
+        assertEquals(true, raised { store.confirmScheduledDose(schedule.id, "slot-1", scheduled) })
+        assertEquals(false, raised(0) { store.confirmScheduledDose(schedule.id, "slot-1", scheduled) })
         val otherSlots = listOf(
             ScheduledDoseConfirmation(schedule.id, "slot-2", dose.copy(id = "dose-2")),
             ScheduledDoseConfirmation(schedule.id, "slot-3", dose.copy(id = "dose-3")),

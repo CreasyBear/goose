@@ -37,11 +37,12 @@ object BackgroundHealth {
 
     /**
      * Manufacturers whose proprietary battery managers kill background work regardless of the AOSP
-     * foreground-service contract (the dontkillmyapp.com set). ONE canonical list — [AndroidDiagnostics]
+     * foreground-service contract (the dontkillmyapp.com set; Samsung's One UI puts unused apps to sleep, and
+     * its "Never sleeping apps" deep link is `ui/device/SamsungBackgroundSettings`). ONE canonical list — [AndroidDiagnostics]
      * and the Settings toggle both read it here so the two can never drift. Pure.
      */
     val AGGRESSIVE_VENDORS: List<String> =
-        listOf("xiaomi", "oppo", "vivo", "huawei", "oneplus", "realme", "meizu")
+        listOf("xiaomi", "oppo", "vivo", "huawei", "oneplus", "realme", "meizu", "samsung")
 
     /** True when [manufacturer] is one whose ROM aggressively kills background apps. Pure + Context-free
      *  so it unit-tests without Robolectric. Defaults to this device's manufacturer. */
@@ -49,6 +50,51 @@ object BackgroundHealth {
         val m = manufacturer.lowercase()
         return AGGRESSIVE_VENDORS.any { m.contains(it) }
     }
+
+    /** Standby buckets that ration background work (RARE 40, RESTRICTED 45). Pure. */
+    fun isStandbyRationed(bucket: Int?): Boolean = bucket != null && bucket >= 40
+
+    /** True when the user (or One UI) set this app to "Restricted" battery use. API 28+; false below. */
+    fun isBackgroundRestricted(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 28 &&
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)
+                ?.isBackgroundRestricted == true
+
+    /** This app's App Standby bucket (10 active, 20 working set, 30 frequent, 40 rare, 45 restricted). Null below API 28. */
+    fun standbyBucket(context: Context): Int? =
+        if (Build.VERSION.SDK_INT < 28) null
+        else runCatching {
+            (context.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager)
+                ?.appStandbyBucket
+        }.getOrNull()
+
+    /** False when the phone's "Automatic date & time" is off; the strap clock is set from the phone clock. */
+    fun isAutoTimeOn(context: Context): Boolean =
+        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, 1) != 0 }
+            .getOrDefault(true)
+
+    /**
+     * B1-B3: every OS lever that rations goose in the background, read at once. Read-only, no permission, no
+     * prompt; the Test Centre prints it and a Today/Settings banner can gate on [needsAttention].
+     */
+    data class Restrictions(
+        val batteryExempt: Boolean,
+        val backgroundRestricted: Boolean,
+        val standbyBucket: Int?,
+        val autoTimeOn: Boolean,
+    ) {
+        val needsAttention: Boolean get() = !batteryExempt || backgroundRestricted || isStandbyRationed(standbyBucket)
+
+        val line: String get() =
+            "exempt=$batteryExempt restricted=$backgroundRestricted bucket=${standbyBucket ?: "n/a"} autoTime=$autoTimeOn"
+    }
+
+    fun restrictions(context: Context): Restrictions = Restrictions(
+        batteryExempt = isBatteryExempt(context),
+        backgroundRestricted = isBackgroundRestricted(context),
+        standbyBucket = standbyBucket(context),
+        autoTimeOn = isAutoTimeOn(context),
+    )
 
     /** True when NOOP is exempt from Doze / battery optimisation — the #1 predictor of overnight survival. */
     fun isBatteryExempt(context: Context): Boolean =

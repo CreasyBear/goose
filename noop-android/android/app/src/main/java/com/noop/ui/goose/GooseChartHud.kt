@@ -42,10 +42,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Top-pinned fixed-height (46dp) morphing HUD, range strip, range chips, and metric switcher (`1.3`, `4.1`, `4.4`).
- * Strictly consumes `GooseTheme.tokens` (`LocalGooseTokens`). Zero vertical layout shift during scrub.
+ * The chart readout: ONE fixed block under the plot (LAYOUT-GRAMMAR 2.3, 2.11). It always occupies the same
+ * 52 dp, so the plot never moves and a thumb never covers it:
+ * - at rest it names the series with its resting value and legend line (what the chart is, measured or modelled,
+ *   every mark's label);
+ * - while scrubbing or pinned it shows the instant under the crosshair with every value and unit, and the door to
+ *   the record under it on the right.
+ * Nothing floats over the data: no boxed flags, no bubbles. The function name is kept for existing callers.
  */
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GooseChartHudHeader(
@@ -68,67 +72,54 @@ fun GooseChartHudHeader(
     val isActive = activeReadout != null
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // Fixed 46dp morphing HUD slot — thumb never obscures it and plot never jumps vertically.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp),
-            contentAlignment = Alignment.Center,
+                .heightIn(min = 52.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
             Crossfade(
                 targetState = activeReadout,
                 animationSpec = tween(durationMillis = 100),
-                label = "goose_chart_hud_swap",
+                label = "goose_chart_readout_swap",
             ) { readout ->
                 if (readout == null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = kicker,
-                                style = GooseType.MonoLabel.copy(color = kickerColor),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = title,
-                                style = GooseType.CardTitle.copy(color = tokens.contentPrimary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                        if (kicker.isNotBlank() || restValue.isNotBlank() || restTag.isNotBlank()) {
                             Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = restValue,
-                                    style = GooseType.MonoMetric.copy(color = tokens.contentPrimary),
-                                    textAlign = TextAlign.End,
-                                    maxLines = 1,
-                                    modifier = Modifier.widthIn(min = 64.dp),
-                                )
-                                if (restTag.isNotEmpty()) {
-                                    Text(
-                                        text = restTag,
-                                        style = GooseType.MonoLabel.copy(fontSize = 9.sp, color = tokens.contentTertiary),
-                                        modifier = Modifier.padding(bottom = 2.dp),
-                                    )
-                                }
-                            }
-                            if (!restLegend.isNullOrBlank()) {
-                                Text(
-                                    text = restLegend,
-                                    style = GooseType.MonoCaption.copy(fontSize = 10.sp, color = tokens.contentTertiary),
+                                    text = kicker.uppercase(),
+                                    style = GooseType.Overline.copy(color = kickerColor),
+                                    modifier = Modifier.weight(1f).padding(end = GooseSpacing.S8),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S4)) {
+                                    Text(
+                                        text = restValue,
+                                        style = GooseType.TabularSmall.copy(color = tokens.contentPrimary),
+                                        maxLines = 1,
+                                    )
+                                    if (restTag.isNotEmpty()) {
+                                        Text(text = restTag, style = GooseType.Caption, maxLines = 1)
+                                    }
+                                }
                             }
+                            Spacer(Modifier.height(GooseSpacing.S4))
+                        }
+                        val legendLine = listOfNotNull(title.takeIf { it.isNotBlank() }, restLegend?.takeIf { it.isNotBlank() })
+                            .joinToString(" · ")
+                        if (legendLine.isNotEmpty()) {
+                            Text(
+                                text = legendLine,
+                                style = GooseType.Caption.copy(color = tokens.contentSecondary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 } else {
@@ -143,51 +134,51 @@ fun GooseChartHudHeader(
                         readout.isGapOrMissing -> tokens.contentTertiary
                         else -> kickerColor
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Row(
+                                modifier = Modifier.weight(1f).padding(end = GooseSpacing.S8),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
                             ) {
                                 if (isPinned) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(5.dp)
-                                            .clip(CircleShape)
-                                            .background(pinDotColor),
-                                    )
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(pinDotColor))
                                 }
                                 Text(
                                     text = readout.primaryLabel,
-                                    style = GooseType.MonoLabel.copy(color = tokens.contentPrimary),
+                                    style = GooseType.TabularSmall.copy(color = tokens.contentPrimary),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = readout.contextLabel,
-                                style = GooseType.MonoCaption.copy(color = tokens.contentSecondary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = readout.valueText,
-                                style = GooseType.MonoMetric.copy(color = valueColor),
+                                style = GooseType.TabularSmall.copy(color = valueColor),
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
-                                modifier = Modifier.widthIn(min = 76.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(GooseSpacing.S4))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = readout.contextLabel,
+                                style = GooseType.Caption.copy(color = tokens.contentSecondary),
+                                modifier = Modifier.weight(1f).padding(end = GooseSpacing.S8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (!readout.deltaOrTag.isNullOrBlank()) {
                                 Text(
                                     text = readout.deltaOrTag,
-                                    style = GooseType.MonoCaption.copy(
+                                    style = GooseType.Caption.copy(
                                         color = if (readout.isWarning) tokens.signalWarning else tokens.contentSecondary,
                                     ),
                                     textAlign = TextAlign.End,
@@ -201,67 +192,27 @@ fun GooseChartHudHeader(
             }
         }
 
-        // Pinned action bar (hidden at rest; FlowRow wraps cleanly on narrow widths so every chip stays >= 48dp x 48dp)
+        // Pinned controls (hidden at rest): plain text and glyph targets, each at least 48 x 48 dp.
         if (isPinned && isActive) {
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(GooseSpacing.S4),
             ) {
                 if (supportsNudge && onNudgePrev != null && onNudgeNext != null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HudIconActionChip(
-                            glyph = "‹",
-                            a11yLabel = "Previous point",
-                            onClick = onNudgePrev,
-                        )
-                        HudIconActionChip(
-                            glyph = "›",
-                            a11yLabel = "Next point",
-                            onClick = onNudgeNext,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        HudGlyphTarget(glyph = "‹", a11yLabel = "Previous point", onClick = onNudgePrev)
+                        HudGlyphTarget(glyph = "›", a11yLabel = "Next point", onClick = onNudgeNext)
                     }
                 }
                 val actionText = activeReadout?.actionLabel
                 if (actionText != null && onActionClick != null) {
-                    Box(
-                        modifier = Modifier
-                            .requiredSizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .goosePressable(pressedScale = 0.96f, role = Role.Button, onClick = onActionClick),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(tokens.surfaceElevated)
-                                .border(0.5.dp, tokens.borderDockActive, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = actionText,
-                                style = GooseType.MonoLabel.copy(
-                                    fontSize = 10.sp,
-                                    color = tokens.contentPrimary,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    GooseTextDoor(text = if (actionText.trimEnd().endsWith("›")) actionText else "$actionText ›", onClick = onActionClick)
                 }
                 if (onClearPin != null) {
-                    HudIconActionChip(
-                        glyph = "×",
-                        a11yLabel = "Clear selection",
-                        quiet = true,
-                        onClick = onClearPin,
-                    )
+                    HudGlyphTarget(glyph = "×", a11yLabel = "Clear selection", quiet = true, onClick = onClearPin)
                 }
             }
         }
@@ -269,7 +220,7 @@ fun GooseChartHudHeader(
 }
 
 @Composable
-private fun HudIconActionChip(
+private fun HudGlyphTarget(
     glyph: String,
     a11yLabel: String,
     quiet: Boolean = false,
@@ -283,30 +234,16 @@ private fun HudIconActionChip(
             .goosePressable(pressedScale = 0.94f, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .width(34.dp)
-                .height(30.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (quiet) Color.Transparent else tokens.surfaceElevated)
-                .border(
-                    width = 0.5.dp,
-                    color = if (quiet) tokens.borderHairline else tokens.borderGridRule,
-                    shape = RoundedCornerShape(6.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = glyph,
-                style = GooseType.MonoMetric.copy(
-                    fontSize = if (quiet) 15.sp else 17.sp,
-                    color = if (quiet) tokens.contentSecondary else tokens.contentPrimary,
-                ),
-            )
-        }
+        Text(
+            text = glyph,
+            style = GooseType.MetricNumber.copy(
+                color = if (quiet) tokens.contentSecondary else tokens.contentPrimary,
+            ),
+        )
     }
 }
 
+/** Min, average and max of the window as one line of plain text under the readout. */
 @Composable
 fun GooseRangeStrip(
     minText: String?,
@@ -319,10 +256,10 @@ fun GooseRangeStrip(
     if (!overrideText.isNullOrBlank()) {
         Text(
             text = overrideText,
-            style = GooseType.MonoCaption.copy(color = tokens.contentSecondary),
+            style = GooseType.Caption.copy(color = tokens.contentSecondary),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = modifier.fillMaxWidth().padding(top = 6.dp),
+            modifier = modifier.fillMaxWidth().padding(top = GooseSpacing.S8),
         )
         return
     }
@@ -330,8 +267,8 @@ fun GooseRangeStrip(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(top = GooseSpacing.S8),
+        horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S16),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (minText != null) RangeStatPair("MIN", minText)
@@ -345,124 +282,9 @@ private fun RangeStatPair(label: String, value: String) {
     val tokens = GooseTheme.tokens
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S4),
     ) {
-        Text(
-            text = label,
-            style = GooseType.MonoCaption.copy(fontSize = 10.sp, color = tokens.contentTertiary),
-        )
-        Text(
-            text = value,
-            style = GooseType.MonoCaption.copy(fontSize = 11.sp, color = tokens.contentPrimary),
-        )
-    }
-}
-
-/**
- * Horizontal `48dp` touch-target range chips (`7D · 14D · 30D · 90D · 1Y · ALL`).
- */
-@Composable
-fun GooseRangeChips(
-    ranges: List<GooseChartRange>,
-    selected: GooseChartRange,
-    onSelect: (GooseChartRange) -> Unit,
-    isEnabled: (GooseChartRange) -> Boolean = { true },
-    modifier: Modifier = Modifier,
-) {
-    val tokens = GooseTheme.tokens
-    Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ranges.forEach { r ->
-            val active = r == selected
-            val enabled = isEnabled(r)
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .semantics { this.selected = active }
-                    .then(
-                        if (enabled) {
-                            Modifier.goosePressable(pressedScale = 0.95f, role = Role.Tab) { onSelect(r) }
-                        } else {
-                            Modifier.alpha(0.32f)
-                        },
-                    )
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = r.label,
-                        style = GooseType.MonoLabel.copy(
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) tokens.contentPrimary else tokens.contentTertiary,
-                        ),
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(20.dp)
-                            .height(1.dp)
-                            .background(if (active) tokens.contentPrimary else Color.Transparent),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Horizontally scrolling `48dp`-tall mono metric switcher chips across Recovery · Sleep · Load · Vitals.
- */
-@Composable
-fun GooseMetricSwitcherRow(
-    metrics: List<GooseMetricKey>,
-    selected: GooseMetricKey,
-    onSelect: (GooseMetricKey) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = GooseTheme.tokens
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        metrics.forEach { m ->
-            val active = m == selected
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .semantics { this.selected = active }
-                    .goosePressable(pressedScale = 0.96f, role = Role.Tab) { onSelect(m) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (active) tokens.surfaceElevated else Color.Transparent)
-                        .border(
-                            width = 0.5.dp,
-                            color = if (active) tokens.borderDockActive else tokens.borderHairline,
-                            shape = RoundedCornerShape(6.dp),
-                        )
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = m.shortLabel.uppercase(),
-                        style = GooseType.MonoLabel.copy(
-                            fontSize = 11.sp,
-                            color = if (active) tokens.contentPrimary else tokens.contentSecondary,
-                        ),
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+        Text(text = label, style = GooseType.Caption.copy(color = tokens.contentTertiary))
+        Text(text = value, style = GooseType.Caption.copy(color = tokens.contentPrimary))
     }
 }

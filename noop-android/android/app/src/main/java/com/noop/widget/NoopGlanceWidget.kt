@@ -9,7 +9,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
-import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.cornerRadius
@@ -31,7 +30,6 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
-import com.noop.ui.MainActivity
 import java.text.DateFormat
 import java.util.Date
 import com.noop.analytics.ClockFormat
@@ -40,8 +38,8 @@ import com.noop.ui.ClockPrefs
 /**
  * Home-screen widget: today's three top scores (Rest · Charge · Effort, Charge centred), with live HR
  * and strap battery at a glance (#516). Renders purely from the [WidgetSnapshotStore] SharedPreferences
- * snapshot — no BLE, no DB — so it costs nothing and survives process death. Tapping anywhere opens the
- * app. Each score is honest-null ("—") until NOOP has scored it; it never fabricates a number.
+ * snapshot — no BLE, no DB — so it costs nothing and survives process death. Tapping anywhere opens
+ * Recovery. Each score is honest-null ("—") until NOOP has scored it; it never fabricates a number.
  *
  * Colours are hardcoded mirrors of the Titanium & Gold [com.noop.ui.Palette] (navy surface / textPrimary
  * / textSecondary, and the gold → amber → burnt-orange recovery tiers): Glance composes outside our
@@ -50,13 +48,16 @@ import com.noop.ui.ClockPrefs
 class NoopGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // A corrupt pref must degrade to the empty-state widget, not throw mid-provide.
-        val snap = runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot())
         // Follow the app's Light/Dark/System theme (read straight from noop_prefs; the widget runs in a
         // separate process so it can't see the in-app snapshot state). System resolves off the device's
         // night-mode config. Any failure degrades to dark (the historical default).
         val dark = WidgetTheme.isDark(context)
-        provideContent { WidgetContent(snap, dark) }
+        provideContent {
+            // Read in the composition so a push redraws a running session ([WidgetRevision]). A corrupt pref
+            // must degrade to the empty-state widget, not throw mid-compose.
+            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
+            WidgetContent(snap, dark)
+        }
     }
 
     /** Defence-in-depth, NOT a crash fix: Glance 1.1.0's default already contains composition errors
@@ -98,7 +99,7 @@ private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .fillMaxSize()
             .background(surface)
             .cornerRadius(16.dp)
-            .clickable(actionStartActivity<MainActivity>())
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.recovery))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically,

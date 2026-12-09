@@ -1,5 +1,15 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDrilldownRoute
+import com.noop.ui.GooseDrilldownRouter
+import com.noop.ui.GooseNavEvent
+import com.noop.ui.NativeGooseDestination
+import com.noop.ui.trends.GooseLongitudinalOverlayMath
+import com.noop.ui.trends.GooseMetricKey
+import com.noop.ui.nutrition.*
+
+import com.noop.ui.biohack.*
 import com.noop.biohack.BiomarkerPanel
 import com.noop.biohack.BiomarkerReading
 import com.noop.biohack.BiomarkerVault
@@ -179,9 +189,9 @@ class GooseReorgBWaveCTest {
     @Test
     fun foodEnergy_tdeeRailAndUnified30dHistoryComputeNormalizedCoordinates() {
         val corridor = TdeeCorridorSummary(
-            formulaRow = TdeeCorridorRow("FORMULA TDEE", "Mifflin · Light", "2,350 kcal/d", 2350.0),
-            strapRow = TdeeCorridorRow("MG STRAP MEASURED", "21/28d measured", "2,520 kcal/d", 2520.0),
-            adaptiveRow = TdeeCorridorRow("ADAPTIVE FOOD + SCALE", "24 complete days", "2,440 ± 90 kcal/d", 2440.0),
+            formulaRow = TdeeCorridorEntry("FORMULA TDEE", "Mifflin · Light", "2,350 kcal/d", 2350.0),
+            strapRow = TdeeCorridorEntry("MG STRAP MEASURED", "21/28d measured", "2,520 kcal/d", 2520.0),
+            adaptiveRow = TdeeCorridorEntry("ADAPTIVE FOOD + SCALE", "24 complete days", "2,440 ± 90 kcal/d", 2440.0),
             spreadLine = "170 kcal spread",
             tefLine = "TEF ~210 kcal/d",
             strapBiasLine = "Strap reads +3% above food+scale",
@@ -309,12 +319,12 @@ class GooseReorgBWaveCTest {
         val opt = ReferenceRange(min = 40.0, max = 80.0)
 
         // Backward-compatible 3-arg call
-        val single = computeBiomarkerBulletGeometry(value = 72.0, standardBand = std, optimalBand = opt)
+        val single = computeBiomarkerRangeFractions(value = 72.0, standardBand = std, optimalBand = opt)
         assertNull(single.previousFrac)
         assertTrue(single.markerFrac in single.optStart..single.optEnd)
 
         // 4-arg (prev -> latest) vector trajectory moving from 112 down to 72 (into optimal)
-        val traj = computeBiomarkerBulletGeometry(value = 72.0, standardBand = std, optimalBand = opt, previousValue = 112.0)
+        val traj = computeBiomarkerRangeFractions(value = 72.0, standardBand = std, optimalBand = opt, previousValue = 112.0)
         val trajPrev = traj.previousFrac
         assertNotNull(trajPrev)
         assertTrue("Previous draw (112) must lie to the right of latest draw (72)", trajPrev!! > traj.markerFrac)
@@ -322,7 +332,7 @@ class GooseReorgBWaveCTest {
         assertTrue(traj.markerFrac in traj.optStart..traj.optEnd)
 
         // Out-of-range previous draw still fits inside [0, 1]
-        val extreme = computeBiomarkerBulletGeometry(value = 72.0, standardBand = std, optimalBand = opt, previousValue = 220.0)
+        val extreme = computeBiomarkerRangeFractions(value = 72.0, standardBand = std, optimalBand = opt, previousValue = 220.0)
         val extremePrev = extreme.previousFrac
         assertNotNull(extremePrev)
         assertTrue(extremePrev!! > extreme.stdEnd)
@@ -388,25 +398,24 @@ class GooseReorgBWaveCTest {
         val dir = locateGooseDir()
         assertFalse("Duplicate GoosePkBiometricOverlayChart.kt must be deleted", File(dir, "GoosePkBiometricOverlayChart.kt").exists())
 
-        val foodEnergySrc = File(dir, "GooseFoodEnergyScreen.kt").readText(Charsets.UTF_8)
+        val foodEnergySrc = waveDSource(dir, "GooseFoodEnergyScreen.kt")
         assertFalse("BurnRateOscilloscopePanel must be deleted", foodEnergySrc.contains("fun BurnRateOscilloscopePanel"))
         assertFalse("Redundant MEAL TIMING & RHR NADIR card must be deleted", foodEnergySrc.contains("MEAL TIMING & RHR NADIR"))
         assertFalse("CorridorTableRow must be replaced by spatial rail", foodEnergySrc.contains("fun CorridorTableRow"))
         assertFalse("Legacy 3-way EnergyHistory30dPanel must be deleted", foodEnergySrc.contains("fun EnergyHistory30dPanel"))
         assertFalse("Zero vertical gradients on Food/Energy charts", foodEnergySrc.contains("verticalGradient"))
-        assertTrue("Food/Energy must host GooseUnifiedDayProfileChart", foodEnergySrc.contains("GooseUnifiedDayProfileChart("))
+        assertTrue("Food/Energy must host DayClockProfile", foodEnergySrc.contains("DayClockProfile("))
 
-        val foodPlanSrc = File(dir, "GooseFoodPlanTab.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseFoodPlanTab must virtualize into LazyColumn", foodPlanSrc.contains("LazyColumn("))
+        val foodPlanSrc = waveDSource(dir, "GooseFoodPlanTab.kt")
+        assertTrue("GooseFoodPlanTab must virtualize into LazyColumn or GoosePageShell", foodPlanSrc.contains("GoosePageShell(") || foodPlanSrc.contains("LazyColumn("))
         assertFalse("GooseFoodPlanTab must not block nutrients with INACTIVE panel", foodPlanSrc.contains("trailing = \"INACTIVE\""))
-        assertTrue("GooseFoodPlanTab must render AheiDivergingButterflyChart", foodPlanSrc.contains("fun AheiDivergingButterflyChart("))
+        assertTrue("GooseFoodPlanTab must render GooseDivergingEffectBar for AHEI", foodPlanSrc.contains("GooseDivergingEffectBar("))
         assertFalse("Zero vertical gradients in GooseFoodPlanTab", foodPlanSrc.contains("verticalGradient"))
 
-        val bloodworkSrc = File(dir, "GooseBloodworkScreen.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseBloodworkScreen must use drawWithCache for vector bullet", bloodworkSrc.contains(".drawWithCache {"))
-        assertFalse("GooseBloodworkScreen must not use uncached Canvas", bloodworkSrc.contains("Canvas("))
-        assertFalse("GooseBloodworkScreen must not use raw runCatching in suspend code", bloodworkSrc.contains("runCatching {"))
-        assertTrue("GooseBloodworkScreen must pair draws off-Main via LabBookProjection", bloodworkSrc.contains("pairMarkerDrawsToWearableTrails("))
+        val bloodworkSrc = File(dir.parentFile, "biohack/BloodworkScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("BloodworkScreen must draw the range on the shared proportion track", bloodworkSrc.contains("GooseProportionTrack("))
+        assertFalse("BloodworkScreen must not use raw runCatching in suspend code", bloodworkSrc.contains("runCatching {"))
+        assertTrue("BloodworkScreen must pair draws off-Main via LabBookProjection", bloodworkSrc.contains("pairMarkerDrawsToWearableTrails("))
 
         val chartPrimSrc = File(dir, "GooseChartPrimitives.kt").readText(Charsets.UTF_8)
         assertFalse("Zero vertical gradients in GooseChartPrimitives", chartPrimSrc.contains("verticalGradient"))

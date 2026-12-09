@@ -8,9 +8,9 @@ package com.noop.ingest
  * actual Health Connect records (the untestable SDK glue is kept thin, as in `buildExerciseRecords`).
  *
  * #528 (reimplemented from @sunny-noop): close the export gaps so a strap-only user surfaces the
- * metrics NOOP genuinely computed — daily steps, active energy, heart-rate series, sleep sessions —
- * into Health Connect for other apps. Honest: only days/samples NOOP actually has are emitted; a
- * day with no steps and no active kcal produces nothing (never a fabricated zero).
+ * metrics NOOP genuinely computed — heart-rate series, sleep sessions — into Health Connect for other
+ * apps. Honest: only samples NOOP actually has are emitted (never a fabricated zero). Steps and active
+ * energy are not exported: they are estimates the phone or a watch already writes (R5 §6.1).
  */
 object HealthExportPlan {
 

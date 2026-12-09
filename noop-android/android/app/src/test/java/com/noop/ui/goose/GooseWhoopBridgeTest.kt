@@ -1,5 +1,9 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDayProvenance
+import com.noop.ui.GooseLogic
+import com.noop.ui.WhoopBridgeImportState
 import com.noop.data.DailyMetric
 import com.noop.data.ImportSummary
 import com.noop.data.WhoopRepository
@@ -11,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Verifies WHOOP CSV history import mapping, provenance badge resolution
+ * Verifies Phase 2A 900-day WHOOP CSV bridge mapping, provenance badge resolution
  * (`whoop_csv_import` vs `goose_mg_live`), and lossless 0–21 Day Strain fidelity using
  * strictly synthetic CSV payloads.
  */

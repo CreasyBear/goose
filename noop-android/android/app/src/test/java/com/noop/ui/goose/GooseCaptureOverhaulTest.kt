@@ -1,5 +1,24 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.today.FoodPortionPresetResolver
+import com.noop.ui.today.FrequentFoodRanker
+import com.noop.ui.today.LiveDosePreviewMath
+import com.noop.ui.today.LivePlateTargetMath
+import com.noop.ui.today.MacroLockState
+import com.noop.ui.today.PkLastDoseMemoryResolver
+import com.noop.ui.today.PkStackBundleResolver
+import com.noop.ui.today.applyCaptureTimestampEdit
+import com.noop.ui.today.captureWindowSec
+import com.noop.ui.today.parseCaptureHmOrNull
+import com.noop.ui.today.resolveDefaultCaptureEpochSec
+import com.noop.ui.today.resolveEffectiveCaptureEpochSec
+import com.noop.ui.today.resolveStepperPreviewQuantity
+import com.noop.ui.today.stepCaptureEpochSec
+import com.noop.ui.trends.ioDispatcher
+import com.noop.ui.biohack.*
+import com.noop.ui.nutrition.*
+
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.PkInventoryItem
 import com.noop.biohack.PkPreset
@@ -32,7 +51,27 @@ import java.time.ZoneOffset
 
 class GooseCaptureOverhaulTest {
 
-    private class FakeCaptureFoodBackend : IntakeFoodBackend {
+    private class FakeCaptureFoodBackend : RecoverableIntakeFoodBackend {
+        private val originals = mutableMapOf<String, CoreFood.Entry>()
+        override fun snapshotEntries(ids: List<String>): String = org.json.JSONArray().apply {
+            for (id in ids) entriesById[id]?.let {
+                originals[id] = it
+                put(JSONObject().put("id", id))
+            }
+        }.toString()
+        var loseRestoreAcknowledgement = false
+        override fun restoreEntries(snapshot: String): List<CoreFood.Entry> {
+            val rows = org.json.JSONArray(snapshot)
+            return (0 until rows.length()).map { i ->
+                val id = rows.getJSONObject(i).getString("id")
+                originals.getValue(id).also { entriesById[id] = it }
+            }.also {
+                if (loseRestoreAcknowledgement) {
+                    loseRestoreAcknowledgement = false
+                    error("Restore committed before acknowledgement")
+                }
+            }
+        }
         val entriesById = LinkedHashMap<String, CoreFood.Entry>()
         private var nextId = 1
 
@@ -105,13 +144,14 @@ class GooseCaptureOverhaulTest {
         override fun deleteEntries(ids: List<String>): List<CoreFood.Entry> =
             ids.mapNotNull { entriesById.remove(it) }
 
+        private val versions = mutableMapOf<String, CoreFood.Entry>()
         override fun editEntry(
             id: String,
             grams: Double?,
             atEpochSec: Long?,
             mealSlot: String?,
             changeMeal: Boolean,
-        ): Pair<CoreFood.Entry, CoreFood.Entry>? {
+        ): CoreFood.Edit? {
             val prev = entriesById[id] ?: return null
             val nextGrams = grams ?: prev.grams
             val per100 = prev.per100g
@@ -131,7 +171,17 @@ class GooseCaptureOverhaulTest {
                 totals = nextTotals,
             )
             entriesById[id] = updated
-            return updated to prev
+            versions["updated"] = updated
+            versions["previous"] = prev
+            return CoreFood.Edit(updated, prev, "updated", "previous")
+        }
+
+        override fun revertEdit(expected: String, previous: String, recovering: Boolean): CoreFood.Reversal? {
+            val updated = versions.getValue(expected)
+            val original = versions.getValue(previous)
+            if (entriesById[updated.id] != updated) return null
+            entriesById[updated.id] = original
+            return CoreFood.Reversal(original, updated, true)
         }
 
         override fun entriesForDay(dayKey: String): List<CoreFood.Entry> =
@@ -165,6 +215,14 @@ class GooseCaptureOverhaulTest {
         barcode = null,
     )
 
+    @Test fun correctionPreviewKeepsTheAlreadyDebitedBalance() {
+        val supply = com.noop.biohack.PkInventoryItem("caffeine", "doses", 3.0)
+        val result = LiveDosePreviewMath.compute(PkCompoundCatalog.CAFFEINE, DoseQuantity(10.0, DoseUnit.MG),
+            60780, inventoryItem = supply, editing = true)
+        assertEquals(3.0, result.inventoryAfter!!, 0.0)
+        assertEquals("3 doses left", result.inventoryPreviewLabel)
+    }
+
     @Test
     fun retroDateTimestamp_preservesLocalTimeOfDay_neverClampsTo235959() {
         val zone = ZoneOffset.UTC
@@ -176,8 +234,8 @@ class GooseCaptureOverhaulTest {
 
         // Historical date preserves 08:30:15 wall-clock time on 2026-11-15 — NEVER clamps to 23:59:59!
         val pastDate = LocalDate.of(2026, 11, 15)
-        val dayStart = pastDate.atStartOfDay(zone).toEpochSecond()
-        val dayEnd = pastDate.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
+        val dayStart = captureWindowSec(pastDate, zone).first
+        val dayEnd = captureWindowSec(pastDate, zone).last
         val resolvedPast = resolveDefaultCaptureEpochSec(pastDate, now0830, zone)
 
         assertTrue(resolvedPast in dayStart..dayEnd)
@@ -187,7 +245,8 @@ class GooseCaptureOverhaulTest {
         // Stepping and HH:MM parsing stay strictly inside [dayStart, dayEnd]
         val steppedBack = stepCaptureEpochSec(resolvedPast, -3_600L, pastDate, zone)
         assertEquals(pastDate.atTime(7, 30, 15).toEpochSecond(zone), steppedBack)
-        assertEquals(dayStart, stepCaptureEpochSec(dayStart + 300L, -3_600L, pastDate, zone))
+        val windowStart = captureWindowSec(pastDate, zone).first
+        assertEquals(windowStart, stepCaptureEpochSec(windowStart + 300L, -3_600L, pastDate, zone))
 
         assertEquals(pastDate.atTime(19, 0).toEpochSecond(zone), parseCaptureHmOrNull("19:00", pastDate, zone))
         assertEquals(pastDate.atTime(7, 5).toEpochSecond(zone), parseCaptureHmOrNull("7:05", pastDate, zone))
@@ -630,6 +689,18 @@ class GooseCaptureOverhaulTest {
 
         // Delete entry -> eagerly reconciles derived caffeine dose out of BiohackStore!
         val restoredEntry = backend.entriesForDay(day.toString()).single()
+        val beforeDose = store.listAllDoses().single()
+        val note = com.noop.biohack.pk.DoseSessionNote("N", beforeDose.id, beforeDose.takenAtEpochSec, text = "Focused")
+        store.insertDoseNote(note)
+        val denied = object : RecoverableIntakeFoodBackend by backend {
+            override fun deleteEntries(ids: List<String>): List<CoreFood.Entry> = error("Native delete denied")
+        }
+        assertTrue(runCatching {
+            IntakeCommitExecutor.commitDeleteFoodEntries(listOf(restoredEntry), day.toString(), store, denied,
+                zone, nowEpochMs = 9_990L, ioDispatcher = Dispatchers.Unconfined)
+        }.isFailure)
+        assertTrue("A fully refused removal has no pending ticket", store.recoveries().isEmpty())
+        assertEquals(listOf(restoredEntry), backend.entriesForDay(day.toString()))
         val deleteReceipt = IntakeCommitExecutor.commitDeleteFoodEntries(
             entriesToDelete = listOf(restoredEntry),
             dayKey = day.toString(),
@@ -639,14 +710,22 @@ class GooseCaptureOverhaulTest {
             nowEpochMs = 10_000L,
             ioDispatcher = Dispatchers.Unconfined,
         )
+        assertTrue("The ordinary delete now offers Undo", deleteReceipt.isUndoWindowOpen(10_001L))
         assertTrue(backend.entriesForDay(day.toString()).isEmpty())
         assertTrue("Deleting caffeinated meal must remove derived caffeine dose", store.listAllDoses().isEmpty())
 
-        // Undo delete within 5s -> restores entry AND derived caffeine dose!
-        val undoDelete = deleteReceipt.undo(nowEpochMs = 12_000L)
+        backend.loseRestoreAcknowledgement = true
+        assertTrue(deleteReceipt.undo(nowEpochMs = 12_000L) is IntakeUndoResult.Failed)
+        assertEquals(listOf(restoredEntry), backend.entriesForDay(day.toString()))
+        val recovered = pendingIntakeReceipts(store, backend, 30_000L, zone, Dispatchers.Unconfined).single()
+        val undoDelete = recovered.undo(nowEpochMs = 30_000L)
         assertTrue("Expected Undone on delete rollback, got $undoDelete", undoDelete is IntakeUndoResult.Undone)
         assertEquals(1, backend.entriesForDay(day.toString()).size)
         assertEquals(96.0, store.listAllDoses().single().doseMg, 0.5)
+        assertEquals(restoredEntry, backend.entriesForDay(day.toString()).single())
+        assertEquals(beforeDose, store.listAllDoses().single())
+        assertEquals(listOf(note), store.getDoseNotes(beforeDose.id))
+        assertTrue(store.listFoodSuppressions().isEmpty())
     }
 
     @Test

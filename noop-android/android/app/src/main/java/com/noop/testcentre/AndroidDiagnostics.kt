@@ -50,6 +50,7 @@ object AndroidDiagnostics {
         add("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         add("Battery optimisation: ${batteryOptimisationText(context)}")
         add("OEM background kill: ${oemKillHeuristic(Build.MANUFACTURER)}")
+        add("Background limits: ${com.noop.ble.BackgroundHealth.restrictions(context).line}")
         add("Charging: ${chargingText(context)}")
         add("Permissions: ${permissionsText(context)}")
     }

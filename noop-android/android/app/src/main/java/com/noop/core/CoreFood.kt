@@ -3,7 +3,9 @@ package com.noop.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Fork (DX23876), decision 2026-11-08: the food log from the shared core (`CoreFood.swift`). Search, the day,
@@ -182,32 +184,39 @@ object CoreFood {
 
     fun barcode(code: String): Item? = call("food.barcode", JSONObject().put("code", code))?.let(::item)
 
-    private val writeRevisionCounter = AtomicLong(0L)
+    private val writeRevisionCounter = MutableStateFlow(0L)
+    internal val writeRevisions = writeRevisionCounter.asStateFlow()
 
     /** Monotonic counter bumped on every local food mutation so cached `food.day` reads never go stale. */
     internal val writeRevision: Long
-        get() = writeRevisionCounter.get()
+        get() = writeRevisionCounter.value
 
     private fun noteFoodMutated() {
-        writeRevisionCounter.incrementAndGet()
+        writeRevisionCounter.update { it + 1 }
     }
 
     fun day(day: String): Day? {
         if (!CoreRuntime.available) return null
-        val rev = writeRevisionCounter.get()
+        val rev = writeRevisionCounter.value
         return CoreReadCache.shared.getOrCompute(
             key = CoreReadCache.key("food.day", "$day:$rev"),
             estimateBytes = { d -> 256L + d.meals.sumOf { m -> 128L + m.entries.size * 256L } },
-        ) {
-            val json = call("food.day", JSONObject().put("day", day)) ?: return@getOrCompute null
-            val meals = json.optJSONArray("meals") ?: JSONArray()
-            Day(json.optString("day"), (0 until meals.length()).mapNotNull { index ->
-                val meal = meals.optJSONObject(index) ?: return@mapNotNull null
-                Meal(meal.optString("kind"), meal.optLong("start"), entries(meal), numbers(meal.optJSONObject("totals")), meal.text("motif"))
-            }, numbers(json.optJSONObject("totals")), json.number("otherKcal"), json.text("otherSource"))
-        }
+        ) { readDay(day) }
     }
 
+    /** F1: one day straight from the core, for multi-day scans that must not evict [CoreReadCache.shared]. */
+    internal fun dayUncached(day: String): Day? = if (!CoreRuntime.available) null else readDay(day)
+
+    private fun readDay(day: String): Day? {
+        val json = call("food.day", JSONObject().put("day", day)) ?: return null
+        val meals = json.optJSONArray("meals") ?: return null
+        return Day(json.optString("day"), (0 until meals.length()).mapNotNull { index ->
+            val meal = meals.optJSONObject(index) ?: return@mapNotNull null
+            Meal(meal.optString("kind"), meal.optLong("start"), entries(meal), numbers(meal.optJSONObject("totals")), meal.text("motif"))
+        }, numbers(json.optJSONObject("totals")), json.number("otherKcal"), json.text("otherSource"))
+    }
+
+    @Synchronized
     fun logCart(
         lines: List<CartLine>,
         atEpoch: Long,
@@ -228,9 +237,13 @@ object CoreFood {
         val args = JSONObject().put("items", array).put("at", atEpoch).put("origin", origin)
         if (meal != null) args.put("meal", meal)
         photoId?.takeIf { it.isNotBlank() }?.let { args.put("photoId", it) }
-        return entries(call("food.logCart", args)).also { if (it.isNotEmpty()) noteFoodMutated() }
+        return entries(checkNotNull(call("food.logCart", args)) { "The meal could not be saved." }).also {
+            if (it.isNotEmpty()) noteFoodMutated()
+            check(it.size == lines.size) { "Some food entries could not be saved." }
+        }
     }
 
+    @Synchronized
     fun quick(
         name: String,
         kcal: Double,
@@ -246,27 +259,82 @@ object CoreFood {
         protein?.let { args.put("proteinG", it) }; carbs?.let { args.put("carbsG", it) }; fat?.let { args.put("fatG", it) }
         meal?.let { args.put("meal", it) }
         photoId?.takeIf { it.isNotBlank() }?.let { args.put("photoId", it) }
-        return entries(call("food.quick", args)).also { if (it.isNotEmpty()) noteFoodMutated() }
+        return entries(checkNotNull(call("food.quick", args)) { "Could not save the meal." }).also {
+            check(it.size == 1) { "Could not save the meal." }
+            noteFoodMutated()
+        }
     }
 
     /** The edited entry and the one it replaced, so the Health Connect record can be swapped. */
-    fun edit(id: String, grams: Double?, atEpoch: Long?, meal: String?, changeMeal: Boolean): Pair<Entry, Entry>? {
+    data class Edit(val updated: Entry, val previous: Entry, val updatedVersion: String, val previousVersion: String)
+    data class Reversal(val restored: Entry, val replaced: Entry, val changed: Boolean)
+
+    @Synchronized
+    fun edit(id: String, grams: Double?, atEpoch: Long?, meal: String?, changeMeal: Boolean): Edit? {
         val args = JSONObject().put("id", id)
         grams?.let { args.put("grams", it) }; atEpoch?.let { args.put("at", it) }
         if (changeMeal) args.put("meal", meal ?: JSONObject.NULL)
         val json = call("food.edit", args) ?: return null
         noteFoodMutated()
-        return entry(json.getJSONObject("entry")) to entry(json.getJSONObject("previous"))
+        return Edit(entry(json.getJSONObject("entry")), entry(json.getJSONObject("previous")),
+            JSONObject().put("version", json.getString("updatedVersion")).toString(), json.getString("previousVersion"))
     }
 
+    @Synchronized
+    internal fun versionAfterMirror(edit: Edit): Edit {
+        val args = JSONObject().put("ids", JSONArray(listOf(edit.updated.id)))
+        val row = call("food.snapshot", args)?.optJSONArray("entries")?.optJSONObject(0) ?: return edit
+        val expected = JSONObject(edit.updatedVersion).put("healthId", row.opt("healthId") ?: JSONObject.NULL)
+        return edit.copy(updatedVersion = expected.toString())
+    }
+
+    internal class SupersededEdit : IllegalStateException("The meal has a newer change. It was kept.")
+
+    @Synchronized
+    fun revertEdit(expected: String, previous: String, recovering: Boolean): Reversal? {
+        val args = JSONObject().put("previous", previous).put("recovering", recovering)
+        val mirrored = JSONObject(expected)
+        args.put("expected", mirrored.getString("version"))
+        if (mirrored.has("healthId")) args.put("mirroredHealthId", mirrored.get("healthId"))
+        val response = callRaw("food.revertEdit", args) ?: return null
+        if (response.optString("error") == "conflict") {
+            noteFoodMutated()
+            throw SupersededEdit()
+        }
+        if (response.has("error")) return null
+        val changed = response.getBoolean("changed")
+        if (changed) noteFoodMutated()
+        return Reversal(entry(response.getJSONObject("restored")), entry(response.getJSONObject("replaced")), changed)
+    }
+
+    @Synchronized
+    fun snapshotEntries(ids: List<String>): String = checkNotNull(
+        call("food.snapshot", JSONObject().put("ids", JSONArray(ids))),
+    ) { "Could not read the saved food." }.getJSONArray("entries").toString()
+
+    @Synchronized
+    fun restoreEntries(snapshot: String): List<Entry> {
+        val rows = JSONArray(snapshot)
+        val result = checkNotNull(call("food.restore", JSONObject().put("entries", rows))) {
+            "The original food could not be restored."
+        }
+        return entries(result).also { restored ->
+            check(restored.size == rows.length()) { "Some food entries are still missing." }
+            if (result.getInt("inserted") > 0) noteFoodMutated()
+        }
+    }
+
+    @Synchronized
     fun delete(ids: List<String>): List<Entry> =
         entries(call("food.delete", JSONObject().put("ids", JSONArray(ids))), "removed")
             .also { if (it.isNotEmpty()) noteFoodMutated() }
 
+    @Synchronized
     fun copy(ids: List<String>, days: List<String>): List<Entry> =
         entries(call("food.copy", JSONObject().put("ids", JSONArray(ids)).put("days", JSONArray(days))))
             .also { if (it.isNotEmpty()) noteFoodMutated() }
 
+    @Synchronized
     fun setHealthId(id: String, healthId: String?) {
         call("food.setHealthId", JSONObject().put("id", id).put("healthId", healthId ?: JSONObject.NULL))
     }
@@ -277,8 +345,8 @@ object CoreFood {
     fun deleteOwn(id: String): Boolean =
         call("food.deleteOwn", JSONObject().put("id", id))?.optBoolean("ok") == true
 
-    fun makeRecipe(name: String, ids: List<String>, servings: Double): Item? =
-        call("food.makeRecipe", JSONObject().put("name", name).put("ids", JSONArray(ids)).put("servings", servings))?.let(::item)
+    fun makeRecipe(name: String, ids: List<String>, servings: Double, recipeId: String? = null): Item? =
+        call("food.makeRecipe", JSONObject().put("name", name).put("ids", JSONArray(ids)).put("servings", servings).put("recipeId", recipeId))?.let(::item)
 
     fun deleteRecipe(id: String): Boolean =
         call("food.deleteRecipe", JSONObject().put("id", id))?.optBoolean("ok") == true
@@ -343,8 +411,15 @@ object CoreFood {
             NutrientRow(r.optString("nutrient"), r.optDouble("average"), r.optDouble("today"),
                 ref?.optDouble("amount"), ref?.optString("kind") == "atMost", ref?.optString("source"),
                 r.optDouble("coverage"), r.optDouble("estimatedShare", 0.0), r.optDouble("modelShare", 0.0), r.optString("status"),
-                (0 until top.length()).mapNotNull { j -> top.optJSONObject(j)?.let { it.optString("name") to it.optDouble("amount") } })
+                perLoggedDay((0 until top.length()).mapNotNull { j -> top.optJSONObject(j)?.let { it.optString("name") to it.optDouble("amount") } },
+                             json.optInt("loggedDays")))
         })
+    }
+
+    /** The core's top foods carry window totals while the row's average is per logged day; put both on the per-day scale. */
+    internal fun perLoggedDay(foods: List<Pair<String, Double>>, loggedDays: Int): List<Pair<String, Double>> {
+        val days = loggedDays.coerceAtLeast(1)
+        return foods.map { (name, total) -> name to total / days }
     }
 
     fun removePack(country: String) { call("food.removePack", JSONObject().put("country", country)) }

@@ -50,6 +50,8 @@ data class WritebackResult(
     val dailyFullWrite: Boolean = false,
     val corePlanUsed: Boolean = true,
     val failureDetails: List<String> = emptyList(),
+    /** Non-zero when nothing was attempted because an earlier quota or transient failure is still backing off. */
+    val deferredUntilMs: Long = 0L,
 ) {
     val ok: Boolean get() = failures.isEmpty()
 
@@ -173,9 +175,17 @@ object HealthConnectWriter {
         deviceId: String,
         everything: Boolean,
     ): WritebackResult {
+        val nowMs = System.currentTimeMillis()
+        // A6: after a quota or transient failure, routine exports wait out a growing backoff instead of hitting
+        // Health Connect on every sync. Not recorded as a new status: the last real outcome stays on screen. An
+        // explicit write (`everything`) is the wearer asking now, so it goes through. Checked first: a deferred
+        // export touches neither Health Connect nor the database.
+        val backoff = HealthExportLedger.loadBackoff(context)
+        if (!everything && backoff.deferred(nowMs)) {
+            return WritebackResult(0, listOf(WritebackFailure.REMOTE_ERROR), deferredUntilMs = backoff.untilMs)
+        }
         if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
 
-        val nowMs = System.currentTimeMillis()
         val dailyFullWrite = !everything && HealthExportLedger.fullWriteDue(NoopPrefs.hcFullWriteAtMs(context), nowMs)
         val forceAll = everything || dailyFullWrite
 
@@ -188,8 +198,10 @@ object HealthConnectWriter {
             c to repo.days(repo.computedDeviceId(deviceId)).filter { it.day >= cutoff }
         }.getOrElse { t ->
             val cat = t.writebackCategory()
-            val detail = formatWritebackFailureDetail("setup", t)
+            val kind = HealthExportLedger.classify(t)
+            val detail = formatWritebackFailureDetail("setup", t) + " kind=${kind.name.lowercase()}"
             Log.w("HealthConnect", "writeback failed ($detail)")
+            HealthExportLedger.saveBackoff(context, HealthExportLedger.nextBackoff(backoff, listOf(kind), nowMs))
             val result = WritebackResult(
                 written = 0,
                 failures = listOf(cat),
@@ -219,11 +231,10 @@ object HealthConnectWriter {
 
         val vitalCandidates = buildDailyVitalCandidates(days, vitalsAt, zone)
 
-        // NOTE: steps + active-calories are deliberately NOT written back (was #528). NOOP's strap
-        // step/kcal figures are estimates, and the phone pedometer / a watch already feed Health
-        // Connect the authoritative values — writing ours too would double-count in the OS's daily
-        // totals. iOS (#249) excludes them for the same reason; this keeps the two platforms aligned.
-        // The unique strap signals (vitals, HR, sleep, workouts) are still written below.
+        // NOTE: steps + active-calories are deliberately NOT written back (#528, re-cut in R5 §6.1). NOOP's strap
+        // step/kcal figures are estimates, and the phone pedometer / a watch already feed Health Connect the
+        // authoritative values; a wake-to-wake step total also isn't a midnight-to-midnight StepsRecord. iOS (#249)
+        // excludes them for the same reason. The unique strap signals (vitals, HR, sleep, workouts) are written below.
 
         // Each export concern inserts independently so a failure in one — e.g. a revoked per-type WRITE
         // permission — can't suppress the others. Failures are CATEGORIZED (PII-safe, never raw messages)
@@ -232,13 +243,16 @@ object HealthConnectWriter {
         var corePlanUsed = true
         val failures = mutableListOf<WritebackFailure>()
         val failureDetails = mutableListOf<String>()
+        val kinds = mutableListOf<HealthExportLedger.ErrorKind>()
 
         fun noteFailure(concern: String, t: Throwable) {
             val cat = t.writebackCategory()
-            val detail = formatWritebackFailureDetail(concern, t)
+            val kind = HealthExportLedger.classify(t)
+            val detail = formatWritebackFailureDetail(concern, t) + " kind=${kind.name.lowercase()}"
             Log.w("HealthConnect", "writeback failed ($detail)")
             failures += cat
             failureDetails += detail
+            kinds += kind
         }
 
         if (vitalCandidates.isNotEmpty()) {
@@ -272,6 +286,7 @@ object HealthConnectWriter {
             writeVo2Max(client, repo, deviceId, version, forceAll = forceAll) { corePlanUsed = false }
         }.fold({ total += it }, { noteFailure("vo2max", it) })
 
+        HealthExportLedger.saveBackoff(context, HealthExportLedger.nextBackoff(backoff, kinds, nowMs))
         if (forceAll && failures.isEmpty()) {
             NoopPrefs.setHcFullWriteAtMs(context, nowMs)
         }

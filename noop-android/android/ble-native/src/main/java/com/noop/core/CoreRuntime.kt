@@ -69,6 +69,9 @@ object CoreRuntime {
     fun readerScopeSnapshot(): CoreReaderSnapshot = CoreShadow.readerScopeSnapshot()
     fun <T> withReaderScope(block: (CoreReaderSnapshot) -> T): T = CoreShadow.withReaderScope(block)
     fun noteDataChanged() = CoreShadow.noteDataChanged()
+    fun noteDoseJournalChanged() = CoreShadow.noteDoseJournalChanged()
+    val storeRevision: StateFlow<Long>
+        get() = CoreShadow.storeRevision
 
     fun openStore(storePath: String, deviceId: String, installResources: () -> Boolean): Boolean =
         CoreShadow.openStore(storePath, deviceId, installResources)

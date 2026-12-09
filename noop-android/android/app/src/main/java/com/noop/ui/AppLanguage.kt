@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.LocaleList
+import androidx.annotation.StringRes
+import com.noop.NoopApplication
 import com.noop.prefs.NoopPrefs
 import java.util.Locale
 
@@ -60,9 +62,15 @@ object AppLanguagePrefs {
             if (language == AppLanguage.SYSTEM) remove(KEY)
             else putString(KEY, language.storageValue)
         }.apply()
+        applyToApplication(context, language)
+    }
 
-        // The Application outlives Activity.recreate(), so update its Resources too. That keeps
-        // uiString() and a running foreground service from retaining the previous language.
+    /**
+     * The Application outlives Activity.recreate(), so update its Resources too. That keeps uiString() and a
+     * running foreground service from retaining the previous language. Also used after a direct-boot start,
+     * whose base context could not be wrapped while credential-encrypted prefs were locked.
+     */
+    fun applyToApplication(context: Context, language: AppLanguage = selected(context)) {
         val appResources = context.applicationContext.resources
         val configuration = Configuration(appResources.configuration)
         val locales = localesFor(language)
@@ -81,3 +89,7 @@ object AppLanguagePrefs {
         return LocaleList(Locale.forLanguageTag(checkNotNull(language.storageValue)))
     }
 }
+
+/** Resource lookup for presentation code outside composition. */
+internal fun uiString(@StringRes id: Int, vararg formatArgs: Any): String =
+    NoopApplication.localizedString(id, *formatArgs)

@@ -200,7 +200,7 @@ class CalibrationCommonSafetyTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             with self.assertRaises(SystemExit) as ctx:
-                parser.parse_args(["run", "--SECRET_CANARY_PATH=/private/example/db.sqlite"])
+                parser.parse_args(["run", "--SECRET_CANARY_PATH=/Users/private/db.sqlite"])
         self.assertEqual(ctx.exception.code, 2)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(err.getvalue(), "REFUSED: ARGS\n")

@@ -300,12 +300,17 @@ object WhoopCsvExporter {
     }
 
     /** Zip the named entries into a single byte array (everything is already in memory). */
-    internal fun zipBytes(entries: Map<String, ByteArray>): ByteArray {
+    internal fun zipBytes(entries: Map<String, ByteArray>, doseCsv: String? = null): ByteArray {
         val bos = ByteArrayOutputStream()
         ZipOutputStream(bos).use { zos ->
             for ((name, bytes) in entries) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(bytes)
+                zos.closeEntry()
+            }
+            if (doseCsv != null) {
+                zos.putNextEntry(ZipEntry("doses.csv"))
+                zos.write(doseCsv.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
         }
@@ -333,6 +338,7 @@ object WhoopCsvExporter {
         uri: Uri,
         repo: WhoopRepository,
         deviceId: String,
+        doseCsv: String? = null,
     ): String {
         val hi = System.currentTimeMillis() / 1000 + 86_400
         // physiological_cycles keys each row by the LOCAL calendar day (analyze, #277); the sleeps
@@ -376,9 +382,13 @@ object WhoopCsvExporter {
         // Cycles columns recovered from the imported metricSeries: per (day, key) the FIRST union id
         // that has a value wins (active strap first), mirroring the read-side precedence.
         val seriesByDay = HashMap<String, MutableMap<String, Double>>()
+        // A day whose night was edited has no imported Sleep performance: it was measured on the night as it was.
+        // The computed score stands in for it, and with none the column stays empty (same rule as the Rest read).
+        val editedDays = repo.editedSleepDays(deviceId)
         for (key in listOf("sleep_performance", "sleep_consistency", "sleep_need_min", "sleep_debt_min")) {
-            for (id in importedIds) {
+            for (id in if (key == "sleep_performance") importedIds + computedIds else importedIds) {
                 for (p in repo.metricSeries(id, key, "0000-01-01", "9999-12-31")) {
+                    if (key == "sleep_performance" && (p.day in editedDays) == (id in importedIds)) continue
                     val row = seriesByDay.getOrPut(p.day) { HashMap() }
                     if (key !in row) row[key] = p.value
                 }
@@ -416,6 +426,7 @@ object WhoopCsvExporter {
                 "journal_entries.csv" to journalCsv(journal).toByteArray(),
                 "noop_metric_series.json" to metricSeriesJson(sidecarRows).toByteArray(),
             ),
+            doseCsv,
         )
         context.contentResolver.openOutputStream(uri)?.use { it.write(zip); it.flush() }
             ?: throw IOException("Could not open the chosen file for writing.")

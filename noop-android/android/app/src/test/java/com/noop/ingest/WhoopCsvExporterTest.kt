@@ -5,6 +5,12 @@ import com.noop.data.JournalEntry
 import com.noop.data.MetricSeriesRow
 import com.noop.data.SleepSession
 import com.noop.data.WorkoutRow
+import com.noop.biohack.DoseEvent
+import com.noop.biohack.InMemoryBiohackStore
+import com.noop.biohack.pk.DoseSourceKind
+import com.noop.biohack.pk.DoseUnit
+import java.time.Instant
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -21,6 +27,67 @@ import java.util.zip.ZipInputStream
  * persisted JSON shapes also feed — so a decode here is the same decode the dashboards rely on.
  */
 class WhoopCsvExporterTest {
+
+    @Test fun optionalDoseMemberMatchesTheSelectedJournal() {
+        val store = InMemoryBiohackStore()
+        val zone = ZoneId.of("America/New_York")
+        val first = Instant.parse("2026-11-01T05:30:00Z").epochSecond
+        val dose = DoseEvent("B", "custom", "Café, \"PM\"\nblend", 0.0, first, 0.0,
+            doseAmount = 1.25, doseUnit = DoseUnit.ML,
+            utcOffsetSeconds = com.noop.biohack.captureOffsetSeconds(first, zone))
+        store.logDose(dose)
+        store.logDose(dose.copy(id = "A", compoundName = "Tea", doseUnknown = true))
+        store.logDose(
+            dose.copy(
+                id = "C",
+                takenAtEpochSec = first + 3600,
+                sourceKind = DoseSourceKind.FOOD_LOG_ESTIMATED,
+                utcOffsetSeconds = com.noop.biohack.captureOffsetSeconds(first + 3600, zone),
+            ),
+        )
+        fun snapshot() = DoseCsvSnapshot.from(store.doseExportPayloads(), zone)
+        val selected = snapshot()
+        assertEquals("3 entries · 1 Nov 2026", selected.summary(java.util.Locale.UK))
+        val existing = linkedMapOf("workouts.csv" to "Sport\r\nRun\r\n".toByteArray())
+        fun members(csv: String?): Map<String, String> {
+            val zip = WhoopCsvExporter.zipBytes(existing, csv)
+            return ZipInputStream(zip.inputStream()).use { input ->
+                buildMap { while (true) { val entry = input.nextEntry ?: break; put(entry.name, input.readBytes().decodeToString()) } }
+            }
+        }
+        assertEquals(mapOf("workouts.csv" to "Sport\r\nRun\r\n"), members(null))
+        val header = "local_datetime,name,amount,unit,route,source,row_id,group_id\r\n"
+        assertEquals(mapOf(
+            "workouts.csv" to "Sport\r\nRun\r\n",
+            "doses.csv" to header +
+                "2026-11-01T01:30:00-04:00,Tea,,,Oral,Logged,A,\r\n" +
+                "2026-11-01T01:30:00-04:00,\"Café, \"\"PM\"\"\nblend\",1.25,mL,Oral,Logged,B,\r\n" +
+                "2026-11-01T01:30:00-05:00,\"Café, \"\"PM\"\"\nblend\",1.25,mL,Oral,Estimated,C,\r\n",
+        ), members(selected.confirmedCsv(selected.digest)))
+        store.updateDose(
+            dose.copy(
+                takenAtEpochSec = first - 86400,
+                utcOffsetSeconds = com.noop.biohack.captureOffsetSeconds(first - 86400, zone),
+            ),
+        )
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { snapshot().confirmedCsv(selected.digest) }
+        assertEquals("3 entries · 31 Oct 2026 – 1 Nov 2026", snapshot().summary(java.util.Locale.UK))
+        for (id in listOf("A", "B", "C")) assertTrue(store.deleteDose(id))
+        val empty = snapshot()
+        assertEquals(header, members(empty.confirmedCsv(empty.digest))["doses.csv"])
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { empty.confirmedCsv(selected.digest) }
+    }
+
+    @Test fun legacyAndLiteralRowsKeepTheRecordedFacts() {
+        val doses = listOf(
+            """{"id":"old","takenAtEpochSec":0,"compoundName":"Legacy","doseMg":25}""",
+            """{"id":"typed","takenAtEpochSec":1,"compoundName":"My blend","doseUnknown":true,"journalQuantity":{"amount":"2.50","unit":"scoops"},"groupId":"G","utcOffsetSeconds":-18000}""",
+        )
+        val snapshot = DoseCsvSnapshot.from(doses, ZoneId.of("Asia/Tokyo"))
+        val rows = snapshot.confirmedCsv(snapshot.digest).lines()
+        assertEquals("1970-01-01T09:00:00+09:00,Legacy,25,mg,,,old,", rows[1])
+        assertEquals("1969-12-31T19:00:01-05:00,My blend,2.50,scoops,,,typed,G", rows[2])
+    }
 
     @Test
     fun cyclesRoundTripThroughRealParser() {

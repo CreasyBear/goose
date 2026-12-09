@@ -100,7 +100,7 @@ class BiohackStoreV4ErgonomicsTest {
     }
 
     @Test
-    fun `v3 SQLite migrates cleanly to v4 preserving rows and enabling pk_presets and pk_inventory`() {
+    fun `v3 SQLite migrates cleanly preserving rows and enabling pk_presets and pk_inventory`() {
         val ctx = RuntimeEnvironment.getApplication()
         val dbName = "goose_biohack_v3_to_v4_${UUID.randomUUID()}.sqlite"
         val dbFile = ctx.getDatabasePath(dbName)
@@ -121,7 +121,7 @@ class BiohackStoreV4ErgonomicsTest {
         try {
             val rawDb = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                assertEquals(4, rawDb.version)
+                assertEquals(5, rawDb.version)
                 val tables = mutableSetOf<String>()
                 rawDb.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { c ->
                     while (c.moveToNext()) tables.add(c.getString(0))
@@ -265,7 +265,7 @@ class BiohackStoreV4ErgonomicsTest {
     }
 
     @Test
-    fun `v4 vault JSON round-trips presets and inventory and still imports authentic v3 vaults`() {
+    fun `current vault round-trips presets and inventory and restores older vaults`() {
         val ctx = RuntimeEnvironment.getApplication()
         val sqliteSrc = SqliteBiohackStore(ctx, "vault_v4_src_${UUID.randomUUID()}.sqlite")
         val sqliteDst = SqliteBiohackStore(ctx, "vault_v4_dst_${UUID.randomUUID()}.sqlite")
@@ -296,13 +296,13 @@ class BiohackStoreV4ErgonomicsTest {
                 src.upsertPreset(preset)
                 src.upsertInventory(inv)
 
-                val exportedV4 = src.exportBackupJson(nowMs = 1_800_000_000_000L)
-                val root = JSONObject(exportedV4)
+                val exported = src.exportBackupJson(nowMs = 1_800_000_000_000L)
+                val root = JSONObject(exported)
                 assertEquals(BiohackJsonCodec.BACKUP_FORMAT, root.getString("format"))
-                assertEquals(4, root.getInt("schemaVersion"))
+                assertEquals(5, root.getInt("schemaVersion"))
 
                 // Tamper check
-                val tampered = exportedV4.replace("Tirz 10mg/2mL", "Tampered")
+                val tampered = exported.replace("Tirz 10mg/2mL", "Tampered")
                 try {
                     dst.importBackupJson(tampered)
                     fail("Expected SHA-256 tamper failure")
@@ -312,13 +312,20 @@ class BiohackStoreV4ErgonomicsTest {
                 assertTrue(dst.listPresets().isEmpty())
                 assertTrue(dst.listInventory().isEmpty())
 
-                // Clean v4 restore
-                val summary = dst.importBackupJson(exportedV4)
-                assertEquals(4, summary.schemaVersion)
+                // Current archive restore
+                val summary = dst.importBackupJson(exported)
+                assertEquals(5, summary.schemaVersion)
                 assertEquals(1, summary.presetCount)
                 assertEquals(1, summary.inventoryCount)
                 assertEquals(listOf(preset), dst.listPresets())
                 assertEquals(listOf(inv), dst.listInventory())
+
+                val oldPayload = """{"biomarkerPanels":[],"compoundOverrides":[],"customCompounds":[],"doseNotes":[],"doses":[],"evidenceLedger":[],"foodSuppressions":[],"inventory":[{"compoundId":"caffeine","lowThreshold":0,"remainingAmount":4,"unitLabel":"mL","updatedAtEpochSec":0}],"metabolicLogs":[],"observations":[],"presets":[],"protocols":[],"sailingSessions":[],"schedules":[],"stack":[]}"""
+                val oldArchive = JSONObject().put("format", "goose-biohack-vault-v4").put("schemaVersion", 4)
+                    .put("exportedAtMs", 42).put("sha256", sha256(oldPayload)).put("payload", JSONObject(oldPayload))
+                dst.clearAll()
+                assertEquals(4, dst.importBackupJson(oldArchive.toString()).schemaVersion)
+                assertEquals(4.0, dst.getInventory("caffeine")!!.remainingAmount, 0.0)
 
                 // Authentic v3 vault still imports losslessly
                 val canonicalV3Payload =

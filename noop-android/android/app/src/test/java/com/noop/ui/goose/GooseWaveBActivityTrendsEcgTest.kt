@@ -1,11 +1,21 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.StrainTargetBand
+import com.noop.ui.trends.GooseMetricKey
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
+import com.noop.ui.strain.GooseWorkoutHrMath
 import com.noop.analytics.EffortScore
 import com.noop.analytics.RouteMath
 import com.noop.core.CoreTrainingSession
 import com.noop.data.WorkoutRow
 import com.noop.location.RoutePoint
 import com.noop.mgcore.BeatInterval
+import com.noop.ui.device.buildEcgTachogramModel
+import com.noop.ui.device.ecgWindowStartCenteredAtFraction
+import com.noop.ui.trends.attachGhostOverlayToSeries
+import com.noop.ui.trends.toggleGhostTraceMetric
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -375,37 +385,46 @@ class GooseWaveBActivityTrendsEcgTest {
     @Test
     fun waveBFilesPassCopyHonestyScrollAndTwoLayerDrawWithCacheGuards() {
         val dir = locateGooseDir()
+        val uiDir = dir.parentFile
+        val strainDir = File(uiDir, "strain")
         val waveBFiles = listOf(
-            "GooseMetricDrilldownScreen.kt",
-            "GooseStrainDetailScreen.kt",
-            "GooseStrainChronograph.kt",
-            "GooseWorkouts.kt",
-            "GooseWorkoutHrChart.kt",
-            "GooseWorkoutModalityPanels.kt",
-            "GooseEcgViewerScreen.kt",
+            File(uiDir, "trends/MetricHistoryScreen.kt"),
+            File(uiDir, "device/EcgViewerScreen.kt"),
+        )
+        val strainFiles = listOf(
+            "StrainDayScreen.kt",
+            "StrainDayContent.kt",
+            "StrainDayCurve.kt",
+            "WorkoutDetailScreen.kt",
+            "WorkoutSessionContent.kt",
+            "WorkoutHrSeries.kt",
+            "WorkoutModality.kt",
         )
         val bannedCopy = Regex("""\btap\s+to\b""", RegexOption.IGNORE_CASE)
-        for (name in waveBFiles) {
-            val src = File(dir, name).readText(Charsets.UTF_8)
+        for (file in waveBFiles) {
+            val src = file.readText(Charsets.UTF_8)
+            assertFalse("Banned 'tap to' copy found in ${file.name}", bannedCopy.containsMatchIn(src))
+        }
+        for (name in strainFiles) {
+            val src = File(strainDir, name).readText(Charsets.UTF_8)
             assertFalse("Banned 'tap to' copy found in $name", bannedCopy.containsMatchIn(src))
         }
 
         // ECG honesty guard: zero diagnostic arrhythmia terminology in viewer
-        val ecgSrc = File(dir, "GooseEcgViewerScreen.kt").readText(Charsets.UTF_8)
+        val ecgSrc = File(uiDir, "device/EcgViewerScreen.kt").readText(Charsets.UTF_8)
         val diagnosticWords = Regex("""\b(AFib|atrial\s+fibrillation|arrhythmia|REGULAR_SINUS_LIKE)\b""", RegexOption.IGNORE_CASE)
-        assertFalse("Diagnostic rhythm label forbidden in GooseEcgViewerScreen.kt", diagnosticWords.containsMatchIn(ecgSrc))
-        assertTrue("GooseEcgViewerScreen must enforce 1.25f axis-ratio gate", ecgSrc.contains("ECG_SCRUB_AXIS_RATIO = 1.25f"))
-        assertFalse("GooseEcgViewerScreen must not use blind Material3 Slider", ecgSrc.contains("Slider("))
+        assertFalse("Diagnostic rhythm label forbidden in EcgViewerScreen.kt", diagnosticWords.containsMatchIn(ecgSrc))
+        assertTrue("EcgViewerScreen must scrub beat intervals via GooseScrubbableChart", ecgSrc.contains("GooseScrubbableChart("))
+        assertFalse("EcgViewerScreen must not use blind Material3 Slider", ecgSrc.contains("Slider("))
 
-        // 2-layer drawWithCache check on upgraded Workout HR chart & Strain chronograph
-        val hrChartSrc = File(dir, "GooseWorkoutHrChart.kt").readText(Charsets.UTF_8)
-        assertFalse("GooseWorkoutHrChart must replace single-layer Canvas with 2-layer drawWithCache + drawBehind", hrChartSrc.contains("Canvas("))
-        assertTrue("GooseWorkoutHrChart must memoize static drawWithCache", hrChartSrc.contains("drawWithCache"))
-        assertTrue("GooseWorkoutHrChart must draw crosshair in drawBehind", hrChartSrc.contains("drawBehind"))
-
-        val strainChronoSrc = File(dir, "GooseStrainChronograph.kt").readText(Charsets.UTF_8)
-        assertTrue(strainChronoSrc.contains("drawWithCache"))
-        assertTrue(strainChronoSrc.contains("drawBehind"))
-        assertTrue(strainChronoSrc.contains("STRAIN_SCRUB_AXIS_RATIO = 1.25f"))
+        // Shared 2-layer drawWithCache + drawBehind chart primitive powers Workout HR chart & Strain chronograph
+        val chartPrimSrc = File(dir, "GooseChartPrimitives.kt").readText(Charsets.UTF_8)
+        assertTrue("GooseChartPrimitives must memoize static drawWithCache", chartPrimSrc.contains("drawWithCache"))
+        assertTrue("GooseChartPrimitives must draw crosshair in onDrawBehind", chartPrimSrc.contains("onDrawBehind"))
+        assertTrue("Shared chart scrubs through gooseScrubGesture", chartPrimSrc.contains("gooseScrubGesture("))
+        val hrSeriesSrc = File(strainDir, "WorkoutHrSeries.kt").readText(Charsets.UTF_8)
+        assertFalse("WorkoutHrSeries must not use custom Canvas", hrSeriesSrc.contains("Canvas("))
+        val strainCurveSrc = File(strainDir, "StrainDayCurve.kt").readText(Charsets.UTF_8)
+        assertFalse("StrainDayCurve must not use custom Canvas", strainCurveSrc.contains("Canvas("))
     }
 }

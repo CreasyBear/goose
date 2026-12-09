@@ -352,7 +352,7 @@ object LogExport {
             if (out == null) {
                 Toast.makeText(
                     context,
-                    "No detailed capture yet — turn on \"Detailed capture to file\" in Test Centre first.",
+                    "No detailed capture yet — turn on \"Detailed capture to file\" in Diagnostics first.",
                     Toast.LENGTH_LONG,
                 ).show()
                 return

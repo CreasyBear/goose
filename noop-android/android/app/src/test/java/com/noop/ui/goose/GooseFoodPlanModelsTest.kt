@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+import com.noop.ui.nutrition.*
+
 import android.app.Application
 import com.noop.core.CoreDietPlan
 import com.noop.core.CoreFood
@@ -116,7 +118,7 @@ class GooseFoodPlanModelsTest {
 
         val ledger = GooseFoodPlanModels.buildAheiLedger(score, male = true)
         assertEquals(76, ledger.scoreInt)
-        assertEquals("VERY GOOD", ledger.scoreLabel)
+        assertEquals("Very good", ledger.scoreLabel)
         assertEquals(6, ledger.loggedDays)
         assertEquals("NOVA-4 18%", ledger.nova4Text)
 
@@ -130,11 +132,11 @@ class GooseFoodPlanModelsTest {
         assertEquals("nutsLegumes", ledger.adds.first().component)
         assertEquals("+10", ledger.adds.first().signedPointsText)
         assertEquals(1.0f, ledger.adds.first().fraction, 1e-4f)
-        assertEquals("90 g/d", ledger.adds.first { it.component == "wholeGrains" }.goalText)
+        assertEquals("90 g/day", ledger.adds.first { it.component == "wholeGrains" }.goalText)
 
         // Costs sorted ascending by effect (largest deduction first: sodium points=4 -> -6)
         assertEquals("sodium", ledger.costs.first().component)
-        assertEquals("≤ 5 g salt/d", ledger.costs.first().goalText)
+        assertEquals("≤ 5 g salt/day", ledger.costs.first().goalText)
         assertEquals(-6.0, ledger.costs.first().effectPoints, 1e-6)
         assertEquals("-6", ledger.costs.first().signedPointsText)
         assertEquals(0.6f, ledger.costs.first().fraction, 1e-4f)

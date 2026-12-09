@@ -156,7 +156,7 @@ class AdvertisingNameProbeTest {
     @Test fun theHardwareLabWiresAdvertisingNameProbe() {
         val src = hardwareLabSource()
         assertTrue(
-            "GooseHardwareLabScreen must wire probeAdvertisingName()",
+            "DiagnosticsScreen must wire probeAdvertisingName()",
             src.contains("viewModel.ble.probeAdvertisingName()"),
         )
     }
@@ -164,11 +164,11 @@ class AdvertisingNameProbeTest {
     private fun hardwareLabSource(): String {
         var root = java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile
         repeat(4) {
-            val f = java.io.File(root, "android/app/src/main/java/com/noop/ui/goose/GooseHardwareLabScreen.kt")
+            val f = java.io.File(root, "android/app/src/main/java/com/noop/ui/device/DiagnosticsScreen.kt")
             if (f.isFile) return f.readText()
             root = root.parentFile ?: root
         }
-        throw IllegalStateException("GooseHardwareLabScreen.kt not found from ${System.getProperty("user.dir")}")
+        throw IllegalStateException("DiagnosticsScreen.kt not found from ${System.getProperty("user.dir")}")
     }
 
     @Test fun theHarvardSetKeepsItsOwnIdentity() {

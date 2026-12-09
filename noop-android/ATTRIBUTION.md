@@ -166,6 +166,13 @@ the people above.
 - **USDA FoodData Central** (U.S. Department of Agriculture, Agricultural Research Service — **Public Domain / CC0 1.0 Universal**, DOI: `10.15482/USDA.ADC/1529216`, `https://fdc.nal.usda.gov`) — Survey Foods (FNDDS 2021–2023), Foundation Foods (2026-04), and SR Legacy (2018-04), compiled offline by `tools/build_usda_food_catalog.py` into `Packages/StrandCore/Sources/StrandCore/Resources/food-usda.tsv` as the primary English food search & nutrient database.
 - **Bundeslebensmittelschlüssel (BLS) 4.0** (Max Rubner-Institut, **CC BY 4.0**, DOI: `10.25826/Data20251217-134202-0`, `https://blsdb.de`) — retained in `food-bls.tsv` for German locale search and backwards-compatible resolution of historical `bls:*` food log entries.
 
+## Typefaces (Android app)
+- **Space Grotesk** (The Space Grotesk Project Authors, **SIL Open Font License 1.1**) — display monuments, headlines, and titles (`GooseSpaceGroteskFamily`); `android/app/src/main/res/font/space_grotesk_light.ttf` (static 300, sha256 `2f29b31d803a928d21f96dbe7a5f8bfa5c5c98917736c2d195bc7c737bc906ba`) and `android/app/src/main/res/font/space_grotesk_regular.ttf` (static 400, sha256 `ec926d5065eaca49a48f96e312bbae0bbc5733c24215cf5dfabbdccee926fef7`), licence `android/app/src/main/assets/licenses/SpaceGrotesk-OFL.txt`.
+- **Plus Jakarta Sans** (The Plus Jakarta Sans Project Authors, **SIL Open Font License 1.1**) — body copy and primary labels (`GoosePlusJakartaFamily`); `android/app/src/main/res/font/plus_jakarta_sans_regular.ttf` (static 400, sha256 `076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852`) and `android/app/src/main/res/font/plus_jakarta_sans_medium.ttf` (static 500, sha256 `b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791`), licence `android/app/src/main/assets/licenses/PlusJakartaSans-OFL.txt`.
+- **Inter** (The Inter Project Authors, **SIL Open Font License 1.1**) — coordinate metadata, overlines, and legacy compatibility roles; `android/app/src/main/res/font/inter.ttf`, licence `android/app/src/main/assets/licenses/Inter-OFL.txt`.
+- **Roboto Mono** (The Roboto Mono Project Authors, **SIL Open Font License 1.1**) — diagnostics and legacy mono figures behind `GooseMonoFamily`; `android/app/src/main/res/font/roboto_mono.ttf` (variable weight 100–700, google/fonts@4662aa0, sha256 `66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b`), licence `android/app/src/main/assets/licenses/RobotoMono-OFL.txt`. Chosen by a blind specimen pick.
+- Nunito was removed (unused).
+
 ## Other
 - **GRDB.swift** (`groue/GRDB.swift`) — SQLite persistence (via Swift Package Manager).
 - **MarkdownUI** (`gonzalezreal/swift-markdown-ui`) — renders the AI Coach's Markdown

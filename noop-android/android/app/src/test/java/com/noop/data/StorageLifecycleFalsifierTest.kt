@@ -46,7 +46,7 @@ import com.noop.protocol.DeviceFamily
 import com.noop.protocol.MetadataType
 import com.noop.stability.GooseMaintenanceEngine
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.goose.runProductionAcquisitionExport
+import com.noop.ui.device.runProductionAcquisitionExport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -2409,7 +2409,8 @@ class StorageLifecycleFalsifierTest {
         }
 
         // 5. Pin Swift Database.swift and SchemaOracleTests.swift untouched by sidecars
-        //    (v92-ts-source retained; Phase 3C intentionally added v93-cold-tier-and-indexes; no v94- or sidecar tables).
+        //    (v92-ts-source retained; Phase 3C intentionally added v93-cold-tier-and-indexes; R5-06 added the data-only
+        //    v94-rr-whoop5-sentinel mark; no sidecar tables).
         val mainJavaRoot = System.getProperty("noop.mainJavaRoot")?.let(::File)
         if (mainJavaRoot != null && mainJavaRoot.isDirectory) {
             val noopAndroidRoot = mainJavaRoot.parentFile?.parentFile?.parentFile?.parentFile?.parentFile
@@ -2419,7 +2420,8 @@ class StorageLifecycleFalsifierTest {
                 if (dbSwift.isFile) {
                     val text = dbSwift.readText()
                     assertTrue("Database.swift must retain v92-ts-source", text.contains("v92-ts-source"))
-                    assertFalse("Database.swift must NOT contain v94 migration", text.contains("v94-"))
+                    assertFalse("Database.swift must NOT contain a v94 sidecar migration",
+                        text.replace("v94-rr-whoop5-sentinel", "").contains("v94-"))
                     assertFalse("Database.swift must NOT add pruning_coverage", text.contains("pruning_coverage"))
                     assertFalse("Database.swift must NOT add export_watermark", text.contains("export_watermark"))
                 }

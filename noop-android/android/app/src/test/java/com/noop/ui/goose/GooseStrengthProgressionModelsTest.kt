@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
 import com.noop.core.CoreTraining
 import com.noop.core.CoreTrainingReports
 import com.noop.core.CoreTrainingSession

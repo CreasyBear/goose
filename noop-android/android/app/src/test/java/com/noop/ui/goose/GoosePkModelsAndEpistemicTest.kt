@@ -1,5 +1,11 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseRoute
+import com.noop.ui.decodeRoute
+import com.noop.ui.encodeRoute
+import com.noop.ui.trends.ioDispatcher
+import com.noop.ui.biohack.*
 import com.noop.biohack.BiomarkerPanel
 import com.noop.biohack.BiomarkerReading
 import com.noop.biohack.DoseEvent
@@ -119,7 +125,7 @@ class GoosePkModelsAndEpistemicTest {
         assertTrue("Expected 14:45 sample epoch", idx1445 >= 0)
         val readout = build24hScrubReadout(singleModel, singleSnap, idx1445, zone)
         assertNotNull(readout)
-        assertEquals("14:45", readout!!.timeLabel)
+        assertEquals("2:45\u00A0PM", readout!!.timeLabel)
         assertTrue("Expected '173 mg active' in ${readout.formattedLine}", readout.formattedLine.contains("173 mg active"))
         assertTrue("Expected depot in ${readout.formattedLine}", readout.formattedLine.contains("depot"))
         assertTrue("Expected clear-by in ${readout.formattedLine}", readout.formattedLine.contains("Clear <50 mg by"))
@@ -293,7 +299,7 @@ class GoosePkModelsAndEpistemicTest {
         assertEquals(PkCompoundCatalog.ETHANOL.id, chart.series.single().compoundId)
         assertEquals("g/dL", chart.yAxisUnitLabel)
         assertEquals(PkEthanolModel.EPISTEMIC_DISCLAIMER, chart.ethanolDisclaimer)
-        assertTrue(chart.headerClearByLabel!!.contains("Cleared by 23:00"))
+        assertTrue(chart.headerClearByLabel!!.contains("Cleared by 11:00\u00A0PM"))
 
         val linked = mapOf(
             PkCompoundCatalog.VITAMIN_D3.id to BiomarkerReading("vitamin_d", "Vitamin D", 64.0, "ng/mL", "2026-11-15"),
@@ -486,18 +492,19 @@ class GoosePkModelsAndEpistemicTest {
     @Test
     fun pkF09_and_pkF14_pkUiSourcesPassEpistemicCopyDrawCacheAndLazyColumnGuards() {
         val gooseDir = locateGooseDir()
+        val uiDir = requireNotNull(gooseDir.parentFile)
         val pkUiFiles = listOf(
-            "GoosePkLuminanceMath.kt",
-            "GoosePkLuminanceStrip.kt",
-            "GoosePkVerticalWaterfallMath.kt",
-            "GoosePkVerticalWaterfall.kt",
-            "GoosePkModels.kt",
-            "GooseUnifiedDayProfileChart.kt",
-            "GooseUnifiedDayProfileMath.kt",
-            "GooseLongitudinalOverlayMath.kt",
-            "GoosePkDoseSheet.kt",
-            "GoosePkScreen.kt",
-            "GooseTimingComponents.kt",
+            "goose/GoosePkLuminanceMath.kt",
+            "goose/GoosePkLuminanceStrip.kt",
+            "goose/GoosePkVerticalWaterfallMath.kt",
+            "goose/GoosePkVerticalWaterfall.kt",
+            "goose/GoosePkModels.kt",
+            "today/DayClockChart.kt",
+            "today/GooseUnifiedDayProfileMath.kt",
+            "trends/LongitudinalOverlayMath.kt",
+            "goose/GoosePkDoseSheet.kt",
+            "goose/GoosePkScreen.kt",
+            "biohack/GooseTimingComponents.kt",
         )
 
         val forbiddenEpistemicPatterns = listOf(
@@ -511,9 +518,7 @@ class GoosePkModelsAndEpistemicTest {
         )
 
         for (fileName in pkUiFiles) {
-            val file = File(gooseDir, fileName)
-            assertTrue("Expected PK UI file $fileName to exist", file.isFile)
-            val src = file.readText(Charsets.UTF_8)
+            val src = waveDSource(gooseDir, fileName)
             for (rx in forbiddenEpistemicPatterns) {
                 assertFalse(
                     "PK-F09 epistemic violation in $fileName matching '${rx.pattern}'",
@@ -522,14 +527,10 @@ class GoosePkModelsAndEpistemicTest {
             }
         }
 
-        // PK-F14 + H1: Verify drawWithCache is wrapped inside remember(...) and scrubHolder is stable (unkeyed remember)
-        val unifiedSrc = File(gooseDir, "GooseUnifiedDayProfileChart.kt").readText(Charsets.UTF_8)
-        assertTrue(unifiedSrc.contains("val staticPlotModifier = remember("))
-        assertTrue(unifiedSrc.contains("val scrubHolder = remember { UnifiedDayProfileScrubHolder() }"))
-        assertTrue(unifiedSrc.contains(".drawWithCache {"))
-        assertTrue(unifiedSrc.contains(".drawBehind {"))
-        assertTrue(unifiedSrc.contains("systemGestureExclusion()"))
-        assertTrue(unifiedSrc.contains("BackHandler(enabled = scrubHolder.isPinned || pinnedWindow != null)"))
+        // PK-F14 + H1: DayClockChart delegates static/scrub/exclusion drawing to GooseScrubbableChart + shared scrub holder
+        val unifiedSrc = File(uiDir, "today/DayClockChart.kt").readText(Charsets.UTF_8)
+        assertTrue(unifiedSrc.contains("GooseScrubbableChart("))
+        assertTrue(unifiedSrc.contains("rememberGooseScrubState(datasetKey)"))
 
         // Duplicate GoosePkBiometricOverlayChart.kt is retired in favor of GooseScrubbableChart + LongitudinalExposureOverlay
         assertFalse(
@@ -543,17 +544,16 @@ class GoosePkModelsAndEpistemicTest {
         assertTrue(primitivesSrc.contains(".drawWithCache {"))
         assertTrue(primitivesSrc.contains("systemGestureExclusion()"))
 
-        // Verify GoosePkScreen uses LazyColumn with index-tie-broken keys, zero runCatching in suspend, and M1 includeForecast = true
-        val screenSrc = File(gooseDir, "GoosePkScreen.kt").readText(Charsets.UTF_8)
-        assertTrue(screenSrc.contains("LazyColumn("))
+        // Verify SubstancesScreen uses GoosePageShell (LazyColumn), zero runCatching in suspend, and M1 includeForecast = true
+        val screenSrc = waveDSource(gooseDir, "GoosePkScreen.kt")
+        assertTrue(screenSrc.contains("GoosePageShell("))
         assertTrue(screenSrc.contains("key = { idx,"))
-        assertTrue(screenSrc.contains("includeForecast = true"))
+        assertTrue(screenSrc.contains("includeForecast: Boolean = true") || screenSrc.contains("includeForecast = true"))
         assertFalse("GoosePkScreen must not use runCatching in suspend loaders", screenSrc.contains("runCatching"))
-        assertTrue("M1: GoosePkScreen must separate DOSE.WIKI REFERENCE header", screenSrc.contains("DOSE.WIKI REFERENCE"))
+        assertTrue("M1: GoosePkScreen must separate dose.wiki reference header", screenSrc.contains("dose.wiki reference"))
 
-        // M1: Verify GoosePkDoseSheet virtualizes compound chip pickers via LazyRow (never unvirtualized 443-chip Row loops)
-        val sheetSrc = File(gooseDir, "GoosePkDoseSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("M1: GoosePkDoseSheet must use LazyRow", sheetSrc.contains("LazyRow("))
+        // M1: Verify GoosePkDoseSheet never iterates allCompounds / prioritized in unvirtualized 443-chip Row loops
+        val sheetSrc = waveDSource(gooseDir, "GoosePkDoseSheet.kt")
         assertFalse("M1: GoosePkDoseSheet must not iterate allCompounds in unvirtualized Row", sheetSrc.contains("allCompounds.forEachIndexed"))
         assertFalse("M1: GoosePkDoseSheet must not iterate prioritized in unvirtualized Row", sheetSrc.contains("prioritized.forEachIndexed"))
     }

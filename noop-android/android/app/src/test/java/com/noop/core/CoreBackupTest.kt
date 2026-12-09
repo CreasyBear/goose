@@ -41,6 +41,202 @@ class CoreBackupTest {
         assertEquals(CoreBackup.Result.Failed("noCore"), CoreBackup.parse(null))
     }
 
+    @Test fun fullRestoreReopensTheCurrentlyMountedJournal() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val store = com.noop.biohack.BiohackStoreProvider.get(ctx)
+        val saved = com.noop.biohack.DoseEvent("restored", "caffeine", "Caffeine", 100.0, 80000, 5.0)
+        store.logDose(saved)
+        val extras = tmp.newFolder("original-journal")
+        val digest = checkNotNull(CoreBackup.stageExportSidecars(ctx, extras)) { "Mounted journal was not included in export" }
+        val staged = File(extras, com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME)
+        android.database.sqlite.SQLiteDatabase.openDatabase(staged.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT payload FROM dose_logs WHERE id = ?", arrayOf(saved.id)).use { rows ->
+                assertTrue("Export must include the mounted row", rows.moveToFirst())
+                assertEquals(saved.compoundName, org.json.JSONObject(rows.getString(0)).getString("compoundName"))
+            }
+        }
+        store.updateDose(saved.copy(compoundName = "later edit"))
+        assertNull(CoreBackup.applyRestoredSidecars(ctx, extras, digest).journalFailure)
+        assertEquals(saved.compoundName, store.getDoseById(saved.id)?.compoundName)
+    }
+
+    @Test fun fullRestoreRejectsJournalFromAnotherFoodCut() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val food = File(ctx.filesDir, "core/noop-core.sqlite")
+        food.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(food, null).use { db ->
+            db.execSQL("CREATE TABLE foodLogEntry(id TEXT PRIMARY KEY, loggedAt INTEGER, grams REAL)")
+            db.execSQL("INSERT INTO foodLogEntry VALUES ('F', 60780, 240.0)")
+        }
+        val store = com.noop.biohack.SqliteBiohackStore(ctx)
+        val dose = com.noop.biohack.DoseEvent("D", "caffeine", "Caffeine", 96.0, 60780, 5.5)
+            .copy(sourceKind = com.noop.biohack.pk.DoseSourceKind.FOOD_LOG_ESTIMATED, externalRefId = "food:F:caffeine")
+        assertEquals(com.noop.biohack.FoodDoseUpsertStatus.INSERTED, store.upsertFoodDerivedDose(dose))
+        assertEquals(dose, store.getDoseById(dose.id))
+        store.close()
+        val root = tmp.newFolder("food-cut")
+        val extras = File(root, "restored-extras")
+        assertNotNull("Journal snapshot missing", CoreBackup.stageExportSidecars(ctx, extras))
+        val metadata = org.json.JSONObject(File(extras, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME).readText())
+        assertTrue("Food cut missing from exported settings: $metadata", metadata.has("gooseJournalFoodSha256"))
+        val metadataFile = File(extras, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME)
+        val recorded = metadata.remove("gooseJournalFoodSha256")
+        metadataFile.writeText(metadata.toString())
+        try {
+            assertNotNull("A journal with Food references requires its advertised Food cut",
+                CoreBackup.applyRestoredSidecars(ctx, extras).journalFailure)
+        } finally {
+            metadataFile.writeText(metadata.put("gooseJournalFoodSha256", recorded).toString())
+        }
+        android.database.sqlite.SQLiteDatabase.openDatabase(food.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE foodLogEntry SET grams = 120.0 WHERE id = 'F'")
+        }
+        val result = CoreBackup.finalizeImport(ctx, root, CoreBackup.Result.Imported)
+        assertTrue("A sidecar describing another food cut must be reported, got $result", result is CoreBackup.Result.Failed)
+    }
+
+    @Test fun mixedFoodArchiveIsRefusedBeforeOutputAndBeforeEitherDestinationChanges() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val live = File(ctx.filesDir, "core/noop-core.sqlite")
+        live.parentFile!!.mkdirs()
+        fun native(sql: String) = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(live, null).use { it.execSQL(sql) }
+        native("CREATE TABLE foodLogEntry(id TEXT PRIMARY KEY, loggedAt INTEGER, grams REAL)")
+        native("INSERT INTO foodLogEntry VALUES ('F', 60780, 240.0)")
+        com.noop.biohack.SqliteBiohackStore(ctx).use { store ->
+            store.upsertFoodDerivedDose(com.noop.biohack.DoseEvent("D", "caffeine", "Caffeine", 96.0, 60780, 5.5)
+                .copy(sourceKind = com.noop.biohack.pk.DoseSourceKind.FOOD_LOG_ESTIMATED, externalRefId = "food:F:caffeine"))
+        }
+        val early = java.io.ByteArrayOutputStream()
+        var earlyNativeCalls = 0
+        val earlyResult = CoreBackup.exportArchive(ctx, early, stageSidecars = { context, extras ->
+            val digest = CoreBackup.stageExportSidecars(context, extras)
+            native("UPDATE foodLogEntry SET grams = 360 WHERE id = 'F'")
+            // The later digest now agrees with the new core, but the saved dose was captured before it.
+            val prefs = File(extras, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME)
+            val cut = CoreBackup.journalFoodCut(live, File(extras, com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME))
+            prefs.writeText(org.json.JSONObject(prefs.readText()).put(CoreBackup.FOOD_CUT, cut).toString())
+            digest
+        }) { _, _ -> earlyNativeCalls++; CoreBackup.Result.Failed("unexpected") }
+        assertEquals(0, earlyNativeCalls)
+        assertTrue(earlyResult is CoreBackup.Result.Failed)
+        assertEquals(0, early.size())
+        native("UPDATE foodLogEntry SET grams = 240 WHERE id = 'F'")
+        val mixed = tmp.newFile("mixed.noopbak")
+        val published = java.io.ByteArrayOutputStream()
+        val result = CoreBackup.exportArchive(ctx, published) { paths, settings ->
+            native("UPDATE foodLogEntry SET grams = 360 WHERE id = 'F'")
+            java.util.zip.ZipOutputStream(mixed.outputStream()).use { zip ->
+                fun add(name: String, bytes: ByteArray) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(bytes); zip.closeEntry()
+                }
+                add("noop-backup.sqlite", live.readBytes())
+                add("settings.json", settings.toByteArray())
+                paths.extrasDir.listFiles()!!.forEach { add(it.name, it.readBytes()) }
+            }
+            mixed.copyTo(paths.stagedArchive)
+            CoreBackup.Result.Done
+        }
+        // A recipient with different local data must not lose either half on rejection.
+        var nativeCalls = 0
+        val originalCore = live.readBytes()
+        val originalJournal = ctx.getDatabasePath(com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME).readBytes()
+        val imported = mixed.inputStream().use { CoreBackup.restore(ctx, it, false) { _, _, _ ->
+            nativeCalls++
+            native("UPDATE foodLogEntry SET grams = 999 WHERE id = 'F'")
+            "failed:unexpectedReplacement"
+        } }
+        assertTrue(imported is CoreBackup.Result.Failed)
+        assertEquals("A mixed archive must be rejected before asking Swift to replace the live core", 0, nativeCalls)
+        org.junit.Assert.assertArrayEquals(originalCore, live.readBytes())
+        org.junit.Assert.assertArrayEquals(originalJournal, ctx.getDatabasePath(com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME).readBytes())
+        assertTrue("A mixed core must not be published at export", result is CoreBackup.Result.Failed)
+        assertEquals(0, published.size())
+    }
+
+    @Test fun coldResumeValidatesBothStagedOwnersBeforeMovingEitherAndReplaysOnce() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val live = File(ctx.filesDir, "core/noop-core.sqlite").apply { parentFile!!.mkdirs() }
+        val pending = DoseArchive.pending(ctx).apply { mkdirs() }
+        val candidate = File(pending, DoseArchive.PREPARED)
+        fun createCore(file: File, grams: Int) = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use {
+            it.execSQL("CREATE TABLE foodLogEntry(id TEXT PRIMARY KEY, grams INTEGER)")
+            it.execSQL("INSERT INTO foodLogEntry VALUES ('F', ?)", arrayOf(grams))
+        }
+        createCore(live, 240)
+        val dose = com.noop.biohack.DoseEvent("archive", "caffeine", "Caffeine", 96.0, 60800, 5.5)
+            .copy(sourceKind = com.noop.biohack.pk.DoseSourceKind.FOOD_LOG_ESTIMATED, externalRefId = "food:F:caffeine")
+        val store = com.noop.biohack.BiohackStoreProvider.get(ctx)
+        store.upsertFoodDerivedDose(dose)
+        val digest = checkNotNull(CoreBackup.stageExportSidecars(ctx, File(pending, "restored-extras")))
+        File(pending, "prepare-dose-swap").writeText(digest)
+        live.copyTo(candidate)
+        android.database.sqlite.SQLiteDatabase.openDatabase(live.path, null, 0).use { it.execSQL("UPDATE foodLogEntry SET grams=360") }
+        store.updateDose(dose.copy(compoundName = "destination"))
+        val before = live.readBytes()
+        val valid = candidate.readBytes()
+        android.database.sqlite.SQLiteDatabase.openDatabase(candidate.path, null, 0).use { it.execSQL("UPDATE foodLogEntry SET grams=999") }
+        org.junit.Assert.assertThrows(Exception::class.java) { DoseArchive.resume(ctx) }
+        org.junit.Assert.assertArrayEquals("A mismatched pending copy must leave the live core unchanged", before, live.readBytes())
+        assertEquals("destination", store.getDoseById(dose.id)?.compoundName)
+        candidate.writeBytes(valid)
+        DoseArchive.resume(ctx)
+        assertFalse(pending.exists())
+        assertEquals(dose.compoundName, store.getDoseById(dose.id)?.compoundName)
+        android.database.sqlite.SQLiteDatabase.openDatabase(live.path, null, 0).use { db ->
+            db.rawQuery("SELECT grams FROM foodLogEntry", null).use { assertTrue(it.moveToFirst()); assertEquals(240, it.getInt(0)) }
+            db.execSQL("UPDATE foodLogEntry SET grams=480")
+        }
+        val later = live.readBytes()
+        DoseArchive.resume(ctx)
+        org.junit.Assert.assertArrayEquals(later, live.readBytes())
+    }
+
+    @Test fun failedResumeSetsStagedFolderAsideSoTheAppCanOpen() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val pending = DoseArchive.pending(ctx).apply { mkdirs() }
+        File(pending, DoseArchive.PREPARED).writeText("not a database") // no swap marker: resume throws
+        DoseArchive.resumeOrSetAside(ctx)
+        assertFalse(pending.exists())
+        assertFalse(File(pending.parentFile, "dose-archive-restore-failed").exists())
+        assertTrue(DoseArchive.failedRestoreNote(ctx)!!.isNotBlank())
+        DoseArchive.retire(File(pending.parentFile, "dose-archive-restore").apply { mkdirs() })
+        assertNull(DoseArchive.failedRestoreNote(ctx))
+        DoseArchive.resumeOrSetAside(ctx) // nothing staged any more: still fine
+    }
+
+    @Test fun legacyJournalWithUnreadableOptionalSettingsRestoresBothOwners() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val root = tmp.newFolder("legacy")
+        val extras = File(root, "restored-extras")
+        val store = com.noop.biohack.BiohackStoreProvider.get(ctx)
+        val saved = com.noop.biohack.DoseEvent("legacy", "caffeine", "Caffeine", 5.0, 1000, 5.0)
+        store.logDose(saved)
+        CoreBackup.stageExportSidecars(ctx, extras)
+        File(extras, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME).writeText("invalid optional legacy preferences")
+        File(root, "restored-settings.json").writeText("invalid optional legacy settings")
+        store.updateDose(saved.copy(compoundName = "destination"))
+        assertEquals(CoreBackup.Result.Imported, CoreBackup.finalizeImport(ctx, root, CoreBackup.Result.Imported))
+        assertEquals(saved.compoundName, store.getDoseById(saved.id)?.compoundName)
+    }
+
+    @Test fun incompleteArchiveNeverAcknowledgesFullRestore() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val root = tmp.newFolder("restore")
+        val extras = File(root, "restored-extras").apply { mkdirs() }
+        val name = com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME
+        com.noop.biohack.SqliteBiohackStore(ctx).use {
+            it.logDose(com.noop.biohack.DoseEvent("F", "caffeine", "Caffeine", 5.0, 1000, 5.0))
+        }
+        CoreBackup.stageExportSidecars(ctx, extras)
+        assertTrue(File(extras, name).delete())
+        assertTrue("missing advertised journal", CoreBackup.finalizeImport(ctx, root, CoreBackup.Result.Imported) is CoreBackup.Result.Failed)
+        extras.mkdirs()
+        File(extras, name).writeText("invalid")
+        assertTrue("corrupt journal", CoreBackup.finalizeImport(ctx, root, CoreBackup.Result.Imported) is CoreBackup.Result.Failed)
+        extras.deleteRecursively()
+        assertEquals(CoreBackup.Result.Imported, CoreBackup.finalizeImport(ctx, root, CoreBackup.Result.Imported))
+    }
+
     private fun link(id: String, startedAtMs: Long) = LinkLedgerRecord(
         linkId = id, startedAtMs = startedAtMs, endedAtMs = startedAtMs + 1_000L,
         redactedDeviceId = "AA:XX:XX:XX:XX:FF", firmwareVersion = "50.41.1.0", hardwareFamily = "whoop5",

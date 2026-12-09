@@ -94,12 +94,12 @@ class StaleBondRemovalTest {
      */
     @Test
     fun `the toggle is wired somewhere a user can actually reach`() {
-        val hardwareLab = uiSource("goose/GooseHardwareLabScreen.kt")
-        assertTrue("the toggle must be wired in Hardware Lab, which is where 5/MG switches live",
+        val hardwareLab = uiSource("device/DiagnosticsScreen.kt")
+        assertTrue("the toggle must be wired in Diagnostics, which is where 5/MG switches live",
                    hardwareLab.contains("R.string.raw_diag_clear_stale_bond"))
         assertTrue("and bound to the experiment it gates",
-                   hardwareLab.contains("puffinExperiment.clearStaleBond = it"))
-        assertFalse("Hardware Lab must not grow a disabled block the way legacy Settings did",
+                   hardwareLab.contains("puffin.clearStaleBond = it"))
+        assertFalse("Diagnostics must not grow a disabled block the way legacy Settings did",
                     hardwareLab.contains("if (false"))
     }
 

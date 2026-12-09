@@ -3,20 +3,20 @@ import XCTest
 
 final class DatabasePathResolverTests: XCTestCase {
     func testPersonalBundleIsNotADefaultCandidate() {
-        let candidates = DatabasePathResolver.candidates(home: "/example/home")
+        let candidates = DatabasePathResolver.candidates(home: "/Users/example")
 
-        XCTAssertTrue(candidates.contains("/example/home/Library/Containers/com.noopapp.noop/Data/Library/Application Support/OpenWhoop/whoop.sqlite"))
+        XCTAssertTrue(candidates.contains("/Users/example/Library/Containers/com.noopapp.noop/Data/Library/Application Support/OpenWhoop/whoop.sqlite"))
         XCTAssertFalse(candidates.contains { $0.contains("com.noopapp.noop.personal") })
     }
 
     func testCustomBundleIDIsExplicitOptIn() {
-        let candidates = DatabasePathResolver.candidates(bundleID: "com.example.noop", home: "/example/home")
+        let candidates = DatabasePathResolver.candidates(bundleID: "com.example.noop", home: "/Users/example")
 
         XCTAssertEqual(
             candidates.first,
-            "/example/home/Library/Containers/com.example.noop/Data/Library/Application Support/OpenWhoop/whoop.sqlite"
+            "/Users/example/Library/Containers/com.example.noop/Data/Library/Application Support/OpenWhoop/whoop.sqlite"
         )
-        XCTAssertTrue(candidates.contains("/example/home/Library/Containers/com.noopapp.noop/Data/Library/Application Support/OpenWhoop/whoop.sqlite"))
+        XCTAssertTrue(candidates.contains("/Users/example/Library/Containers/com.noopapp.noop/Data/Library/Application Support/OpenWhoop/whoop.sqlite"))
     }
 
     func testExplicitPathMustExist() throws {

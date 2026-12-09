@@ -147,6 +147,7 @@ class CoreWhoopDao : WhoopDao {
     override suspend fun promoteWhoop5RrSource(deviceId: String, ts: Long, rrMs: Int, seq: Int, ord: Int, source: Int) { CoreDb.exec(SQL_promoteWhoop5RrSource, mapOf("deviceId" to deviceId, "ts" to ts, "rrMs" to rrMs, "seq" to seq, "ord" to ord, "source" to source)) }
     override suspend fun promoteWhoop4HistoricalRr(deviceId: String, ts: Long, rrMs: Int, seq: Int, ord: Int) { CoreDb.exec(SQL_promoteWhoop4HistoricalRr, mapOf("deviceId" to deviceId, "ts" to ts, "rrMs" to rrMs, "seq" to seq, "ord" to ord)) }
     override suspend fun flagWhoop5RrFill(deviceId: String, fromTs: Long, toTs: Long) { CoreDb.exec(SQL_flagWhoop5RrFill, mapOf("deviceId" to deviceId, "fromTs" to fromTs, "toTs" to toTs)) }
+    override suspend fun flagWhoop5RrSentinel(deviceId: String, fromTs: Long, toTs: Long) { CoreDb.exec(SQL_flagWhoop5RrSentinel, mapOf("deviceId" to deviceId, "fromTs" to fromTs, "toTs" to toTs)) }
     override suspend fun events(deviceId: String, from: Long, to: Long, limit: Int): List<EventRow> = CoreDb.queryMapped(SQL_events, mapOf("deviceId" to deviceId, "from" to from, "to" to to, "limit" to limit), ::rowEventRow)
     override suspend fun eventsByKind(deviceId: String, kind: String, from: Long, to: Long, limit: Int): List<EventRow> = CoreDb.queryMapped(SQL_eventsByKind, mapOf("deviceId" to deviceId, "kind" to kind, "from" to from, "to" to to, "limit" to limit), ::rowEventRow)
     override suspend fun batterySamples(deviceId: String, from: Long, to: Long, limit: Int): List<BatterySample> = CoreDb.queryMapped(SQL_batterySamples, mapOf("deviceId" to deviceId, "from" to from, "to" to to, "limit" to limit), ::rowBatterySample)
@@ -514,6 +515,7 @@ class CoreWhoopDao : WhoopDao {
         private val SQL_promoteWhoop5RrSource: String = PROMOTE_WHOOP5_RR_SOURCE_SQL
         private val SQL_promoteWhoop4HistoricalRr: String = PROMOTE_WHOOP4_HISTORY_SQL
         private val SQL_flagWhoop5RrFill: String = WHOOP5_RR_FILL_FLAG_SQL
+        private val SQL_flagWhoop5RrSentinel: String = WHOOP5_RR_SENTINEL_FLAG_SQL
         private val SQL_events: String = "SELECT * FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
             "ORDER BY ts ASC, kind ASC LIMIT :limit"
         private val SQL_eventsByKind: String = "SELECT * FROM event WHERE deviceId = :deviceId AND kind = :kind " +

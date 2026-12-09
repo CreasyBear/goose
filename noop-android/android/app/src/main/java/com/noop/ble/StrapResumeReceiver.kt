@@ -31,6 +31,19 @@ class StrapResumeReceiver : BroadcastReceiver() {
 internal object StrapResume {
     fun bootStartSupported(sdk: Int) = sdk in 26..36
 
+    enum class RadioRestore { NONE, START, DEFER }
+
+    /**
+     * What to do when Bluetooth comes back. A visible app may start the service; a background app may
+     * only do so when exempt from battery optimisation (a documented foreground-service start
+     * exemption), otherwise today's deferral until the app is opened stays.
+     */
+    fun radioRestore(eligible: Boolean, appVisible: Boolean, batteryExempt: Boolean) = when {
+        !eligible -> RadioRestore.NONE
+        appVisible || batteryExempt -> RadioRestore.START
+        else -> RadioRestore.DEFER
+    }
+
     const val ACTION = "com.noop.ble.action.RESTORE_CONNECTION"
     private const val DEFERRED = "strap.resume.deferred"
     private const val STOPPED = "strap.resume.ownerStopped"

@@ -21,15 +21,24 @@ public enum CoreDemo {
     }
 
     /// Writes the demo history under `deviceId`'s computed namespace when the store has no scored day yet;
-    /// returns how many days it wrote (0 when the store already had some).
+    /// returns how many days it wrote (0 when the store already had some). A night that has not ended by `now` is not
+    /// written, nor is its day. `appOwnsHistory: true` (the Android demo) leaves every day, night, score and the
+    /// heart-rate trace to the caller, which seeds them from one source; only the detected-nap readings are written.
     @discardableResult
-    public static func seedIfEmpty(store: WhoopStore, deviceId: String, now: Date = Date(),
+    public static func seedIfEmpty(store: WhoopStore, deviceId: String, now: Date = Date(), appOwnsHistory: Bool = false,
                                    timeZone: TimeZone = CoreDemo.resolvedTimeZone()) async throws -> Int {
         let computed = deviceId + "-noop"
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let today = StoreReader.localDayKey(now)
-        guard try await store.dailyMetrics(deviceId: computed, from: "0000-01-01", to: today).isEmpty else { return 0 }
+        let hasScoredDays = try await store.dailyMetrics(deviceId: computed, from: "0000-01-01", to: today).isEmpty == false
+        // The caller-owned demo writes only the nap's still gravity, once: a later launch would put it on a new "yesterday".
+        let napKey = "demo.nap.v1"
+        if appOwnsHistory {
+            guard store.coreHostStateString(forKey: napKey) == nil else { return 0 }
+        } else {
+            guard !hasScoredDays else { return 0 }
+        }
         var rows: [DailyMetric] = [], rest: [MetricPoint] = [], nights: [CachedSleepSession] = []
         var chargeProvPoints: [MetricPoint] = []
         var sleepProvPoints: [MetricPoint] = []
@@ -38,6 +47,19 @@ public enum CoreDemo {
         var demoHrExtra: [HRSample] = []
         var demoHoles: [Range<Int>] = []
         var priorNights: [ChallengerNightInput] = []
+        func seedNap(on date: Date, rhr: Int) {
+            guard let napBase = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: date) else { return }
+            let napStart = Int(napBase.timeIntervalSince1970)
+            let napDur = 35 * 60
+            // The caller-owned demo writes its own heart rate over these minutes; only the still gravity is the core's.
+            for offsetS in 0..<1800 where !appOwnsHistory {
+                demoHrExtra.append(HRSample(ts: napStart - 3600 + offsetS, bpm: 79))
+            }
+            for offsetS in 0..<napDur {
+                demoGrav.append(GravitySample(ts: napStart + offsetS, x: 0.0, y: 0.0, z: 1.0))
+                if !appOwnsHistory { demoHrExtra.append(HRSample(ts: napStart + offsetS, bpm: max(46, rhr))) }
+            }
+        }
         for back in (0..<days).reversed() {
             guard let date = calendar.date(byAdding: .day, value: -back, to: now) else { continue }
             let day = StoreReader.localDayKey(date)
@@ -50,6 +72,10 @@ public enum CoreDemo {
             let restVal = (84 + 10 * wave).rounded()
             let respVal = 14.4 + 0.4 * slow
             let skinDev = 0.2 * slow
+            if appOwnsHistory {
+                if back == 1 { seedNap(on: date, rhr: rhr) }
+                continue
+            }
             let isCalibratingDemoDay = (back == days - 2)
             let isLegacyDemoDay = (back == 5)
             let isLowConfDemoDay = (back == 2)
@@ -107,6 +133,11 @@ public enum CoreDemo {
                 ? nil
                 : (isLegacyDemoDay ? (62 + 22 * wave + 8 * slow).rounded() : built.provenance.scoreRaw)
 
+            guard let wake = calendar.date(bySettingHour: 7, minute: Int(20 + 15 * slow), second: 0, of: date) else {
+                continue
+            }
+            // Nothing is later than now: a night still going on has neither a session nor a scored day yet.
+            if wake > now { continue }
             rows.append(DailyMetric(day: day, totalSleepMin: sleep.rounded(), efficiency: 0.9 + 0.04 * wave,
                                     deepMin: deep.rounded(), remMin: rem.rounded(), lightMin: light.rounded(),
                                     disturbances: 3, restingHr: rhr, avgHrv: hrv, recovery: charge,
@@ -118,9 +149,6 @@ public enum CoreDemo {
                 chargeProvPoints.append(contentsOf: built.points)
             }
             priorNights.append(ChallengerNightInput(day: day, hrvMs: hrv, rhrBpm: Double(rhr), respBpm: respVal))
-            guard let wake = calendar.date(bySettingHour: 7, minute: Int(20 + 15 * slow), second: 0, of: date) else {
-                continue
-            }
             let end = Int(wake.timeIntervalSince1970)
             let start = end - Int(sleep * 60) - 25 * 60
             let isSparseGravDemo = (back == 7)
@@ -205,18 +233,7 @@ public enum CoreDemo {
 
             // Scenario `detected-nap` (back == 1): insert 35-min afternoon still gravity + low HR so
             // `read.sleepNapCandidates` returns a live pending candidate from raw streams.
-            if isDetectedNapDemo,
-               let napBase = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: date) {
-                let napStart = Int(napBase.timeIntervalSince1970)
-                let napDur = 35 * 60
-                for offsetS in 0..<1800 {
-                    demoHrExtra.append(HRSample(ts: napStart - 3600 + offsetS, bpm: 79))
-                }
-                for offsetS in 0..<napDur {
-                    demoGrav.append(GravitySample(ts: napStart + offsetS, x: 0.0, y: 0.0, z: 1.0))
-                    demoHrExtra.append(HRSample(ts: napStart + offsetS, bpm: max(46, rhr)))
-                }
-            }
+            if isDetectedNapDemo { seedNap(on: date, rhr: rhr) }
         }
         // The scores with their input provenance, as the daily analysis writes them, so the hero names its source.
         let provenance = rows.flatMap { row in
@@ -239,13 +256,14 @@ public enum CoreDemo {
         let nowSec = Int(now.timeIntervalSince1970)
         let existingHr = (try? await store.hrSamples(deviceId: deviceId, from: nowSec - 3 * 86_400,
                                                      to: nowSec + 86_400, limit: 1)) ?? []
-        if existingHr.isEmpty {
+        if appOwnsHistory || existingHr.isEmpty {
             let extraSeconds = Set(demoHrExtra.map(\.ts))
-            let backgroundHr = heartRate(endingAt: now, timeZone: timeZone).filter { h in
+            let backgroundHr = appOwnsHistory ? [] : heartRate(endingAt: now, timeZone: timeZone).filter { h in
                 !extraSeconds.contains(h.ts) && !demoHoles.contains { $0.contains(h.ts) }
             }
             _ = try await store.insert(Streams(hr: backgroundHr + demoHrExtra, gravity: demoGrav),
                                        deviceId: deviceId, clock: .imported)
+            if appOwnsHistory { store.setCoreHostState("1", forKey: napKey) }
         }
         _ = try await store.upsertSleepSessions(nights, deviceId: computed)
         var sidecarKeys: [String] = []
@@ -254,7 +272,7 @@ public enum CoreDemo {
             store.setCoreHostState(sc.json, forKey: k)
             sidecarKeys.append(k)
         }
-        if let idxData = try? JSONEncoder().encode(sidecarKeys),
+        if !appOwnsHistory, let idxData = try? JSONEncoder().encode(sidecarKeys),
            let idxText = String(data: idxData, encoding: .utf8) {
             store.setCoreHostState(idxText, forKey: "sleep.epochs.index.v1")
         }

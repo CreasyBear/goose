@@ -750,7 +750,7 @@ class SyntheticStrapClientTest {
 
     private fun awaitDrain(client: WhoopBleClient) {
         val job = field(client, "lastBackfillDrainJob") as? kotlinx.coroutines.Job
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
         while (job?.isCompleted == false && System.nanoTime() < deadline) {
             ShadowLooper.runUiThreadTasks()
             Thread.yield()

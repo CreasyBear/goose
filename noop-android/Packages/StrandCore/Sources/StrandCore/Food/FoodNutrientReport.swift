@@ -136,8 +136,8 @@ public enum FoodNutrientReport {
     /// counted as days of eating nothing.
     public static func report(store: WhoopStore, catalog: FoodCatalog = .shared, to day: String,
                               references: [FoodNutrient: FoodReference.Value]) async -> Report {
-        let end = WeightSeries.date(forDay: day) ?? Date()
-        let start = Calendar.current.date(byAdding: .day, value: -(windowDays - 1), to: end) ?? end
+        let end = HostTimeZone.noon(forDayKey: day) ?? Date()
+        let start = HostTimeZone.calendar.date(byAdding: .day, value: -(windowDays - 1), to: end) ?? end
         let from = StoreReader.localDayKey(start)
         let raw = (try? await store.foodLogEntries(from: from, to: day)) ?? []
         let entries = await FoodLog.named(raw, catalog: catalog)

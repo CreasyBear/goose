@@ -304,6 +304,10 @@ public struct DeviceRegistryStore: Sendable {
                 guard let scope = SleepOverrideDevice(id) else { continue }
                 try db.execute(sql: "DELETE FROM hostInputOwnership WHERE key = ?", arguments: [scope.restModeMarker])
                 if hasState {
+                    // The kept original of each hand-edited night (window and stages) goes with the device.
+                    let editBase = Data("sleep.editBase.v1:\(id):".utf8)
+                    try db.execute(sql: "DELETE FROM coreHostState WHERE substr(CAST(key AS BLOB), 1, ?) = ?",
+                                   arguments: [editBase.count, editBase])
                     for kind in SleepOverrideDevice.Kind.allCases {
                         let prefix = Data(scope.prefix(kind).utf8)
                         try db.execute(sql: "DELETE FROM coreHostState WHERE substr(CAST(key AS BLOB), 1, ?) = ?",
@@ -429,6 +433,10 @@ public struct DeviceRegistryStore: Sendable {
                 // RETURNING excludes canonical primary-key conflicts, even if their bounds match.
                 let moved = try Int.fetchSet(db, sql: update + " RETURNING startTs", arguments: [to, from])
                 try moveSleepOverrides(db, source: source, destination: SleepOverrideDevice(to), moved: moved)
+                for start in moved {
+                    try db.execute(sql: "UPDATE OR IGNORE coreHostState SET key = ? WHERE key = ?",
+                                   arguments: ["sleep.editBase.v1:\(to):\(start)", "sleep.editBase.v1:\(from):\(start)"])
+                }
             } else {
                 try db.execute(sql: update, arguments: [to, from])
             }

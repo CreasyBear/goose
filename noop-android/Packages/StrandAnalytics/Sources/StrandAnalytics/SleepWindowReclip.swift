@@ -34,9 +34,65 @@ public enum SleepWindowReclip {
     public static func reclipPreservingUnscored(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
                                                 newStart: Int, newEnd: Int) -> String? {
         guard newEnd > newStart else { return nil }
+        if let totals = totalsReclip(stagesJSON, deltaSeconds: (newEnd - newStart) - (oldEnd - sessionStart)) {
+            return totals
+        }
         return reclip(stagesJSON: stagesJSON, sessionStart: sessionStart, oldEnd: oldEnd,
                       newStart: newStart, newEnd: newEnd, uncoveredStage: "unscored", fillLeadingUncovered: true)
             ?? reclipSegments([], newStart: newStart, newEnd: newEnd, uncoveredStage: "unscored")
+    }
+
+    /// Totals-only nights (WHOOP CSV / Health Connect imports and the demo: `[{"stage","min"}]` or a minute dict)
+    /// carry no timeline, so a window edit cannot place stages. Keep every staged minute; added time is "unscored",
+    /// removed time comes off unscored first (undoing an extension restores the night), then awake, light, rem, deep.
+    /// Without this the segment clip found no timed segment and the whole night became one unscored block: no sleep
+    /// left, the night and its score vanished. Written as the minute dict, the totals shape the day rollup reads.
+    /// nil for any other shape (timed segments, an already-abstained dict). Twin of Kotlin `totalsReclip`.
+    static func totalsReclip(_ stagesJSON: String?, deltaSeconds: Int) -> String? {
+        guard let stagesJSON, let data = stagesJSON.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        let order = ["awake", "unscored", "light", "rem", "deep", "asleep"]
+        var totals = Dictionary(uniqueKeysWithValues: order.map { ($0, 0.0) })
+        func add(_ stage: String, _ min: Double) {
+            let key: String
+            switch stage {
+            case "wake": key = "awake"
+            case "unknown", "none": key = "unscored"
+            default: key = stage
+            }
+            if totals[key] != nil, min.isFinite, min > 0 { totals[key]! += min }
+        }
+        func number(_ value: Any?) -> Double? {
+            guard let n = value as? NSNumber, String(cString: n.objCType) != "c" else { return nil }
+            return n.doubleValue
+        }
+        if let arr = obj as? [Any] {
+            guard !arr.isEmpty else { return nil }
+            for item in arr {
+                guard let seg = item as? [String: Any], seg["start"] == nil, let min = number(seg["min"]) else { return nil }
+                add(seg["stage"] as? String ?? "", min)
+            }
+        } else if let dict = obj as? [String: Any] {
+            guard dict["priorSummary"] == nil else { return nil }
+            for (key, value) in dict { if let min = number(value) { add(key, min) } }
+        } else {
+            return nil
+        }
+        var change = Double(deltaSeconds) / 60
+        if change >= 0 {
+            totals["unscored"]! += change
+        } else {
+            for key in ["unscored", "awake", "light", "rem", "deep", "asleep"] {
+                let cut = min(totals[key]!, -change)
+                totals[key]! -= cut
+                change += cut
+            }
+        }
+        var out: [String: Any] = [:]
+        for key in order where totals[key]! > 0 { out[key] = (totals[key]! * 10).rounded() / 10 }
+        guard !out.isEmpty else { return nil }
+        return (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) }
     }
 
     public static func reclip(stagesJSON: String?, sessionStart: Int, oldEnd: Int,

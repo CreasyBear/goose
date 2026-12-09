@@ -2,6 +2,7 @@ package com.noop.alarm
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.UserManager
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -34,7 +35,13 @@ data class SmartAlarmSchedule(
  *
  * Single-user, on-device. Mirrors the macOS UserDefaults pattern; nothing is ever sent off-device.
  */
-class SmartAlarmStore(private val prefs: SharedPreferences) {
+class SmartAlarmStore(
+    /** The schedule ([SCHEDULE_KEYS]): device-protected in production, so it can re-arm before the first unlock. */
+    private val prefs: SharedPreferences,
+    /** Strap id, wake heart-rate evidence and read-backs: credential-encrypted, read only when used (never while locked). */
+    credentialPrefs: () -> SharedPreferences = { prefs },
+) {
+    private val private by lazy(credentialPrefs)
 
     /** Master enable. Default OFF (every automation in NOOP is opt-in). */
     var enabled: Boolean
@@ -123,6 +130,66 @@ class SmartAlarmStore(private val prefs: SharedPreferences) {
         get() = prefs.getLong(KEY_WINDOW_START_MS, 0L)
         set(v) = prefs.edit().putLong(KEY_WINDOW_START_MS, v).apply()
 
+    /** Single-fire key: the deadline whose alarm the watcher already moved earlier. Committed, so it survives process death. */
+    val advancedDeadlineMs: Long get() = private.getLong(KEY_ADVANCED_DEADLINE_MS, 0L)
+
+    /** Record the one early move for [deadlineMs], with what the morning read-back will say about it. */
+    fun markAdvanced(deadlineMs: Long, riseBpm: Int, motionConfirmed: Boolean) {
+        private.edit()
+            .putLong(KEY_ADVANCED_DEADLINE_MS, deadlineMs)
+            .putInt(KEY_ADVANCED_RISE_BPM, riseBpm)
+            .putBoolean(KEY_ADVANCED_MOTION, motionConfirmed)
+            .commit()
+    }
+
+    /** The deadline whose window saw live HR, and the strap it came from; without it the read-back says "unavailable". */
+    fun noteLiveHr(deadlineMs: Long, deviceId: String?) {
+        private.edit().putLong(KEY_LIVE_HR_DEADLINE_MS, deadlineMs).putString(KEY_WATCH_DEVICE, deviceId).apply()
+    }
+
+    /** Single-fire key for the receiver: the deadline that already rang. Committed, so a restart cannot ring it twice. */
+    var lastFiredDeadlineMs: Long
+        get() = prefs.getLong(KEY_LAST_FIRED_DEADLINE_MS, 0L)
+        set(v) { prefs.edit().putLong(KEY_LAST_FIRED_DEADLINE_MS, v).commit() }
+
+    /**
+     * B6: a restart re-armed [deadlineMs] at the deadline. Kept with the schedule (device-protected), because the
+     * locked-boot re-arm cannot reach credential storage.
+     */
+    fun markRearmedAfterBoot(deadlineMs: Long) {
+        prefs.edit().putLong(KEY_REARMED_DEADLINE_MS, deadlineMs).apply()
+    }
+
+    /**
+     * What woke the user for [deadlineMs], from the fields the watcher persisted. [smart] is the fired intent's own tag;
+     * it only counts when the watcher recorded the move for this same deadline. A restart counts only when nothing
+     * moved the alarm after it and no live HR reached the watcher in its window.
+     */
+    fun readbackFor(deadlineMs: Long, firedAtMs: Long, smart: Boolean): WakeReadback {
+        val advanced = smart && advancedDeadlineMs == deadlineMs
+        val liveHr = advanced || private.getLong(KEY_LIVE_HR_DEADLINE_MS, 0L) == deadlineMs
+        return WakeReadback(
+            firedAtMs = firedAtMs,
+            deadlineMs = deadlineMs,
+            riseBpm = private.getInt(KEY_ADVANCED_RISE_BPM, 0).takeIf { advanced },
+            motionConfirmed = advanced && private.getBoolean(KEY_ADVANCED_MOTION, false),
+            liveHr = liveHr,
+            // Live HR in the window means the watcher ran after the restart, so smart wake was not paused.
+            rearmedAfterBoot = !advanced && !liveHr && prefs.getLong(KEY_REARMED_DEADLINE_MS, 0L) == deadlineMs,
+        )
+    }
+
+    /** The strap whose live HR the watcher read in [deadlineMs]'s window, or null when none streamed then. */
+    fun watchDeviceFor(deadlineMs: Long): String? =
+        private.getString(KEY_WATCH_DEVICE, null).takeIf { private.getLong(KEY_LIVE_HR_DEADLINE_MS, 0L) == deadlineMs }
+
+    /** The last morning read-back for [deviceId], or null. Keyed per strap so one strap's morning never shows on another. */
+    fun readback(deviceId: String): WakeReadback? = WakeReadback.decode(private.getString(KEY_READBACK_PREFIX + deviceId, null))
+
+    fun saveReadback(deviceId: String, r: WakeReadback) {
+        private.edit().putString(KEY_READBACK_PREFIX + deviceId, r.encode()).apply()
+    }
+
     /** Reactive arming snapshot driven by [SharedPreferences.OnSharedPreferenceChangeListener] so
      *  background collectors stay dormant while disabled instead of reading prefs at 1 Hz. */
     fun observeSchedule(): Flow<SmartAlarmSchedule> = callbackFlow {
@@ -150,6 +217,14 @@ class SmartAlarmStore(private val prefs: SharedPreferences) {
         private const val KEY_TARGET_OVERRIDES = "alarm.targetOverrides"
         private const val KEY_DEADLINE_MS = "alarm.scheduledDeadlineMs"
         private const val KEY_WINDOW_START_MS = "alarm.scheduledWindowStartMs"
+        private const val KEY_ADVANCED_DEADLINE_MS = "alarm.advancedDeadlineMs"
+        private const val KEY_ADVANCED_RISE_BPM = "alarm.advancedRiseBpm"
+        private const val KEY_ADVANCED_MOTION = "alarm.advancedMotionConfirmed"
+        private const val KEY_LIVE_HR_DEADLINE_MS = "alarm.liveHrDeadlineMs"
+        private const val KEY_WATCH_DEVICE = "alarm.watchDeviceId"
+        private const val KEY_LAST_FIRED_DEADLINE_MS = "alarm.lastFiredDeadlineMs"
+        private const val KEY_READBACK_PREFIX = "alarm.readback."
+        private const val KEY_REARMED_DEADLINE_MS = "alarm.rearmedAfterBootDeadlineMs"
 
         const val MINUTES_PER_DAY = 24 * 60
         const val DEFAULT_TARGET = 6 * 60 + 30   // 06:30
@@ -157,7 +232,52 @@ class SmartAlarmStore(private val prefs: SharedPreferences) {
         const val WINDOW_MIN = 5
         const val WINDOW_MAX = 60
 
-        fun from(context: Context): SmartAlarmStore =
-            SmartAlarmStore(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
+        /** The keys that live in device-protected storage: what a locked boot needs to re-arm and ring. */
+        internal val SCHEDULE_KEYS = setOf(
+            KEY_ENABLED, KEY_TARGET, KEY_WINDOW, KEY_WEEKDAYS, KEY_TARGET_OVERRIDES,
+            KEY_DEADLINE_MS, KEY_WINDOW_START_MS, KEY_LAST_FIRED_DEADLINE_MS,
+        )
+
+        /** Set once per process when the one-time schedule move was attempted while unlocked, even if it failed. */
+        @Volatile internal var scheduleMoveAttempted = false
+
+        /**
+         * A9: the schedule lives in device-protected storage, so [SmartAlarmBootReceiver] can re-arm it on
+         * LOCKED_BOOT_COMPLETED, before the first unlock. Everything else (strap id, wake heart-rate evidence,
+         * read-backs) stays in credential-encrypted storage. The first unlocked call after an upgrade copies the
+         * old schedule keys across, then removes them from the old file.
+         */
+        fun from(context: Context): SmartAlarmStore {
+            val device = context.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!scheduleMoveAttempted && context.getSystemService(UserManager::class.java)?.isUserUnlocked != false) {
+                scheduleMoveAttempted = true
+                runCatching { moveSchedule(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), device) }
+            }
+            return SmartAlarmStore(device) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+        }
+
+        /**
+         * Copies each schedule key [from] holds into [to] unless [to] already has it (a later edit always wins, so a
+         * retry after a failed removal can never roll an edit back), then removes the schedule keys from [from].
+         */
+        internal fun moveSchedule(from: SharedPreferences, to: SharedPreferences) {
+            val old = from.all.filterKeys { it in SCHEDULE_KEYS }
+            if (old.isEmpty()) return
+            val edit = to.edit()
+            for ((key, value) in old) {
+                if (to.contains(key)) continue
+                @Suppress("UNCHECKED_CAST")
+                when (value) {
+                    is Boolean -> edit.putBoolean(key, value)
+                    is Int -> edit.putInt(key, value)
+                    is Long -> edit.putLong(key, value)
+                    is Float -> edit.putFloat(key, value)
+                    is String -> edit.putString(key, value)
+                    is Set<*> -> edit.putStringSet(key, value as Set<String>)
+                }
+            }
+            if (!edit.commit()) return
+            from.edit().apply { old.keys.forEach(::remove) }.commit()
+        }
     }
 }

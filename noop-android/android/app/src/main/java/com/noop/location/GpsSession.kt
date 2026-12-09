@@ -36,6 +36,8 @@ object GpsSession {
         val paused: Boolean = false,
         val pausedAtMs: Long? = null,
         val pausedDurationMs: Long = 0L,
+        /** Set by [resume]: the next fix is marked [RoutePoint.resumed] so splits skip the paused stretch. */
+        val resumePending: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())
@@ -76,8 +78,9 @@ object GpsSession {
         val track = s.track + LatLng(point.lat, point.lon)
         val dist = RouteMath.totalMeters(track)
         val secs = (System.currentTimeMillis() - s.startMs - s.pausedDurationMs) / 1000.0
-        _state.value = s.copy(track = track, points = s.points + point, distanceM = dist,
-            paceSecPerKm = RouteMath.paceSecPerKm(dist, secs))
+        val stored = if (s.resumePending && s.points.isNotEmpty()) point.copy(resumed = true) else point
+        _state.value = s.copy(track = track, points = s.points + stored, distanceM = dist,
+            paceSecPerKm = RouteMath.paceSecPerKm(dist, secs), resumePending = false)
         // Workouts & GPS test mode: one GPS-fix-progress line per accepted fix, only when the service wired a
         // sink (the WORKOUTS gate was on). The LocationTracker pre-filters UPSTREAM, so the raw pre-filter
         // count is not available at this seam (every fix here is already accepted). Pass rawFixes = null so
@@ -111,7 +114,7 @@ object GpsSession {
         if (s.active && s.paused) {
             val added = s.pausedAtMs?.let { System.currentTimeMillis() - it } ?: 0L
             _state.value = s.copy(paused = false, pausedAtMs = null,
-                pausedDurationMs = s.pausedDurationMs + added)
+                pausedDurationMs = s.pausedDurationMs + added, resumePending = true)
         }
     }
 }

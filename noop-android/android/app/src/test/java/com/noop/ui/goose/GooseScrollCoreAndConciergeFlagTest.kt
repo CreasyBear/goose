@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
 import android.content.Context
 import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.flow.first
@@ -48,6 +50,9 @@ class GooseScrollCoreAndConciergeFlagTest {
     private fun gooseFile(name: String): String =
         File(locateAppDir(), "src/main/java/com/noop/ui/goose/$name").readText(Charsets.UTF_8)
 
+    private fun uiFile(relPath: String): String =
+        File(locateAppDir(), "src/main/java/com/noop/ui/$relPath").readText(Charsets.UTF_8)
+
     private fun stripComments(source: String): String {
         val blockStripped = source.replace(Regex("""/\*[\s\S]*?\*/"""), "")
         return blockStripped.lines().joinToString("\n") { line ->
@@ -74,7 +79,7 @@ class GooseScrollCoreAndConciergeFlagTest {
 
     @Test
     fun todayGatesConciergeComposerBehindFeatureFlagAndLabProvidesDefaultOffToggle() {
-        val todaySrc = stripComments(gooseFile("GooseTodayScreen.kt"))
+        val todaySrc = stripComments(uiFile("today/TodayScreen.kt"))
         assertTrue(
             "GooseTodayScreen must collect conciergeComposerEnabledFlow",
             todaySrc.contains("NoopPrefs.conciergeComposerEnabledFlow(context)"),
@@ -84,13 +89,14 @@ class GooseScrollCoreAndConciergeFlagTest {
             todaySrc.contains("if (conciergeComposerEnabled)"),
         )
 
-        val labSrc = stripComments(gooseFile("GooseHardwareLabScreen.kt"))
+        val uiDir = File(locateAppDir(), "src/main/java/com/noop/ui")
+        val labSrc = stripComments(File(uiDir, "device/DiagnosticsSystem.kt").readText(Charsets.UTF_8))
         assertTrue(
-            "GooseHardwareLabScreen must wire NoopPrefs.conciergeComposerEnabled",
+            "DiagnosticsSystem must wire NoopPrefs.conciergeComposerEnabled",
             labSrc.contains("NoopPrefs.conciergeComposerEnabled(context)"),
         )
         assertTrue(
-            "GooseHardwareLabScreen must wire NoopPrefs.setConciergeComposerEnabled",
+            "DiagnosticsSystem must wire NoopPrefs.setConciergeComposerEnabled",
             labSrc.contains("NoopPrefs.setConciergeComposerEnabled(context, it)"),
         )
     }
@@ -105,7 +111,7 @@ class GooseScrollCoreAndConciergeFlagTest {
         )
 
         // P0-1: GooseRoot uses derivedStateOf leaf top bar + LazyListState + memoized bottom scrim
-        val rootSrc = stripComments(gooseFile("GooseRoot.kt"))
+        val rootSrc = stripComments(uiFile("GooseRoot.kt"))
         assertFalse("GooseRoot must not read activeTabScroll.value directly", rootSrc.contains("activeTabScroll.value"))
         assertTrue("GooseRoot must wrap divider state in derivedStateOf", rootSrc.contains("derivedStateOf"))
         assertTrue("GooseRoot must isolate top bar in GooseTabTopBar", rootSrc.contains("private fun GooseTabTopBar("))
@@ -113,58 +119,62 @@ class GooseScrollCoreAndConciergeFlagTest {
 
         // P0-3: GooseComponents removes Modifier.composed and uses ModifierNodeElement + drawWithCache
         val compSrc = stripComments(gooseFile("GooseComponents.kt"))
+        val motionSrc = stripComments(uiFile("designsystem/Motion.kt"))
         assertFalse("GooseComponents must not use deprecated Modifier.composed", compSrc.contains("import androidx.compose.ui.composed"))
         assertFalse("GooseComponents must not call composed {", compSrc.contains("= composed {"))
-        assertTrue("GooseComponents must implement GoosePressScaleElement", compSrc.contains("GoosePressScaleElement"))
+        assertTrue("GooseComponents or Motion.kt must implement GoosePressScaleElement", compSrc.contains("GoosePressScaleElement") || motionSrc.contains("GoosePressScaleElement"))
         assertTrue("GooseComponents must use drawWithCache", compSrc.contains("drawWithCache"))
         assertFalse("GooseComponents must eliminate IntrinsicSize double-measure", compSrc.contains("IntrinsicSize."))
 
         // P0-2 & P0-4: Today, Sleep, and Trends/Health/ECG use LazyColumn with keys + contentTypes and isolated BLE leaves
-        val todaySrc = stripComments(gooseFile("GooseTodayScreen.kt"))
+        val todaySrc = stripComments(uiFile("today/TodayScreen.kt"))
         assertTrue("GooseTodayScreen must use LazyColumn", todaySrc.contains("LazyColumn("))
         assertFalse("GooseTodayScreen must not use verticalScroll", todaySrc.contains(".verticalScroll("))
         assertTrue("GooseTodayScreen must isolate TodayBehavioralBannerItem", todaySrc.contains("private fun TodayBehavioralBannerItem("))
         assertTrue("GooseTodayScreen must isolate TodayActiveWorkoutItem", todaySrc.contains("private fun TodayActiveWorkoutItem("))
         assertTrue("GooseTodayScreen must specify contentType on LazyColumn items", todaySrc.contains("contentType ="))
-        assertTrue(
-            "GooseTodayScreen dayWorkouts LazyColumn key must include index tie-breaker",
-            todaySrc.contains("key = { idx, w -> \"workout_\${w.deviceId}_\${w.source}_\${w.sport}_\${w.startTs}_\${w.endTs}_\$idx\" }"),
-        )
-
-        val sleepSrc = stripComments(gooseFile("GooseSleepScreen.kt"))
-        assertTrue("GooseSleepScreen must use LazyColumn", sleepSrc.contains("LazyColumn("))
+        val sleepSrc = listOf(
+            "sleep/SleepNightScreen.kt",
+            "sleep/SleepNightPage.kt",
+            "sleep/SleepNapsPage.kt",
+            "sleep/SleepSource.kt",
+        ).joinToString("\n") { stripComments(uiFile(it)) }
+        assertTrue("Sleep pages must use GoosePageShell (LazyColumn)", sleepSrc.contains("GoosePageShell("))
         assertFalse("GooseSleepScreen must not use verticalScroll", sleepSrc.contains(".verticalScroll("))
         assertFalse("GooseSleepScreen must eliminate IntrinsicSize double-measure", sleepSrc.contains("IntrinsicSize."))
-        assertTrue("GooseSleepScreen must preserve LAST NIGHT text node", sleepSrc.contains("\"LAST NIGHT\""))
+        assertTrue("SleepNightPage must preserve Last night / Hours asleep major header", sleepSrc.contains("\"Hours asleep\"") && sleepSrc.contains("\"Last night\""))
         assertFalse("GooseSleepScreen must not duplicate StageProportionRibbon above stage meters", sleepSrc.contains("StageProportionRibbon("))
-        val sleepScrubberSrc = stripComments(gooseFile("GooseSleepScrubber.kt"))
-        assertTrue("GooseSleepScrubber must use drawWithCache for static hypnogram & nadir stamp", sleepScrubberSrc.contains("drawWithCache"))
-        val dayChartSrc = stripComments(gooseFile("GooseDayStressHrChart.kt"))
-        assertTrue("GooseDayStressHrChart must use drawWithCache for 120fps static geometry", dayChartSrc.contains("drawWithCache"))
-        assertFalse("GooseDayStressHrChart must not allocate Canvas on scrub frames", dayChartSrc.contains("Canvas("))
-        val breatheSrc = stripComments(gooseFile("GooseStressBreathe.kt"))
-        assertFalse("GooseStressBreathe must use lifecycle-aware collectAsStateWithLifecycle", breatheSrc.contains(".collectAsState("))
-        assertTrue("GooseStressBreathe must gate realtime HR and pacer ticks on Lifecycle.State.STARTED", breatheSrc.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"))
+        val sleepScrubberSrc = stripComments(uiFile("designsystem/HypnogramTelemetry.kt"))
+        assertTrue("GooseHypnogram must use drawWithCache for static hypnogram & nadir stamp", sleepScrubberSrc.contains("drawWithCache"))
+        val stressChartSrc = stripComments(File(locateAppDir(), "src/main/java/com/noop/ui/recovery/StressDaySeries.kt").readText(Charsets.UTF_8))
+        val chartPrimSrc = stripComments(gooseFile("GooseChartPrimitives.kt"))
+        assertTrue("Shared chart primitives must use drawWithCache for 120fps static geometry", chartPrimSrc.contains("drawWithCache"))
+        assertFalse("StressDaySeries must not allocate Canvas on scrub frames", stressChartSrc.contains("Canvas("))
+        val breatheSrc = stripComments(File(locateAppDir(), "src/main/java/com/noop/ui/recovery/BreatheScreen.kt").readText(Charsets.UTF_8))
+        assertFalse("BreatheScreen must use lifecycle-aware collectAsStateWithLifecycle", breatheSrc.contains(".collectAsState("))
+        assertTrue("BreatheScreen must gate realtime HR and pacer ticks on Lifecycle.State.STARTED", breatheSrc.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"))
         assertTrue(
-            "GooseSleepScreen naps LazyColumn key must include index tie-breaker",
-            sleepSrc.contains("key = { idx, nap -> \"nap_\${nap.startTs}_\${nap.endTs}_\$idx\" }"),
+            "SleepNapsPage naps LazyColumn key must be stable",
+            sleepSrc.contains("key = { \"nap_\${it.startTs}_\${it.endTs}\" }"),
         )
         assertTrue(
-            "GooseSleepScreen pendingNapCandidates LazyColumn key must include index tie-breaker",
-            sleepSrc.contains("key = { idx, cand -> \"nap_cand_\${cand.id}_\$idx\" }"),
+            "SleepNapsPage napCandidates LazyColumn key must be stable",
+            sleepSrc.contains("key = { \"nap_cand_\${it.id}\" }"),
         )
         assertTrue(
             "GooseSleepTelemetryDrawer must preserve expanded state across LazyColumn recycling via rememberSaveable",
             sleepSrc.contains("rememberSaveable(provenance.day)"),
         )
 
-        val trendsSrc = stripComments(gooseFile("GooseTrendsHealthScreen.kt"))
-        assertTrue("GooseTrendsHealthScreen must use LazyColumn", trendsSrc.contains("LazyColumn("))
-        assertFalse("GooseTrendsHealthScreen must not use verticalScroll", trendsSrc.contains(".verticalScroll("))
-        assertTrue("GooseTrendsHealthScreen must isolate LiveCardiacMonitorPanel", trendsSrc.contains("private fun LiveCardiacMonitorPanel("))
-        assertTrue("LiveCardiacPulseDot must animate alpha via graphicsLayer", trendsSrc.contains(".graphicsLayer { alpha = alphaState.value }"))
-        assertFalse("GooseEcgScreen must not allocate DateFormat.getDateTimeInstance", trendsSrc.contains("DateFormat.getDateTimeInstance"))
-        assertTrue("GooseTrendsHealthScreen must preserve CHARGE text node", trendsSrc.contains("\"CHARGE\""))
+        val uiDir = File(locateAppDir(), "src/main/java/com/noop/ui")
+        val trendsExplorerSrc = stripComments(File(uiDir, "trends/TrendsExplorerScreen.kt").readText(Charsets.UTF_8))
+        val healthMonitorSrc = stripComments(File(uiDir, "trends/HealthMonitorScreen.kt").readText(Charsets.UTF_8))
+        val ecgArchiveSrc = stripComments(File(uiDir, "device/EcgArchiveScreen.kt").readText(Charsets.UTF_8))
+        assertTrue("TrendsExplorerScreen must use GoosePageShell (LazyColumn)", trendsExplorerSrc.contains("GoosePageShell("))
+        assertFalse("TrendsExplorerScreen must not use verticalScroll", trendsExplorerSrc.contains(".verticalScroll("))
+        assertTrue("HealthMonitorScreen must isolate LiveCardiacMonitorHost", healthMonitorSrc.contains("private fun LiveCardiacMonitorHost("))
+        assertFalse("EcgArchiveScreen must not allocate DateFormat.getDateTimeInstance", ecgArchiveSrc.contains("DateFormat.getDateTimeInstance"))
+        assertTrue("TrendsExplorerScreen metric rows are the shared record row", trendsExplorerSrc.contains("title = r.metric.shortLabel"))
     }
 
     @Test

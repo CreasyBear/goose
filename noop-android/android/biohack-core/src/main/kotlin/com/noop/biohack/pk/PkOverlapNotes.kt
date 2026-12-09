@@ -122,13 +122,17 @@ object PkOverlapNotes {
                     if (o.takenAtEpochSec in g.activeStartEpochSec..g.activeEndEpochSec ||
                         overlap.second > overlap.first
                     ) {
+                        // Bound gastric-emptying overlap to the oral absorption window (~4h post-oral dose), skipping prior-day already-absorbed doses
+                        val oralAbsStart = maxOf(overlap.first, o.takenAtEpochSec)
+                        val oralAbsEnd = minOf(overlap.second, o.takenAtEpochSec + 4L * 3_600L)
+                        if (oralAbsEnd <= oralAbsStart) continue
                         matchedGlp1.add(g.compoundId)
                         matchedOral.add(o.compoundId)
                         matchedGlp1Names.add(shortDisplayName(g.compoundId, g.compoundName))
                         matchedOralNames.add(shortDisplayName(o.compoundId, o.compoundName))
                         if (g.provenanceCitation.isNotBlank()) citations.add(g.provenanceCitation)
-                        minOverlapStart = minOf(minOverlapStart, overlap.first)
-                        maxOverlapEnd = maxOf(maxOverlapEnd, overlap.second)
+                        minOverlapStart = minOf(minOverlapStart, oralAbsStart)
+                        maxOverlapEnd = maxOf(maxOverlapEnd, oralAbsEnd)
                     }
                 }
             }
@@ -273,11 +277,20 @@ object PkOverlapNotes {
             val activeSpan: Pair<Long, Long>? = when (curve) {
                 is PkCurveResult.SystemicMassCurve -> {
                     val threshold = activeThresholdFor(spec, curve.peakCanonical)
+                    val curveStart = curve.points.firstOrNull()?.epochSec ?: 0L
+                    val curveEnd = curve.points.lastOrNull()?.epochSec ?: Long.MAX_VALUE
+                    val sameDayEarliest = compoundDoses
+                        .filter { it.takenAtEpochSec in curveStart..curveEnd }
+                        .minOfOrNull { it.takenAtEpochSec }
+                    val minEpoch = if (sameDayEarliest != null && (spec?.halfLifeHours ?: 0.0) < 24.0) sameDayEarliest else Long.MIN_VALUE
                     val activePts = curve.points.filter {
-                        maxOf(it.centralCanonical, it.centralHighCanonical ?: 0.0) >= threshold
+                        it.epochSec >= minEpoch && maxOf(it.centralCanonical, it.centralHighCanonical ?: 0.0) >= threshold
                     }
                     if (activePts.isNotEmpty()) {
-                        activePts.first().epochSec to activePts.last().epochSec
+                        val startSec = if (sameDayEarliest != null && (spec?.halfLifeHours ?: 0.0) < 24.0) {
+                            minOf(sameDayEarliest, activePts.first().epochSec)
+                        } else activePts.first().epochSec
+                        startSec to activePts.last().epochSec
                     } else null
                 }
                 is PkCurveResult.EthanolBacCurve -> {

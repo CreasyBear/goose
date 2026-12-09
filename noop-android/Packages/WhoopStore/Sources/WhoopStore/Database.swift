@@ -2260,6 +2260,15 @@ extension WhoopStore {
                 ) WITHOUT ROWID;
                 """)
         }
+        // v94-rr-whoop5-sentinel (FIX-1): mark the WHOOP 5/MG 333 / 2,400 ms saturation sentinels already
+        // stored, with the rule `insert` applies to every new batch (`WhoopStore.whoop5RrSentinelFlagSQL`), in the
+        // hot table and in the hours v93 already compacted into `coldHourBlock`. Data only, a MARK like v74, never
+        // a delete. The day-stream fingerprint counts only unmarked beats (hot and cold), so a night holding a
+        // sentinel re-scores on its own. Analysis migration required: no.
+        migrator.registerMigration("v94-rr-whoop5-sentinel") { db in
+            try db.execute(sql: WhoopStore.whoop5RrSentinelMigrationSQL)
+            try WhoopStore.markColdWhoop5RrSentinels(db)
+        }
         return migrator
     }
 }

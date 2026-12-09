@@ -1,5 +1,23 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseRoute
+import com.noop.ui.decodeRoute
+import com.noop.ui.device.formatBriefMinutesClock
+import com.noop.ui.displayName
+import com.noop.ui.encodeRoute
+import com.noop.ui.nutrition.FoodEnergySegment
+import com.noop.ui.today.CoachLanPreset
+import com.noop.ui.today.buildCoachChartTracePoints
+import com.noop.ui.today.buildJournalImpactAskCoachSummary
+import com.noop.ui.today.buildRecoveryAskCoachSummary
+import com.noop.ui.today.canOfferJournalCoachRefinement
+import com.noop.ui.today.formatCoachStatusSubtitle
+import com.noop.ui.today.formatEvidenceSummary
+import com.noop.ui.today.hasProviderKey
+import com.noop.ui.today.isAllowedCustomCoachUrl
+import com.noop.ui.today.isCoachConfigured
+import com.noop.ui.today.parseCoachJournalRefinementJson
 import android.app.Application
 import android.content.Context
 import com.noop.ai.AiKeyStore
@@ -25,6 +43,11 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import com.noop.ui.today.buildLanPresetUrl
+import com.noop.ui.today.buildSleepAskCoachSummary
+import com.noop.ui.today.canOfferContextualAskCoach
+import com.noop.ui.today.isTodayCoachStripVisible
+import com.noop.ui.today.resolveTodayCoachStripDisplay
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
@@ -111,17 +134,17 @@ class GooseCoachUiLogicTest {
 
         val fromNote = resolveTodayCoachStripDisplay(note, "Stored brief", card, unseen = true)
         assertNotNull(fromNote)
-        assertEquals("COACH · MORNING BRIEF", fromNote!!.overline)
+        assertEquals("Coach · Morning brief", fromNote!!.overline)
         assertEquals("Charge 82% — cleared for threshold session", fromNote.headline)
         assertTrue(fromNote.unseen)
 
         val fromBrief = resolveTodayCoachStripDisplay(null, "Readiness 76%\nKeep Zone 2 today", card, unseen = false)
-        assertEquals("COACH · MORNING BRIEF", fromBrief!!.overline)
+        assertEquals("Coach · Morning brief", fromBrief!!.overline)
         assertEquals("Readiness 76%", fromBrief.headline)
         assertFalse(fromBrief.unseen)
 
         val fromCard = resolveTodayCoachStripDisplay(null, null, card, unseen = false)
-        assertEquals("PRIVATE COACH · LOCAL CONTEXT", fromCard!!.overline)
+        assertEquals("Private Coach", fromCard!!.overline)
         assertEquals("HRV up 8% vs 7d baseline", fromCard.headline)
     }
 
@@ -238,11 +261,11 @@ class GooseCoachUiLogicTest {
         assertFalse(canOfferContextualAskCoach(coachEnabled = true, consentGranted = true, configured = true, cardAllowed = false))
 
         assertEquals(
-            "GROUNDED IN 3 SOURCES · BIOMETRICS · SLEEP · JOURNAL",
+            "Grounded in 3 sources · Biometrics · Sleep · Journal",
             formatEvidenceSummary(listOf("Biometrics", "Sleep", "Journal")),
         )
         assertEquals(
-            "GROUNDED IN 1 SOURCE · SLEEP",
+            "Grounded in 1 source · Sleep",
             formatEvidenceSummary(listOf("Sleep")),
         )
 
@@ -271,22 +294,22 @@ class GooseCoachUiLogicTest {
         assertTrue(sleepSummary.contains("Overnight HRV 68 ms"))
 
         val recSummary = buildRecoveryAskCoachSummary("2026-11-28", 74.0, 64.0, 60.0, 52, 54.0, 14.2, 88.0, listOf("HRV: 64 ms (+4 pts)"))
-        assertTrue(recSummary.contains("Charge 74%"))
+        assertTrue(recSummary.contains("Recovery 74%"))
         assertTrue(recSummary.contains("HRV 64 ms (7d 60 ms)"))
 
         val impactSummary = buildJournalImpactAskCoachSummary("Magnesium", "HRV (ms)", 6.4, 2.1, 10.8, 18, 24, 1, true, "observational")
         assertTrue(impactSummary.contains("Effect +6.4"))
         assertTrue(impactSummary.contains("18Y / 24N"))
-        assertTrue(impactSummary.contains("BY-FDR significant"))
+        assertTrue(impactSummary.contains("Statistically clear after multiple-comparison check"))
     }
 
     @Test
     fun gooseRootDoesNotInstantiateCoachViewModelOnLaunch() {
         val candidateDirs = listOf(
-            File("src/main/java/com/noop/ui/goose/GooseRoot.kt"),
-            File("app/src/main/java/com/noop/ui/goose/GooseRoot.kt"),
-            File("android/app/src/main/java/com/noop/ui/goose/GooseRoot.kt"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose/GooseRoot.kt"),
+            File("src/main/java/com/noop/ui/GooseRoot.kt"),
+            File("app/src/main/java/com/noop/ui/GooseRoot.kt"),
+            File("android/app/src/main/java/com/noop/ui/GooseRoot.kt"),
+            File("noop-android/android/app/src/main/java/com/noop/ui/GooseRoot.kt"),
         )
         val rootFile = candidateDirs.firstOrNull { it.isFile }
         assertNotNull("Unable to locate GooseRoot.kt", rootFile)

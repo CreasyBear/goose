@@ -237,4 +237,70 @@ class GooseQuipCompilerTest {
         assertTrue(!sailQuip.text.contains("NaN"))
         assertTrue(!sailQuip.text.contains("2147483647"))
     }
+
+    @Test
+    fun sprintQuipWithoutLiveHeartRateNeverQuotesTheZ4ThresholdAsAReading() {
+        val plan = TwinRenderPlan(
+            state = TwinStateId.Z4_Z5_SPRINT,
+            species = CritterSpeciesId.STARTER_GOOSE,
+            loop = CoreLoopId.Z4_Z5_SPRINT,
+            backdrop = TwinBackdropId.DAY_COVE,
+            framePeriodMs = 0L,
+            sockets = emptyMap(),
+            signalAccent = TwinSignalAccentRole.NONE_COPPER_ONLY,
+            detectedConfounderToFlag = null,
+            hasConfounderStack = false,
+            piezoCueOnTransition = null,
+        )
+        for (voice in TwinVoiceRegister.entries.filter { it != TwinVoiceRegister.COBRA_CHICKEN_100 }) {
+            val disconnected = GooseTwinSignalSnapshot(
+                monotonicElapsedMs = 0L,
+                wallEpochSec = 1_800_000_000L,
+                civilDateIso = "2026-12-07",
+                localMinuteOfDay = 3 * 60 + 17,
+                liveBpm = null,
+                z4ThresholdBpm = 150,
+                voiceRegister = voice,
+            )
+            val quip = GooseQuipCompiler.compile(disconnected, plan)
+            assertTrue("No bpm may be quoted without a live reading ($voice): '${quip.text}'", !Regex("""\d+\s*bpm""", RegexOption.IGNORE_CASE).containsMatchIn(quip.text))
+            assertTrue("Threshold must not masquerade as a reading ($voice): '${quip.text}'", !quip.text.contains("150"))
+
+            val live = GooseQuipCompiler.compile(disconnected.copy(liveBpm = 168), plan)
+            assertTrue("Live bpm must be quoted when streamed ($voice): '${live.text}'", live.text.contains("168"))
+        }
+    }
+
+    @Test
+    fun sprintQuipBelowTheThresholdReportsTheLiveBpmWithoutClaimingZone4() {
+        val plan = TwinRenderPlan(
+            state = TwinStateId.Z4_Z5_SPRINT,
+            species = CritterSpeciesId.STARTER_GOOSE,
+            loop = CoreLoopId.Z4_Z5_SPRINT,
+            backdrop = TwinBackdropId.DAY_COVE,
+            framePeriodMs = 0L,
+            sockets = emptyMap(),
+            signalAccent = TwinSignalAccentRole.NONE_COPPER_ONLY,
+            detectedConfounderToFlag = null,
+            hasConfounderStack = false,
+            piezoCueOnTransition = null,
+        )
+        val z4 = 152
+        for (voice in TwinVoiceRegister.entries.filter { it != TwinVoiceRegister.COBRA_CHICKEN_100 }) {
+            val easing = GooseTwinSignalSnapshot(
+                monotonicElapsedMs = 0L,
+                wallEpochSec = 1_800_000_000L,
+                civilDateIso = "2026-12-07",
+                localMinuteOfDay = 18 * 60,
+                liveBpm = z4 - 5,
+                z4ThresholdBpm = z4,
+                voiceRegister = voice,
+            )
+            val text = GooseQuipCompiler.compile(easing, plan).text
+            assertTrue("Live bpm must be quoted ($voice): '$text'", text.contains("${z4 - 5}"))
+            for (claim in listOf("exceeded", ">=", "Z4+", "Zone 4+", "$z4")) {
+                assertTrue("'$claim' claimed below threshold ($voice): '$text'", !text.contains(claim))
+            }
+        }
+    }
 }

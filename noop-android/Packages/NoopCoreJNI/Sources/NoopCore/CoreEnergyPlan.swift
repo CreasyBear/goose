@@ -127,7 +127,7 @@ enum CoreEnergyPlan {
     /// sessions with their heart-rate fills, the activity shape and today's repair.
     @MainActor
     static func summaries(reader: StoreReader, settings: CoreGoals.Settings, profile: UserProfile, days: Int,
-                          now: Date = Date(), adaptivePrior: Double? = nil) async -> [DailyEnergySummary] {
+                          now: Date = Date(), adaptivePrior: Double? = nil, repairToday: Bool = true) async -> [DailyEnergySummary] {
         let today = StoreReader.localDayKey(now)
         let windowDays = days
         let from = StoreReader.localDayKey(now.addingTimeInterval(-Double(windowDays + 1) * 86_400))
@@ -142,7 +142,9 @@ enum CoreEnergyPlan {
         return await EnergySummaryStoreReads.summaries(reader: reader, days: windowDays, dailyRows: daily,
             workouts: workouts, profile: profile, hrMax: profile.maxHR, calibrationEnabled: settings.energyCalibrationEnabled,
             now: now, shape: shape, adaptivePrior: adaptivePrior) {
-            await CoreGoalEnergy.repairToday(reader: reader, settings: settings, dailyRows: daily, profile: profile, now: now)
+            if repairToday {
+                await CoreGoalEnergy.repairToday(reader: reader, settings: settings, dailyRows: daily, profile: profile, now: now)
+            }
         }
     }
 

@@ -1,8 +1,11 @@
 package com.noop.ui.goose
 
+import com.noop.ui.nutrition.*
+
 import com.noop.biohack.MealTimingClass
 import com.noop.core.CoreBody
 import com.noop.core.CoreDietPlan
+import com.noop.core.CoreEnergyDetail
 import com.noop.core.CoreEnergyPlan
 import com.noop.core.CoreFood
 import com.noop.data.SleepSession
@@ -138,10 +141,10 @@ class GooseFoodEnergyModelsTest {
             zone = zone,
         )
         assertNotNull(optimal)
-        assertEquals("LAST MEAL 19:10 · 3.8h PRE-BED", optimal!!.lastMealLine)
+        assertEquals("LAST MEAL 7:10\u00A0PM · 3.8h PRE-BED", optimal!!.lastMealLine)
         assertEquals("OPTIMAL FAST", optimal.statusLabel)
         assertEquals(MealTimingClass.OPTIMAL_FASTED, optimal.classification)
-        assertEquals("NOCTURNAL RHR NADIR 2.9h POST-ONSET (EARLY)", optimal.nadirLine)
+        assertEquals("OVERNIGHT LOWEST RHR 2.9h POST-ONSET (EARLY)", optimal.nadirLine)
         assertEquals(false, optimal.nadirDelayed)
 
         val lateDelayed = GooseFoodEnergyModels.formatMealTimingNadirReadout(
@@ -151,15 +154,15 @@ class GooseFoodEnergyModelsTest {
             zone = zone,
         )
         assertNotNull(lateDelayed)
-        assertEquals("LAST MEAL 21:45 · 1.3h PRE-BED", lateDelayed!!.lastMealLine)
+        assertEquals("LAST MEAL 9:45\u00A0PM · 1.3h PRE-BED", lateDelayed!!.lastMealLine)
         assertEquals("LATE MEAL", lateDelayed.statusLabel)
         assertEquals(MealTimingClass.LATE_MEAL, lateDelayed.classification)
-        assertEquals("NOCTURNAL RHR NADIR 4.9h POST-ONSET (DELAYED · CONFOUNDER)", lateDelayed.nadirLine)
+        assertEquals("OVERNIGHT LOWEST RHR 4.9h POST-ONSET (DELAYED · OTHER FACTORS)", lateDelayed.nadirLine)
         assertEquals(true, lateDelayed.nadirDelayed)
 
         val midNight = GooseFoodEnergyModels.formatNocturnalNadirLine(4.2)
         assertNotNull(midNight)
-        assertEquals("NOCTURNAL RHR NADIR 4.2h POST-ONSET (MID-NIGHT)", midNight!!.first)
+        assertEquals("OVERNIGHT LOWEST RHR 4.2h POST-ONSET (MID-NIGHT)", midNight!!.first)
         assertFalse(midNight.second)
     }
 
@@ -285,7 +288,7 @@ class GooseFoodEnergyModelsTest {
             otherKcal = null,
             otherSource = null,
             meals = listOf(
-                NutritionMealRow("dinner", "DINNER", 1_763_665_800L, "19:10", 680.0, 52.0, "Salmon", 1),
+                NutritionMealEntry("dinner", "DINNER", 1_763_665_800L, "19:10", 680.0, 52.0, "Salmon", 1),
             ),
             latestMealEpochSec = 1_763_665_800L,
         )
@@ -427,7 +430,7 @@ class GooseFoodEnergyModelsTest {
             fatG = -5.0,
             otherKcal = null,
             otherSource = null,
-            meals = listOf(NutritionMealRow("lunch", "LUNCH", 1_763_640_000L, "12:00", 1_200.0, 0.0, "Bowl", 1)),
+            meals = listOf(NutritionMealEntry("lunch", "LUNCH", 1_763_640_000L, "12:00", 1_200.0, 0.0, "Bowl", 1)),
             latestMealEpochSec = 1_763_640_000L,
         )
         val safeLine = formatFoodEnergySummaryLine(summary = nonFiniteSummary, targetKcal = 2_000.0)
@@ -557,5 +560,63 @@ class GooseFoodEnergyModelsTest {
                 hasUnifiedDayProfile = false,
             ),
         )
+    }
+
+    @Test
+    fun energyBalanceSeriesBuildersStepFromMealsAndAccumulateMonotonicBurn() {
+        val dayKey = "2026-12-07"
+        val zone = ZoneOffset.UTC
+        val day = LocalDate.parse(dayKey)
+        fun mealAt(hour: Int, minute: Int, kcal: Double, id: String) = CoreFood.Meal(
+            kind = "meal",
+            start = day.atTime(hour, minute).atZone(zone).toEpochSecond(),
+            entries = listOf(
+                CoreFood.Entry(
+                    id = id,
+                    loggedAt = day.atTime(hour, minute).atZone(zone).toEpochSecond(),
+                    day = dayKey,
+                    meal = "meal",
+                    foodId = null,
+                    name = id,
+                    brand = null,
+                    grams = null,
+                    portionLabel = null,
+                    totals = mapOf("energy_kcal" to kcal),
+                    per100g = null,
+                    origin = "manual",
+                    healthId = null,
+                ),
+            ),
+            totals = mapOf("energy_kcal" to kcal),
+        )
+
+        val intakeSeries = buildEnergyIntakeSeries(
+            meals = listOf(mealAt(8, 30, 500.0, "b"), mealAt(13, 0, 750.0, "l")),
+            dayKey = dayKey,
+            zone = zone,
+            totalIntakeKcal = 1250f,
+        )
+        assertEquals(0f, intakeSeries.first().first, 1e-4f)
+        assertEquals(0f, intakeSeries.first().second, 1e-4f)
+        assertEquals(1f, intakeSeries.last().first, 1e-4f)
+        assertEquals(1250f, intakeSeries.last().second, 1e-2f)
+        assertTrue(intakeSeries.zipWithNext().all { (a, b) -> a.first <= b.first && a.second <= b.second })
+
+        val burnPoints = listOf(
+            CoreEnergyDetail.Point(start = 0.0, duration = 6.0 * 3600.0, kcalPerMinute = 1.0),
+            CoreEnergyDetail.Point(start = 6.0 * 3600.0, duration = 6.0 * 3600.0, kcalPerMinute = 1.5),
+            CoreEnergyDetail.Point(start = 12.0 * 3600.0, duration = 11.0 * 3600.0, kcalPerMinute = 2.0),
+        )
+        val burnSeries = buildEnergyBurnSeries(
+            points = burnPoints,
+            dayKey = dayKey,
+            zone = zone,
+            targetTotalBurnKcal = 2220f,
+        )
+        assertEquals(0f, burnSeries.first().first, 1e-4f)
+        assertEquals(360f, burnSeries.first().second, 1f)
+        assertEquals(1f, burnSeries.last().first, 1e-4f)
+        assertEquals(2220f, burnSeries.last().second, 1f)
+        assertTrue(burnSeries.zipWithNext().all { (a, b) -> a.first <= b.first && a.second <= b.second })
     }
 }

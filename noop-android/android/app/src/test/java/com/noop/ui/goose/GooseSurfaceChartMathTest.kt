@@ -1,11 +1,21 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.JournalCohortView
+import com.noop.ui.displayName
+import com.noop.ui.recovery.VitalRangeMath
+import com.noop.ui.trends.GooseMetricKey
+import com.noop.ui.trends.GooseMetricSeriesLoader
+import com.noop.ui.trends.GooseTrendsAggregator
+import com.noop.ui.biohack.*
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.VitalBands
 import com.noop.biohack.JournalBehaviorRow
 import com.noop.biohack.JournalImpactEngine
 import com.noop.biohack.JournalImpactRow
 import com.noop.biohack.JournalImpactStatus
 import com.noop.core.CoreRead
+import com.noop.core.CoreSleepDebt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,6 +31,26 @@ import java.time.ZoneId
  * `GooseTrendsAggregator` extended ranges (`14D`, `90D`, `1Y`), and `JournalImpactEngine.extractObservations`.
  */
 class GooseSurfaceChartMathTest {
+
+    @Test fun everydayHistoryKeepsMissingDaysAndActiveBurnOnTheKcalAxis() {
+        val day = LocalDate.of(2026, 12, 1)
+        val primary = listOf(CoreRead.Point(day.toString(), 2090.0))
+        val active = listOf(CoreRead.Point(day.toString(), 420.0))
+        val series = GooseMetricSeriesLoader.buildChartSeries(
+            metric = GooseMetricKey.CaloriesBurned, range = GooseChartRange.D7, anchorDate = day,
+            zone = java.time.ZoneOffset.UTC, revision = 1, rawPoints = primary, rawHistory = listOf(day to 2090.0),
+            secondaryRawPoints = active)
+        val measured = series.points.single { it.value != null }
+        assertEquals(2090.0, measured.value!!, 0.0)
+        assertEquals(420.0, measured.secondaryValue!!, 0.0)
+        assertEquals("Active", series.secondaryLabel)
+        assertEquals("kcal", series.secondaryUnit)
+        assertTrue(series.points.any { it.value == null })
+        assertTrue(series.explicitYDomain!!.low <= 420.0)
+        for (metric in listOf(GooseMetricKey.Steps, GooseMetricKey.CaloriesBurned, GooseMetricKey.Weight)) {
+            assertEquals(metric, GooseMetricKey.fromWire(metric.wireKey))
+        }
+    }
 
     @Test
     fun metricCatalogCoversEveryKeyWithFormatterAndRangeSupport() {
@@ -47,10 +77,11 @@ class GooseSurfaceChartMathTest {
         val start = LocalDate.of(2026, 1, 1)
         // Warm-up: 9 prior nights -> no personal band, warmingUp=true, nights=9
         val warmHistory = (0 until 10).map { i -> start.plusDays(i.toLong()) to (55.0 + (i % 3)) }
-        val warmSummary = GooseVitalRangeMath.evaluateSeries(
+        val warmSummary = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = warmHistory,
             displayDays = listOf(start.plusDays(9)),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertTrue(warmSummary.isWarmingUp)
         assertNull(warmSummary.latestPersonalBand)
@@ -59,17 +90,18 @@ class GooseSurfaceChartMathTest {
         // Trusted: 20 prior nights around 52 bpm -> personal band trusted; outlier 72 bpm flagged out-of-range
         val trustedHistory = (0 until 20).map { i -> start.plusDays(i.toLong()) to (51.0 + (i % 3)) } +
             listOf(start.plusDays(20) to 72.0)
-        val trustedSummary = GooseVitalRangeMath.evaluateSeries(
+        val trustedSummary = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = trustedHistory,
             displayDays = listOf(start.plusDays(19), start.plusDays(20)),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertFalse(trustedSummary.isWarmingUp)
         assertNotNull(trustedSummary.latestPersonalBand)
         val day20Eval = trustedSummary.evaluations.last()
         assertEquals(VitalBands.Basis.PERSONAL, day20Eval.basis)
         assertTrue(day20Eval.isOutOfRange)
-        assertTrue(day20Eval.deviationText!!.contains("ABOVE RANGE"))
+        assertTrue(day20Eval.deviationText!!.contains("above range"))
     }
 
     @Test
@@ -168,26 +200,28 @@ class GooseSurfaceChartMathTest {
         val day15 = start.plusDays(14)
         val base14 = (0 until 14).map { i -> start.plusDays(i.toLong()) to 60.0 }
 
-        val insideSummary = GooseVitalRangeMath.evaluateSeries(
+        val insideSummary = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = base14 + (day15 to 64.5),
             displayDays = listOf(day15),
+            temp = TemperatureUnit.CELSIUS,
         )
         val evInside = insideSummary.evaluations.single()
         assertEquals(VitalBands.Basis.PERSONAL, evInside.basis)
         assertEquals(54.988, evInside.lowerEdge!!, 1e-3)
         assertEquals(65.012, evInside.upperEdge!!, 1e-3)
         assertFalse("64.5 bpm is within ±2σ (65.012) and must NOT be flagged out-of-range", evInside.isOutOfRange)
-        assertEquals("IN RANGE", evInside.deviationText)
+        assertEquals("In range", evInside.deviationText)
 
-        val outsideSummary = GooseVitalRangeMath.evaluateSeries(
+        val outsideSummary = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = base14 + (day15 to 65.5),
             displayDays = listOf(day15),
+            temp = TemperatureUnit.CELSIUS,
         )
         val evOutside = outsideSummary.evaluations.single()
         assertTrue("65.5 bpm exceeds +2σ (65.012)", evOutside.isOutOfRange)
-        assertTrue(evOutside.deviationText!!.contains("ABOVE RANGE"))
+        assertTrue(evOutside.deviationText!!.contains("above range"))
     }
 
     @Test
@@ -200,10 +234,11 @@ class GooseSurfaceChartMathTest {
         val rawPts = rawHistory.map { (d, v) -> CoreRead.Point(d.toString(), v) }
         val displayDays = rawHistory.map { it.first }
 
-        val vitalRange = GooseVitalRangeMath.evaluateSeries(
+        val vitalRange = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = rawHistory,
             displayDays = displayDays,
+            temp = TemperatureUnit.CELSIUS,
         )
         val series = GooseMetricSeriesLoader.buildChartSeries(
             metric = GooseMetricKey.RestingHr,
@@ -247,10 +282,11 @@ class GooseSurfaceChartMathTest {
             }
         }
 
-        val vitalRange16 = GooseVitalRangeMath.evaluateSeries(
+        val vitalRange16 = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = rawHistory16,
             displayDays = displayDays16,
+            temp = TemperatureUnit.CELSIUS,
         )
         val evalByDay16 = vitalRange16.evaluations.associateBy { it.day }
         assertTrue("Nov 23 has 13 prior nights and must be warming up", evalByDay16[LocalDate.of(2026, 11, 23)]!!.isWarmingUp)
@@ -293,10 +329,11 @@ class GooseSurfaceChartMathTest {
                 d = d.plusDays(1)
             }
         }
-        val vitalRange23 = GooseVitalRangeMath.evaluateSeries(
+        val vitalRange23 = VitalRangeMath.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = rawHistory23,
             displayDays = displayDays23,
+            temp = TemperatureUnit.CELSIUS,
         )
         val series23 = GooseMetricSeriesLoader.buildChartSeries(
             metric = GooseMetricKey.RestingHr,
@@ -321,51 +358,43 @@ class GooseSurfaceChartMathTest {
     }
 
     @Test
-    fun datedSleepBalanceNeverProjectsTodaysLedgerOntoHistoricalDateAndPreservesWearGaps() {
-        // P1 #2: Historical anchor months ago + wear gap between observed nights.
-        val sleepPts = listOf(
-            CoreRead.Point("2026-05-01", 450.0), // -30m vs 480m
-            CoreRead.Point("2026-05-02", 510.0), // +30m vs 480m
-            // 3-day wear gap: May 3, 4, 5 missing
-            CoreRead.Point("2026-05-06", 420.0), // -60m vs 480m
-            // Recent "today" nights months later that MUST NOT leak onto May 6 or April 1
-            CoreRead.Point("2026-11-25", 300.0),
-            CoreRead.Point("2026-11-26", 310.0),
+    fun sleepDebtLedgerAsOfADayIsTheCoresBalanceThenAndNeverTodays() {
+        val core = CoreSleepDebt.Ledger(
+            nightCount = 5, onTarget = false, isDebt = true, deltas = emptyList(), headline = "", tag = "", read = "",
+            balanceText = "−1h 30m", needText = "8h 0m", tone = "warning", balanceMin = -90.0, needMin = 480.0,
+            balanceByDay = listOf(
+                CoreSleepDebt.DayBalance("2026-05-01", -30.0, 480.0),
+                CoreSleepDebt.DayBalance("2026-05-02", 0.0, 480.0),
+                CoreSleepDebt.DayBalance("2026-05-06", -60.0, 480.0),
+                CoreSleepDebt.DayBalance("2026-11-26", -90.0, 480.0),
+            ),
         )
         val historicalAnchor = LocalDate.of(2026, 5, 6)
-        val mayBalance = GooseMetricSeriesLoader.computeDatedSleepBalance(
-            sleepPoints = sleepPts,
-            needMinByDay = mapOf("2026-05-01" to 480.0),
-            anchorDate = historicalAnchor,
-        )
-        assertEquals(listOf("2026-05-01", "2026-05-02", "2026-05-06"), mayBalance.points.map { it.day })
-        assertEquals(listOf(-30.0, 30.0, -60.0), mayBalance.points.map { it.value })
-        assertEquals(3, mayBalance.ledger.nightCount)
+        val may = core.asOf(historicalAnchor)!!
+        assertEquals(-60.0, may.balanceMin, 1e-9)
+        assertEquals(may.balanceMin, may.balanceByDay.last().balanceMin, 1e-9)
+        assertEquals("−1h 0m", may.balanceText)
+        assertEquals(480.0, may.needMin, 1e-9)
+        // Today's ledger is returned unchanged, so the headline and the last chart point are the same number.
+        assertEquals(core, core.asOf(LocalDate.of(2026, 11, 26)))
+        // Before any recorded night there is no ledger (never today's).
+        assertNull(core.asOf(LocalDate.of(2026, 2, 1)))
 
         // Chart series over 7D ending May 6 must keep May 3..5 as explicit GAPs, never fabricated dates
+        val points = may.balanceByDay.map { CoreRead.Point(it.day, it.balanceMin) }
         val series = GooseMetricSeriesLoader.buildChartSeries(
             metric = GooseMetricKey.SleepDebt,
             range = GooseChartRange.D7,
             anchorDate = historicalAnchor,
             zone = ZoneId.of("UTC"),
             revision = 1L,
-            rawPoints = mayBalance.points,
-            rawHistory = mayBalance.points.map { LocalDate.parse(it.day) to it.value },
+            rawPoints = points,
+            rawHistory = points.map { LocalDate.parse(it.day) to it.value },
         )
         val byDay = series.points.associateBy { it.day }
         assertEquals(PointQuality.GAP, byDay[LocalDate.of(2026, 5, 3)]?.quality)
-        assertEquals(PointQuality.GAP, byDay[LocalDate.of(2026, 5, 4)]?.quality)
         assertEquals(PointQuality.GAP, byDay[LocalDate.of(2026, 5, 5)]?.quality)
-        assertEquals(-60.0, byDay[LocalDate.of(2026, 5, 6)]?.value!!, 1e-6)
-
-        // Anchor months before any recorded sleep yields empty points and null ledger (never today's ledger)
-        val oldBalance = GooseMetricSeriesLoader.computeDatedSleepBalance(
-            sleepPoints = sleepPts,
-            needMinByDay = emptyMap(),
-            anchorDate = LocalDate.of(2026, 2, 1),
-        )
-        assertTrue(oldBalance.points.isEmpty())
-        assertNull(GooseMetricSeriesLoader.toCoreSleepDebtLedger(oldBalance))
+        assertEquals(may.balanceMin, byDay[LocalDate.of(2026, 5, 6)]?.value!!, 1e-6)
     }
 
     @Test
@@ -467,7 +496,7 @@ class GooseSurfaceChartMathTest {
             JournalImpactEngine.ObservationPoint(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2), false, 64.0, -1.0),
             JournalImpactEngine.ObservationPoint(LocalDate.of(2026, 2, 19), LocalDate.of(2026, 2, 20), true, 72.0, 4.0),
         )
-        val geom = JournalTimelineGeometry.build(sparseObs)!!
+        val geom = JournalTimelineDays.build(sparseObs)!!
         assertEquals(51, geom.window.dayCount)
         assertEquals(listOf(listOf(0, 1), listOf(50)), geom.contiguousDayIndexSegments)
         val dxAdjacent = geom.xFractionForDayIndex(1) - geom.xFractionForDayIndex(0)

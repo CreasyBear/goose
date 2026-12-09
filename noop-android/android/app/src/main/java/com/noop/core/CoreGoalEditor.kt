@@ -70,7 +70,7 @@ object CoreGoalEditor {
             opt("kindNote"), o.optBoolean("quantified"), o.optString("placeholder"),
             o.optBoolean("rangeIsUsable", true), o.optBoolean("canSave"),
             opt("warning"), o.optBoolean("veryAggressive"), o.optBoolean("needsReason"), opt("volumeWarning"),
-            opt("limit"), opt("replaceId"), o.optBoolean("hasRoom", true), opt("limitText"),
+            opt("limit"), opt("replaceId"), o.optBoolean("hasRoom", false), opt("limitText"),
             o.optBoolean("saved"), l.keys().asSequence().associateWith { l.getString(it) },
         )
     }

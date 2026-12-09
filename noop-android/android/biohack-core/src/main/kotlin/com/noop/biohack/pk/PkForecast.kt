@@ -1,7 +1,9 @@
 package com.noop.biohack.pk
 
+import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneOffset
+import java.time.ZoneId
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
@@ -110,19 +112,23 @@ object PkForecast {
         val confirmedHistory = confirmedDoses.filter { it.takenAtEpochSec <= asOfEpochSec }
         val plannedFuture = generatePlannedDoses(schedule, asOfEpochSec, horizonDays)
         val combined = confirmedHistory + plannedFuture
-        val resolved = combined.mapNotNull { PkSolver.resolveDoseKinetics(compound, it, mealEpochsSec) }
+        val sortedMeals = PkSolver.sortMealEpochs(mealEpochsSec)
+        val resolved = combined.mapNotNull { PkSolver.resolveDoseKinetics(compound, it, sortedMeals) }
 
         val endEpochSec = asOfEpochSec + horizonDays.toLong() * 86_400L
-        val points = mutableListOf<PkSamplePoint>()
+        val sampleTimes = ArrayList<Long>()
         var t = asOfEpochSec
         while (t <= endEpochSec) {
-            val (central, total) = PkSolver.evaluateSuperpositionAt(resolved, t)
-            points.add(PkSamplePoint(t, central, total, isProjected = true))
+            sampleTimes.add(t)
             t += stepSec
         }
-        if (points.lastOrNull()?.epochSec != endEpochSec) {
-            val (central, total) = PkSolver.evaluateSuperpositionAt(resolved, endEpochSec)
-            points.add(PkSamplePoint(endEpochSec, central, total, isProjected = true))
+        if (sampleTimes.lastOrNull() != endEpochSec) {
+            sampleTimes.add(endEpochSec)
+        }
+        val tsArr = sampleTimes.toLongArray()
+        val (centralArr, totalArr) = PkSolver.evaluateSuperpositionSeries(resolved, tsArr)
+        val points = List(tsArr.size) { idx ->
+            PkSamplePoint(tsArr[idx], centralArr[idx], totalArr[idx], isProjected = true)
         }
 
         return PkForecastTail(
@@ -232,6 +238,7 @@ object PkForecast {
         windowEndDayIso: String,
         mealEpochsSec: List<Long> = emptyList(),
         titrationMarkersByDay: Map<String, String> = emptyMap(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ): PkBiometricOverlaySummary {
         for (dose in confirmedDoses) {
             if (!dose.doseUnknown) {
@@ -255,18 +262,29 @@ object PkForecast {
             )
         }
 
-        val resolved = confirmedDoses.mapNotNull { PkSolver.resolveDoseKinetics(compound, it, mealEpochsSec) }
+        val sortedMeals = PkSolver.sortMealEpochs(mealEpochsSec)
+        val resolved = confirmedDoses.mapNotNull { PkSolver.resolveDoseKinetics(compound, it, sortedMeals) }
         val firstDoseDay = confirmedDoses
             .filter { !it.doseUnknown && it.quantity.toCanonical() > 0.0 }
-            .minOfOrNull { java.time.Instant.ofEpochSecond(it.takenAtEpochSec).atZone(ZoneOffset.UTC).toLocalDate() }
+            .minOfOrNull { Instant.ofEpochSecond(it.takenAtEpochSec).atZone(it.captureZoneOr(zone)).toLocalDate() }
 
-        // Detect automatic dose step-up markers from confirmed dose history if caller didn't override.
+        // Detect automatic dose step-up markers strictly from scheduled or multi-week titration compounds
+        // (never from unscheduled acute fluctuations on short-half-life compounds).
         val autoStepMarkers = mutableMapOf<String, String>()
+        val isTitrationEligibleCompound =
+            (compound.halfLifeHours ?: 0.0) > 24.0 || compound.titrationCadence.isNotEmpty()
+        val titrationDoses = confirmedDoses
+            .filter { d ->
+                !d.doseUnknown &&
+                    d.quantity.toCanonical() > 0.0 &&
+                    (d.scheduleId != null || isTitrationEligibleCompound)
+            }
+            .sortedBy { it.takenAtEpochSec }
         var lastDoseCanonical: Double? = null
-        for (d in confirmedDoses.filter { !it.doseUnknown && it.quantity.toCanonical() > 0.0 }.sortedBy { it.takenAtEpochSec }) {
+        for (d in titrationDoses) {
             val c = d.quantity.toCanonical()
-            if (lastDoseCanonical != null && kotlin.math.abs(c - lastDoseCanonical) > 1e-6) {
-                val dayIso = java.time.Instant.ofEpochSecond(d.takenAtEpochSec).atZone(ZoneOffset.UTC).toLocalDate().toString()
+            if (lastDoseCanonical != null && abs(c - lastDoseCanonical) > 1e-6) {
+                val dayIso = Instant.ofEpochSecond(d.takenAtEpochSec).atZone(d.captureZoneOr(zone)).toLocalDate().toString()
                 val prevFormatted = DoseQuantity(
                     amount = lastDoseCanonical / d.quantity.unit.toCanonicalFactor,
                     unit = d.quantity.unit,
@@ -276,30 +294,61 @@ object PkForecast {
             lastDoseCanonical = c
         }
 
-        val dayPoints = mutableListOf<PkBiometricDayPoint>()
+        val numDays = (endDay.toEpochDay() - startDay.toEpochDay() + 1L).toInt()
+        val stepSec = 4L * 3_600L
+        val epochList = ArrayList<Long>(numDays * 7 + 1)
+        val dayStartIndices = IntArray(numDays)
+        val dayEndIndices = IntArray(numDays)
+        val dayDurationsSec = DoubleArray(numDays)
+
+        // Anchor each local day [dayStart, dayEnd) cleanly across DST spring-forward (23h) and fall-back (25h)
+        // boundaries while keeping sample epochs strictly non-decreasing.
+        epochList.add(startDay.atStartOfDay(zone).toEpochSecond())
+        var buildDay = startDay
+        for (d in 0 until numDays) {
+            val dayStartEpoch = epochList.last()
+            val nextDay = buildDay.plusDays(1)
+            val dayEndEpoch = maxOf(dayStartEpoch, nextDay.atStartOfDay(zone).toEpochSecond())
+            dayStartIndices[d] = epochList.size - 1
+            var sampleEpoch = dayStartEpoch + stepSec
+            while (sampleEpoch < dayEndEpoch) {
+                epochList.add(sampleEpoch)
+                sampleEpoch += stepSec
+            }
+            if (dayEndEpoch > epochList.last()) {
+                epochList.add(dayEndEpoch)
+            }
+            dayEndIndices[d] = epochList.size - 1
+            dayDurationsSec[d] = (dayEndEpoch - dayStartEpoch).coerceAtLeast(1L).toDouble()
+            buildDay = nextDay
+        }
+
+        val gridEpochs = epochList.toLongArray()
+        val gridCentral = PkSolver.evaluateSuperpositionSeries(resolved, gridEpochs).first
+
+        val dayPoints = ArrayList<PkBiometricDayPoint>(numDays)
         var day = startDay
-        while (!day.isAfter(endDay)) {
-            val dayStartSec = day.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
-            // Sample every 4 hours across the day (7 points: 00, 04, 08, 12, 16, 20, 24h)
-            // using trapezoidal weights (0.5 on midnight endpoints, 1.0 interior) over 6 intervals.
-            var weightedSumCentral = 0.0
-            var peakCentral = 0.0
-            var troughCentral = Double.POSITIVE_INFINITY
-            val intervals = 6
-            for (k in 0..intervals) {
-                val ts = dayStartSec + k * 4L * 3_600L
-                val c = PkSolver.evaluateSuperpositionAt(resolved, ts).first
-                val weight = if (k == 0 || k == intervals) 0.5 else 1.0
-                weightedSumCentral += weight * c
-                if (c > peakCentral) peakCentral = c
-                if (c < troughCentral) troughCentral = c
+        for (dayIdx in 0 until numDays) {
+            val sIdx = dayStartIndices[dayIdx]
+            val eIdx = dayEndIndices[dayIdx]
+            val dayDurationSec = dayDurationsSec[dayIdx]
+            var weightedArea = 0.0
+            var peakCentral = gridCentral[sIdx]
+            var troughCentral = gridCentral[sIdx]
+            for (k in sIdx until eIdx) {
+                val c0 = gridCentral[k]
+                val c1 = gridCentral[k + 1]
+                val dt = (gridEpochs[k + 1] - gridEpochs[k]).toDouble()
+                weightedArea += 0.5 * (c0 + c1) * dt
+                if (c1 > peakCentral) peakCentral = c1
+                if (c1 < troughCentral) troughCentral = c1
             }
             if (!troughCentral.isFinite()) troughCentral = 0.0
             val iso = day.toString()
             dayPoints.add(
                 PkBiometricDayPoint(
                     dayIso = iso,
-                    pkMeanCanonical = weightedSumCentral / intervals,
+                    pkMeanCanonical = weightedArea / dayDurationSec,
                     pkPeakCanonical = peakCentral,
                     pkTroughCanonical = troughCentral,
                     restingHrBpm = dailyRhrBpm[iso],
@@ -311,7 +360,8 @@ object PkForecast {
         }
 
         val preStartDays = if (firstDoseDay != null) {
-            dayPoints.filter { LocalDate.parse(it.dayIso).isBefore(firstDoseDay) }
+            val firstIso = firstDoseDay.toString()
+            dayPoints.filter { it.dayIso < firstIso }
         } else {
             emptyList()
         }

@@ -366,7 +366,7 @@ class WarmReplayAndInvalidationCacheTest {
         assertTrue(threadAInNative.await(5, TimeUnit.SECONDS))
 
         threadB.start()
-        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
         while (threadB.state != Thread.State.BLOCKED && System.nanoTime() < deadlineNs) {
             Thread.sleep(2)
         }
@@ -515,6 +515,38 @@ class WarmReplayAndInvalidationCacheTest {
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    @Test
+    fun logicalTodayRefreshesAfterMidnightBeforeTheRollover() {
+        // 02:30 on 15 Jan: the calendar date is the 15th, the logical day (rolls at 04:00) is still the 14th.
+        val cache = CoreReadCache(maxEntries = 16, maxApproxBytes = 64 * 1024L)
+        val nowMs = AtomicLong(1_768_444_200_000L) // 2026-01-15T02:30:00Z
+        CoreReadCache.resetProvidersForTest()
+        CoreReadCache.revisionProvider = { 42L }
+        CoreReadCache.zoneProvider = { "UTC" }
+        CoreReadCache.dayBoundaryProvider = { "2026-01-15" }
+        CoreReadCache.clockMillisProvider = { nowMs.get() }
+
+        var effort = 10.0
+        val loads = AtomicInteger(0)
+        fun read(day: String): CoreRead.Day? = CoreRead.dayCached(day, cache) {
+            loads.incrementAndGet()
+            CoreRead.Day(
+                day = day, charge = null, effort = effort, rest = null, sleepMinutes = 420.0, deepMinutes = null,
+                remMinutes = null, lightMinutes = null, efficiency = null, restingHr = null, hrv = null,
+                respRate = null, spo2 = null, skinTempDev = null, steps = null, sleepSettled = true,
+            )
+        }
+
+        assertEquals(10.0, read("2026-01-14")?.effort)
+        effort = 11.0
+        nowMs.addAndGet(CoreRead.TIME_SENSITIVE_DAY_TTL_MS + 1)
+        assertEquals("the logical today (the 14th) expires on the 60 s rule like the series", 11.0, read("2026-01-14")?.effort)
+        assertEquals(2, loads.get())
+        assertTrue(CoreRead.includesLogicalToday("2026-01-14"))
+        assertTrue(CoreRead.includesLogicalToday("2026-01-15"))
+        assertFalse(CoreRead.includesLogicalToday("2026-01-12"))
     }
 
     @Test

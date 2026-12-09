@@ -12,8 +12,9 @@ public enum FoodLog {
         case breakfast, lunch, dinner, snack
 
         /// The meal a time of day usually is, when the wearer did not pick one.
-        public static func around(_ date: Date, calendar: Calendar = .current) -> MealKind {
-            let parts = calendar.dateComponents([.hour, .minute], from: date)
+        public static func around(_ date: Date, calendar: Calendar? = nil) -> MealKind {
+            // The offset in force at `date`, so a meal from before a daylight-saving change keeps its hour.
+            let parts = (calendar ?? HostTimeZone.calendar(at: date)).dateComponents([.hour, .minute], from: date)
             let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
             switch minutes {
             case 4 * 60..<(10 * 60 + 30): return .breakfast
@@ -43,7 +44,7 @@ public enum FoodLog {
     /// How far apart two entries can be and still be one meal.
     public static let mealGap: TimeInterval = 45 * 60
 
-    public static func meals(_ entries: [FoodLogEntry], calendar: Calendar = .current) -> [Meal] {
+    public static func meals(_ entries: [FoodLogEntry], calendar: Calendar? = nil) -> [Meal] {
         var meals: [Meal] = []
         for entry in entries.sorted(by: { ($0.loggedAt, $0.createdAt, $0.id) < ($1.loggedAt, $1.createdAt, $1.id) }) {
             let date = Date(timeIntervalSince1970: TimeInterval(entry.loggedAt))
@@ -71,7 +72,11 @@ public enum FoodLog {
     }
 
     public static func day(store: WhoopStore, catalog: FoodCatalog = .shared, _ day: String) async -> DaySummary {
-        let entries = await named((try? await store.foodLogEntries(from: day, to: day)) ?? [], catalog: catalog)
+        await daySummary(day, entries: (try? await store.foodLogEntries(from: day, to: day)) ?? [], catalog: catalog)
+    }
+
+    public static func daySummary(_ day: String, entries: [FoodLogEntry], catalog: FoodCatalog = .shared) async -> DaySummary {
+        let entries = await named(entries, catalog: catalog)
         return DaySummary(day: day, entries: entries, meals: meals(entries),
                           totals: .sum(entries.map { NutrientAmounts(stored: $0.totals) }))
     }
@@ -196,17 +201,20 @@ public enum FoodLog {
     }
 
     /// Copies of entries on other days at the same time of day, as new entries without Health records.
-    public static func copies(of entries: [FoodLogEntry], toDays days: [String], calendar: Calendar = .current,
+    public static func copies(of entries: [FoodLogEntry], toDays days: [String], calendar: Calendar? = nil,
                               now: Date = Date()) -> [FoodLogEntry] {
         let stamp = Int(now.timeIntervalSince1970)
         var out: [FoodLogEntry] = []
         for day in days {
-            guard let start = WeightSeries.date(forDay: day) else { continue }
+            // Each end reads its own offset: the source at its day, the target at its day.
+            let targetCal = calendar ?? HostTimeZone.calendar(at: HostTimeZone.utcMidnightEpoch(forDayKey: day)
+                .map { Date(timeIntervalSince1970: TimeInterval($0 + 43_200)) } ?? now)
+            guard let start = HostTimeZone.noon(forDayKey: day, calendar: targetCal) else { continue }
             for entry in entries {
                 let eaten = Date(timeIntervalSince1970: TimeInterval(entry.loggedAt))
-                let time = calendar.dateComponents([.hour, .minute, .second], from: eaten)
-                guard let at = calendar.date(bySettingHour: time.hour ?? 12, minute: time.minute ?? 0,
-                                             second: time.second ?? 0, of: start) else { continue }
+                let time = (calendar ?? HostTimeZone.calendar(at: eaten)).dateComponents([.hour, .minute, .second], from: eaten)
+                guard let at = targetCal.date(bySettingHour: time.hour ?? 12, minute: time.minute ?? 0,
+                                              second: time.second ?? 0, of: start) else { continue }
                 var copy = entry
                 copy.id = UUID().uuidString
                 copy.loggedAt = Int(at.timeIntervalSince1970)

@@ -23,6 +23,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.response.ChangesResponse
@@ -381,6 +382,8 @@ object HealthConnectImporter {
             .orEmpty()
 
     private const val PERMISSION_SIGNATURE_KEY = "noop.hc.permissionSignature"
+    private const val HEIGHT_APPLIED_KEY = "noop.hc.heightAppliedCm"
+    private const val HEIGHT_ASKED_KEY = "noop.hc.heightAsked"
     private const val TYPE_SELECTION_KEY = "noop.hc.importTypes"
     private const val ROUTES_CONSENT_KEY = "noop.hc.routesAwaitingConsent"
     // The older per-group selection (#645), read once to carry a choice over; never written any more.
@@ -388,6 +391,75 @@ object HealthConnectImporter {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(NoopPrefs.NAME, Context.MODE_PRIVATE)
+
+    // --- Height (R5-05) ---
+
+    val HEIGHT_PERMISSION: String = HealthPermission.getReadPermission(HeightRecord::class)
+
+    /** Plausible adult height bounds, the profile's own: a reading outside them is skipped, never clamped into range. */
+    internal const val HEIGHT_MIN_CM = 120.0
+    internal const val HEIGHT_MAX_CM = 230.0
+
+    /**
+     * Which of [permissions] this build's manifest declares. A Health Connect permission the manifest leaves out
+     * can never be granted, so asking for it is pointless; this keeps a newer write or read type dormant until its
+     * `<uses-permission>` line ships.
+     */
+    fun declaredPermissions(context: Context, permissions: Set<String>): Set<String> {
+        val requested = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+                .requestedPermissions?.toSet()
+        }.getOrNull().orEmpty()
+        return permissions.filterTo(linkedSetOf()) { it in requested }
+    }
+
+    /** The height read grant to add to an import's dialog: once, with body data selected, when declared and not held. */
+    fun heightPermissionToRequest(context: Context, types: Set<ImportType>, granted: Set<String>): Set<String> =
+        if (ImportType.WEIGHT !in types || HEIGHT_PERMISSION in granted || prefs(context).getBoolean(HEIGHT_ASKED_KEY, false)) emptySet()
+        else declaredPermissions(context, setOf(HEIGHT_PERMISSION))
+
+    fun markHeightAsked(context: Context) {
+        prefs(context).edit().putBoolean(HEIGHT_ASKED_KEY, true).apply()
+    }
+
+    /**
+     * The profile height (cm) to store for a Health Connect reading of [meters], or null to leave the profile alone:
+     * an implausible reading, or a profile height the wearer set themselves. A height this sync wrote earlier
+     * ([lastAppliedCm], still equal to the profile's) may be refreshed; a typed one never is.
+     */
+    internal fun heightToApply(meters: Double, profileCm: Double?, lastAppliedCm: Double?): Double? {
+        if (!meters.isFinite()) return null
+        val cm = Math.round(meters * 1000.0) / 10.0
+        if (cm !in HEIGHT_MIN_CM..HEIGHT_MAX_CM) return null
+        val ownedByUs = profileCm == null || (lastAppliedCm != null && kotlin.math.abs(profileCm - lastAppliedCm) < 0.05)
+        return if (ownedByUs && (profileCm == null || kotlin.math.abs(cm - profileCm) >= 0.05)) cm else null
+    }
+
+    /** Read the newest height and apply it per [heightToApply]. Returns the stored cm, or null when nothing changed. */
+    internal suspend fun syncHeight(context: Context): Double? {
+        if (HEIGHT_PERMISSION !in grantedPermissions(context)) return null
+        val newest = client(context).readRecords(
+            ReadRecordsRequest(
+                HeightRecord::class,
+                TimeRangeFilter.after(Instant.now().minus(java.time.Duration.ofDays(WINDOW_YEARS * 366))),
+                ascendingOrder = false,
+                pageSize = 1,
+            ),
+        ).records.firstOrNull() ?: return null
+        return applyHeight(context, newest.height.inMeters)
+    }
+
+    /** The profile write behind [syncHeight], separated so it runs without a Health Connect client. */
+    internal fun applyHeight(context: Context, meters: Double): Double? {
+        val profile = com.noop.prefs.ProfileStore.from(context)
+        // Set by the wearer (or an earlier sync) only when the snapshot carries it; the getter alone returns a default.
+        val profileCm = (profile.backupSnapshot()["profile.heightCm"] as? Number)?.toDouble()
+        val last = prefs(context).getFloat(HEIGHT_APPLIED_KEY, -1f).takeIf { it > 0f }?.toDouble()
+        val cm = heightToApply(meters, profileCm, last) ?: return null
+        profile.heightCm = cm
+        prefs(context).edit().putFloat(HEIGHT_APPLIED_KEY, profile.heightCm.toFloat()).apply()
+        return cm
+    }
 
     /** #1735: stamp a COMPLETED import run so the diagnostics header can say when data last moved, not
      *  merely how many rows exist. Raw keys written inline, read back by AndroidDiagnostics - the same
@@ -1157,6 +1229,14 @@ object HealthConnectImporter {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
             ImportProgress.problem(context, kindKey = null, reason = e.message ?: e::class.java.simpleName)
             return ImportSummary.failure(SOURCE, "Saving Health Connect data failed: ${e.message}")
+        }
+
+        // R5-05: the newest Health Connect height fills the profile (BMI, BMR) when the wearer has not typed one.
+        // Its own grant, asked only when the manifest declares it; best-effort like the weight sync below.
+        try {
+            syncHeight(context)
+        } catch (e: Exception) {
+            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
         }
 
         // Opt-in profile weight sync. Hooked here rather than at the callers so every entry point

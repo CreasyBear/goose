@@ -1,5 +1,14 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDrilldownRoute
+import com.noop.ui.GooseDrilldownRouter
+import com.noop.ui.GooseRoute
+import com.noop.ui.decodeRoute
+import com.noop.ui.encodeRoute
+import com.noop.ui.trends.GooseMetricKey
+import com.noop.ui.biohack.*
+
 import com.noop.biohack.DemoPkScenario
 import com.noop.biohack.PkDayContextTag
 import com.noop.biohack.PkMultiWeekStepMarkersSnapshot
@@ -183,7 +192,6 @@ class GoosePkSurfaceWiringTest {
             doseId = "dose1",
             compoundId = "caffeine",
             takenAtEpochSec = 1_500L,
-            colorRole = PkSeriesColorRole.RECOVERY_MID,
             title = "Caffeine · 110 mg",
             subtitle = "16:15 · Logged",
             anchoredTrailingValue = "42–88 mg at bed",
@@ -227,7 +235,7 @@ class GoosePkSurfaceWiringTest {
             pkSnapshot = snap,
         )
         assertTrue(enriched.contextLabel.contains("Tirzepatide 5 mg"))
-        assertTrue(enriched.contextLabel.contains("ALCOHOL"))
+        assertTrue(enriched.contextLabel.contains("Alcohol"))
 
         // Demo scenario code parser
         assertEquals(DemoPkScenario.CAFFEINE_DEEP_SLEEP, parseDemoPkScenarioCode("A"))

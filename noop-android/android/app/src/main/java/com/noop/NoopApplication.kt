@@ -415,8 +415,14 @@ internal class StartupDeviceIdentityCoordinator(
  */
 open class NoopApplication : Application() {
 
+    /** True when the base context was attached unwrapped because the user was locked (A1); see [startUnlocked]. */
+    private var languageDeferred = false
+
     override fun attachBaseContext(base: Context) {
-        super.attachBaseContext(AppLanguagePrefs.wrap(base))
+        // A9/A1: before the first unlock the language pref (credential-encrypted) cannot be read, and reading it
+        // throws. Attach the plain base; startUnlocked applies the language once the user unlocks.
+        languageDeferred = base.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked == false
+        super.attachBaseContext(if (languageDeferred) base else AppLanguagePrefs.wrap(base))
         // UI resource lookup is intentionally available before onCreate: data-driven presentation
         // helpers (release notes, metric catalogs) can resolve a resource without becoming
         // @Composable or retaining an Activity. The Application is process-scoped, so this does not
@@ -426,13 +432,39 @@ open class NoopApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // A9: a directBootAware receiver (the smart alarm) can start this process before the first unlock, while
+        // credential-encrypted storage, which everything below reads, is unavailable. Start the app at the unlock.
+        val users = getSystemService(android.os.UserManager::class.java)
+        if (users != null && !users.isUserUnlocked) {
+            val unlocked = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: android.content.Intent) {
+                    runCatching { unregisterReceiver(this) }
+                    startUnlocked()
+                }
+            }
+            androidx.core.content.ContextCompat.registerReceiver(this, unlocked,
+                android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            // The unlock may have landed between the check and the registration.
+            if (users.isUserUnlocked) unlocked.onReceive(this, android.content.Intent(android.content.Intent.ACTION_USER_UNLOCKED))
+            return
+        }
+        startUnlocked()
+    }
+
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun startUnlocked() {
+        if (!started.compareAndSet(false, true)) return
+        if (languageDeferred) AppLanguagePrefs.applyToApplication(this)
         // Install before any app-owned startup work so even an early failure is preserved for the
         // recovery screen on the next launch, and flush buffered strap-log lines synchronously before death.
         CrashCapture.install(this) {
             if (bleDelegate.isInitialized()) bleDelegate.value.assembly.flushStrapLogArchiveNow()
         }
+        com.noop.core.DoseArchive.resumeOrSetAside(this)
         val safeMode = CrashCapture.isSafeMode(this)
-        val gooseMode = com.noop.ui.goose.GooseUi.enabled(this, null)
+        val gooseMode = com.noop.ui.GooseUi.enabled(this, null)
         if (gooseMode) {
             // Silence & cancel any stray queued WorkManager jobs from retired/quarantined Forge/cloud schedulers.
             GooseSchedulerPolicy.silenceQuarantinedSchedulers(this)
@@ -460,6 +492,9 @@ open class NoopApplication : Application() {
         if (GooseSchedulerPolicy.decide(SchedulerId.GOOSE_MAINTENANCE, gooseMode, safeMode) == Directive.SCHEDULE) {
             GooseMaintenanceWorker.ensureScheduled(this)
         }
+        // R5-04: dose-due wakes are alarms, which a reboot clears; re-arm them here, after the unlock (the loop reads
+        // the credential-encrypted dose store), not before.
+        runCatching { com.noop.widget.DoseDueLoop.requestReconcile(this) }
         // The Body page's reminders re-arm at their clock time, as iOS refreshes them on launch.
         com.noop.notif.BodyMeasurementReminder.refresh(this)
         // Fork (DX23876), Android plan D-5: load the shared Swift core on the main thread (its main actor binds
@@ -509,6 +544,7 @@ open class NoopApplication : Application() {
             foreground || (service && com.noop.ble.StrapResume.eligible(this))
         })
         radioObserver.register()
+        com.noop.stability.ProcessExitLog.record(this)
         registerTimeZoneChangeReceiver()
         // wo-cdm (#106): strictly owner-enabled (default OFF). When OFF, lazy [companion] is never
         // constructed on cold boot and zero CompanionDeviceManager calls occur.
@@ -534,9 +570,25 @@ open class NoopApplication : Application() {
         }
     }
 
+    /** The repository once built, so a memory trim never builds it just to clear it. */
+    @Volatile private var builtRepository: WhoopRepository? = null
+
     /** Process-wide repository: journal and water use the shared core; remaining classic data stays in Room. */
     val repository: WhoopRepository by lazy {
-        WhoopRepository.from(this)
+        WhoopRepository.from(this).also { builtRepository = it }
+    }
+
+    /**
+     * Memory pressure, or the UI went to the background: drop the read caches. Both clear under their own lock and
+     * touch no storage, so this is safe before the unlock; the repository's is cleared only if it was ever built.
+     * The Activity-scoped snapshot cache is trimmed by its owner, `AppViewModel`.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (trimsReadCaches(level)) {
+            com.noop.core.CoreReadCache.shared.clear()
+            builtRepository?.clearReadCache()
+        }
     }
 
     /** Process-wide device registry over the same Room DB — the single source of the active device id. */
@@ -1000,7 +1052,7 @@ open class NoopApplication : Application() {
             repository = repository,
             deviceId = startupId,
             successfulOffloadSink = {
-                val gooseOn = com.noop.ui.goose.GooseUi.enabled(applicationContext, null)
+                val gooseOn = com.noop.ui.GooseUi.enabled(applicationContext, null)
                 val safeOn = CrashCapture.isSafeMode(applicationContext)
                 if (GooseSchedulerPolicy.decide(SchedulerId.SELF_HOSTED_PUSH, gooseOn, safeOn) == Directive.SCHEDULE) {
                     SelfHostedPushScheduler.enqueueAfterSuccessfulOffload(applicationContext)
@@ -1134,6 +1186,12 @@ open class NoopApplication : Application() {
         private const val KEY_CACHED_ACTIVE_PERIPHERAL_ID = "active_peripheral_id"
 
         @Volatile private var instance: NoopApplication? = null
+
+        /**
+         * Which trim levels drop the read caches: the UI went to the background (`UI_HIDDEN` and every background
+         * level up to `COMPLETE`), or the foreground process is running low or critical. `RUNNING_MODERATE` keeps them.
+         */
+        fun trimsReadCaches(level: Int): Boolean = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
 
         /** Resolve app-owned UI copy from composable and non-composable presentation helpers alike. */
         fun localizedString(@StringRes id: Int, vararg formatArgs: Any): String {

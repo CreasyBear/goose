@@ -79,7 +79,9 @@ public enum CoreTrainingSession {
             let canonical = fusion.sessions.first { $0.id == detail.id }
             return Selection(canonicalId: canonical?.id, row: detail.canonicalRow, detailed: detail, kind: "strength", templates: history.templates)
         }
-        guard let session = fusion.sessions.first(where: { $0.id == id }) else { return nil }
+        // A fused session keeps the id it was first linked under; a member's own key still finds it after a sport edit.
+        guard let session = fusion.sessions.first(where: { $0.id == id })
+            ?? fusion.sessions.first(where: { $0.components.contains { "session|\($0.id)" == id } }) else { return nil }
         return Selection(canonicalId: session.id, row: session.row, detailed: nil, kind: session.kind.rawValue, templates: history.templates)
     }
 

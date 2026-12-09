@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # The repository's one check command. `scripts/check` runs every step; `scripts/check <step>` runs one.
-# A step is a function named step_<name>. No step reads
+# A step is a function named step_<name>; add one per thing a work order proves. Synthetic inputs only: no step reads
 # personal data, talks to a strap or phone, or needs the network.
 # May also be sourced by `scripts/release_rc.sh` for shared helpers (`source_toolchain_env`, `newest_apk`, `identity_check_apk`).
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   set -u
   cd "$(dirname "$0")/.."
 fi
+
+# The Python tools are standard library only. -S leaves site-packages off the path, so a third-party import fails here for real.
+python3() { command python3 -S "$@"; }
 
 # Authoritative 11-module Gradle unit test targets shared across step_unit, step_fast, and step_strap.
 GRADLE_BLE_TEST_TASKS=(
@@ -304,7 +307,7 @@ emu_setup() {
 emu_first_run() {
   local i xy
   for i in $(seq 1 30); do
-    dump; ui has Today && ui has 'CHARGE.*' && break
+    dump; ui has Today && (ui has '(?s).*Recovery.*' || ui has 'Day strain') && break
     if ui has 'Accept & Continue' || ui has 'Enter Without Strap'; then
       for xy in $(ui boxes | tr ' ' ,); do
         adb shell input tap "${xy%,*}" "${xy#*,}"; sleep 1
@@ -319,18 +322,27 @@ emu_first_run() {
   done
 }
 
-# Visit Today, Trends and Sleep (already on Today after emu_first_run). With $1=check, require the demo-data text on each and
-# return 1 when one is missing.
+# Visit Today, Sleep (the pushed night page, through Today's `Open Sleep` door since R5-07 removed the Sleep tab) and Trends
+# (already on Today after emu_first_run). With $1=check, require the demo-data text on each and
+# return 1 when one is missing. Between 04:00 and the seeded wake hour (~08:15), DemoSeeder intentionally leaves the new logical
+# day unsettled (no daily row or finished night yet); step back one day so Today and Sleep (which share selectedDate) check the
+# latest settled demo day while keeping the numeric demo-data assertions strict.
 emu_screens() {
   local name pat tmpl xy bad=0
-  for name in "Today|CHARGE.*|[0-9]+\sms" "Trends|This week|CHARGE" "Sleep|LAST NIGHT|Sleep performance"; do
+  sleep 5; dump
+  if ! ui has '(?s).*([0-9]+\sms|[0-9]+(\.[0-9]+)?\sof\s21).*'; then
+    xy=$(ui tap 'Previous day')
+    if [ -n "$xy" ]; then adb shell input tap $xy; sleep 4; dump; fi
+  fi
+  for name in "Today|(?s).*Recovery.*|(?s).*([0-9]+\sms|[0-9]+(\.[0-9]+)?\sof\s21).*" "Open Sleep|SLEEP VS NEED|(?s)Asleep\s[0-9]+h\s[0-9]+m\sof\s.*" "Trends|(?s).*This week.*|(?s).*Recovery.*"; do
     IFS="|" read -r name pat tmpl <<<"$name"
     if [ "$name" != Today ]; then
       dump; xy=$(ui tap "$name"); [ -n "$xy" ] || { echo "no $name tab"; bad=1; continue; }
       adb shell input tap $xy; sleep 4
+      dump
+      # The night page is pushed over Today; the checks below read this dump, so go back for the dock now.
+      [ "$name" != "Open Sleep" ] || { adb shell input keyevent 4; sleep 2; }
     fi
-    [ "$name" != Today ] || sleep 5
-    dump
     if [ "${1:-}" != check ]; then continue; fi
     if ui has "$pat" && ui has "$tmpl"; then echo "ok: $name screen shows demo data ($pat, $tmpl)"
     else echo "missing on $name screen: $pat / $tmpl"; bad=1; fi
@@ -440,8 +452,8 @@ for line in sys.stdin:
 # Print one snapshot of the sockets of the uids in $1 with a non-loopback peer, from the emulator's four /proc/net tables.
 net_snapshot() { adb shell 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6' 2>/dev/null | python3 -c "$SOCK_PY" "$1"; }
 
-# Sample net_snapshot about once a second until the file $2 disappears, appending the peers seen to $3.
-net_sampler() { while [ -e "$2" ]; do net_snapshot "$1" >>"$3"; sleep 1; done; }
+# Sample net_snapshot every $4 seconds (default 1) until the file $2 disappears, appending the peers seen to $3.
+net_sampler() { local interval=${4:-1}; while [ -e "$2" ]; do net_snapshot "$1" >>"$3"; sleep "$interval"; done; }
 
 # Print "rxBytes rxPackets txBytes txPackets" for uid $1 from the system's per-uid traffic accounting (netd's eBPF mAppUidStatsMap in
 # `dumpsys netstats detail`: every interface, every set, counted in the kernel as the packets leave), after forcing a netstats poll.
@@ -483,6 +495,17 @@ network_emulator() {
   return $rc
 }
 
+# Called when uid $1's counters moved: print the sockets tagged to that uid (logcat TrafficStats tagSocket lines, and the tagged rows of
+# `dumpsys netstats detail`), and save `adb logcat -d` to ${CHECK_OUT:-${TMPDIR:-/tmp}/goose-check-out}/network-logcat.txt. Diagnostic only.
+net_explain() {
+  local out=${CHECK_OUT:-${TMPDIR:-/tmp}/goose-check-out}
+  mkdir -p "$out" && adb logcat -d >"$out/network-logcat.txt" 2>&1 && echo "logcat saved: $out/network-logcat.txt"
+  echo "sockets tagged to uid $1 (logcat statsUid=$1):"; adb logcat -d 2>/dev/null | grep "statsUid=$1" | sed 's/^/  /'
+  echo "tagged rows for uid $1 in dumpsys netstats detail:"
+  adb shell dumpsys netstats detail 2>/dev/null | tr -d '\r' | grep -E "uid=$1( |$)" | grep -vE 'tag=0x0( |$)' | sed 's/^/  /'
+  return 0
+}
+
 network_emulator_run() {
   local pkg uid dluid bad=0 seen flag crashes a0 a1 d0 d1 i0 i1 sp
   pkg=$EMU_PKG; flag=$EMU_TMP/run; seen=$EMU_TMP/seen
@@ -512,6 +535,8 @@ network_emulator_run() {
   if [ -s "$seen" ]; then echo "non-loopback peers of $pkg (uid $uid) or the downloads provider (uid $dluid):"; sort -u "$seen"; bad=1
   else echo "ok: no non-loopback socket of $pkg (uid $uid) or the downloads provider (uid $dluid) in the sample"; fi
   if [ "$a0" != "$a1" ]; then echo "system traffic counters for $pkg (uid $uid) moved (rxB rxP txB txP): $a0 -> $a1"; bad=1
+    # Name the cause: sockets another process (e.g. Play services) tagged to this uid, and the full logcat of the run, kept for the log.
+    net_explain "$uid"
   else echo "ok: system traffic counters for $pkg (uid $uid) did not move ($a1)"; fi
   if [ "$d0" != "$d1" ]; then
     if [ "$i0" = "$i1" ]; then echo "downloads provider (uid $dluid) counters moved in the run, idle before it did not: $d0 -> $d1"; bad=1
@@ -520,8 +545,8 @@ network_emulator_run() {
   # Negative control: both observers must catch a connection to 192.0.2.1 made as the app uid.
   : >"$seen"; : >"$flag"
   a0=$(net_counters "$uid")
-  net_sampler "$uid,$dluid" "$flag" "$seen" & sp=$!
-  adb shell "run-as $pkg nc -w 6 192.0.2.1 80 </dev/null >/dev/null 2>&1 &"
+  net_sampler "$uid,$dluid" "$flag" "$seen" 0.1 & sp=$!
+  adb shell "run-as $pkg sh -c 'for i in \$(seq 1 12); do nc -w 2 192.0.2.1 80 </dev/null >/dev/null 2>&1 & sleep 0.35; done' </dev/null >/dev/null 2>&1 &"
   sleep 5
   rm -f "$flag"; wait "$sp"
   a1=$(net_counters "$uid")
@@ -561,6 +586,8 @@ identity_check_apk() {
     case $label in "$name"|"$name "*) ;; *) echo "$v: label '$label' does not start with $name"; bad=1;; esac
     case $label in WHOOP*|NOOP*) echo "$v: label '$label' collides with the official app or upstream NOOP"; bad=1;; esac
   done <<<"$labels"
+  # Offline by default: emoji2's startup initializer makes Play services download a font billed to the app's uid.
+  "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" | grep -q EmojiCompatInitializer && { echo "$v: merged manifest still has EmojiCompatInitializer"; bad=1; }
   case $pkg in com.whoop.android*|io.github.dx23876.*) echo "$v: package collides with the official app or upstream NOOP"; bad=1;; esac
   [ -n "$auth" ] || { echo "$v: no content-provider authority found"; bad=1; }
   case $auth in *dx23876*) echo "$v: an authority contains io.github.dx23876"; bad=1;; esac
@@ -582,6 +609,21 @@ step_identity() {
   [ "$bad" = 0 ]
 }
 
+# Check new Android Lint findings against the reviewed demo baseline.
+dose_goldens() {
+  source_toolchain_env || return 1
+  export NOOP_DOSE_GOLDENS=${NOOP_DOSE_GOLDENS:-verify}
+  case "$NOOP_DOSE_GOLDENS" in verify|record) ;; *) echo "Expected verify or record"; return 1 ;; esac
+  run_gradle_unit_tests --no-ndk -Pnoop.swiftCore=false :app:testDemoDebugUnitTest --tests 'com.noop.ui.goose.DoseGoldenTest'
+}
+
+step_lint() {
+  source_toolchain_env optional || return 1
+  # Lint analyzes the full app in Gradle’s JVM. Concurrent analyzers exhaust its normal 2 GiB heap.
+  (cd noop-android/android && ./gradlew --offline --max-workers=1 \
+    "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" -Pnoop.swiftCore=false :app:lintDemoDebug)
+}
+
 # One-command non-emulator inner-loop quality bar: architecture register, source guard, Python tools suites,
 # distribution, ignored, licence, provenance, native SwiftCore check (NoopCoreCheck), calibration, Mac bridge,
 # and offline JVM unit suites across all 11 Gradle modules.
@@ -597,6 +639,7 @@ step_fast() {
   SLEEP_BENCH_REQUIRED=1 run calibration || return 1
   run mac-bridge || return 1
   source_toolchain_env optional || return 1
+  run lint || return 1
   echo "== jvm-unit (offline)"
   run_gradle_unit_tests --exclusions noop-android/unit-test-exclusions.txt --no-ndk -Pnoop.swiftCore=false "${GRADLE_UNIT_TEST_TASKS[@]}"
 }
@@ -609,6 +652,7 @@ run() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  if [ "$#" = 1 ] && [ "$1" = dose-goldens ]; then dose_goldens; exit $?; fi
   if [ $# -gt 0 ]; then
     for name in "$@"; do
       declare -F "step_$name" >/dev/null || { echo "scripts/check: no step named $name (steps: $(steps | tr '\n' ' '))"; exit 2; }
@@ -616,6 +660,6 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     failed=0; for name in "$@"; do run "$name" || failed=1; done; exit $failed
   fi
   # `build` needs the private toolchain, absent where the engine and hosted runners run the gate: run fast, build, build-core, identity, unit, strap, network and emulator-demo by name.
-  failed=0; for name in $(steps | grep -vx -e fast -e build -e build-core -e identity -e unit -e strap -e network -e emulator-demo); do run "$name" || failed=1; done
+  failed=0; for name in $(steps | grep -vx -e fast -e lint -e build -e build-core -e identity -e unit -e strap -e network -e emulator-demo); do run "$name" || failed=1; done
   exit $failed
 fi

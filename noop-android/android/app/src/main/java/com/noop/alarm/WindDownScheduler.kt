@@ -18,7 +18,8 @@ import java.util.Calendar
  *
  * Deliberately INEXACT: a missed wind-down nudge costs nothing, so we use a daily repeating inexact
  * alarm (no exact-alarm permission needed) rather than the privileged primitive the wake alarm uses.
- * The nudge minute is derived from the user's earliest wake time via [WindDownStore.nudgeMinuteOfDay].
+ * The nudge minute is derived from the user's earliest wake time via [WindDownStore.nudgeAt], the same
+ * [WindDownPlan] formula the sleep planner shows.
  *
  * The fired notification is low-key (default importance, no full-screen, no DND bypass) — it's a
  * suggestion, not an alarm.
@@ -48,7 +49,7 @@ object WindDownScheduler {
         cancel(context)
 
         if (perDayWake.isEmpty()) {
-            val first = nextOccurrence(store.nudgeMinuteOfDay(wakeMinutes))
+            val first = nextOccurrence(store.nudgeAt(wakeMinutes).first)
             // Inexact, repeating, NOT wakeup — a wind-down reminder doesn't need to punch through Doze.
             am.setInexactRepeating(
                 AlarmManager.RTC,
@@ -69,9 +70,9 @@ object WindDownScheduler {
         for (weekday in 1..7) {
             val wake = perDayWake[weekday] ?: wakeMinutes
             // The nudge is pinned to the day it FIRES on, which is not always the day you wake on: an
-            // early wake pushes it back over midnight. See [WindDownStore.nudgeDayShift].
-            val nudgeWeekday = shiftWeekday(weekday, store.nudgeDayShift(wake))
-            val first = nextWeeklyOccurrence(store.nudgeMinuteOfDay(wake), nudgeWeekday)
+            // early wake pushes it back over midnight.
+            val (minute, dayShift) = store.nudgeAt(wake)
+            val first = nextWeeklyOccurrence(minute, shiftWeekday(weekday, dayShift))
             am.setInexactRepeating(
                 AlarmManager.RTC,
                 first.timeInMillis,
@@ -79,6 +80,18 @@ object WindDownScheduler {
                 nudgePendingIntent(context, weekday),
             )
         }
+    }
+
+    /**
+     * Re-arm the nudge from the stored wake times while it is on: after a reboot, after the ledger moves tonight's
+     * need, and after every fire, so a clocks-change night's wall-clock offset never outlives that night (R5-02 B1).
+     */
+    fun reschedule(context: Context) {
+        val wind = WindDownStore.from(context)
+        if (!wind.enabled) return
+        // #1858: the per-day overrides ride along, or seven weekday nudges collapse to one on the default wake time.
+        val alarm = SmartAlarmStore.from(context)
+        schedule(context, wind, alarm.targetMinutes, alarm.targetOverrides)
     }
 
     /** Cancel every shape the nudge can be scheduled in — the single daily one AND all seven weekday
@@ -185,12 +198,12 @@ object WindDownScheduler {
         }
 }
 
-/** Receives the daily wind-down nudge alarm and raises the reminder notification. Inexact repeating
- *  alarms survive reboot on most OEMs, but we also re-schedule from [SmartAlarmBootReceiver] to be
- *  safe. Not exported. */
+/** Receives the wind-down nudge alarm, raises the reminder notification and re-arms the next one from the wall
+ *  clock (R5-02 B1). [SmartAlarmBootReceiver] re-arms after a reboot. Not exported. */
 class WindDownReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != WindDownScheduler.ACTION_NUDGE) return
         WindDownScheduler.fireNotification(context)
+        runCatching { WindDownScheduler.reschedule(context) }
     }
 }

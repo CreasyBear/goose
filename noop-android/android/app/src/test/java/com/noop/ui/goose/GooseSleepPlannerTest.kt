@@ -1,5 +1,11 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseRoute
+import com.noop.ui.decodeRoute
+import com.noop.ui.encodeRoute
+import com.noop.ui.sleep.GooseSleepPlannerLogic
+import com.noop.ui.sleep.sleepNeedMinutes
 import android.content.Context
 import android.net.Uri
 import com.noop.alarm.SmartAlarmScheduler
@@ -12,6 +18,7 @@ import com.noop.analytics.SkinTempDisplay
 import com.noop.ui.BackupSync
 import com.noop.ui.BackupSyncPrefs
 import com.noop.ui.ClockPrefs
+import com.noop.ui.device.gooseFolderLabel
 import com.noop.prefs.EffortScale
 import com.noop.prefs.HrvWindow
 import com.noop.prefs.NoopPrefs
@@ -50,10 +57,10 @@ class GooseSleepPlannerTest {
         assertEquals("23:59", GooseSleepPlannerLogic.formatClockMinutes(23 * 60 + 59, use24Hour = true))
         assertEquals("00:15", GooseSleepPlannerLogic.formatClockMinutes(24 * 60 + 15, use24Hour = true))
 
-        assertEquals("12:00 AM", GooseSleepPlannerLogic.formatClockMinutes(0, use24Hour = false))
-        assertEquals("6:30 AM", GooseSleepPlannerLogic.formatClockMinutes(6 * 60 + 30, use24Hour = false))
-        assertEquals("12:00 PM", GooseSleepPlannerLogic.formatClockMinutes(12 * 60, use24Hour = false))
-        assertEquals("10:15 PM", GooseSleepPlannerLogic.formatClockMinutes(22 * 60 + 15, use24Hour = false))
+        assertEquals("12:00\u00A0AM", GooseSleepPlannerLogic.formatClockMinutes(0, use24Hour = false))
+        assertEquals("6:30\u00A0AM", GooseSleepPlannerLogic.formatClockMinutes(6 * 60 + 30, use24Hour = false))
+        assertEquals("12:00\u00A0PM", GooseSleepPlannerLogic.formatClockMinutes(12 * 60, use24Hour = false))
+        assertEquals("10:15\u00A0PM", GooseSleepPlannerLogic.formatClockMinutes(22 * 60 + 15, use24Hour = false))
     }
 
     @Test
@@ -94,12 +101,12 @@ class GooseSleepPlannerTest {
             targetMinutes = 6 * 60 + 30,
             windowMinutes = 30,
             overrides = overrides,
-            locale = Locale.US,
+            dates = com.noop.ui.designsystem.GooseDateFormats(is24Hour = true),
         )
         assertEquals(thursdayOverride, armed.startMinutes)
         assertEquals(5 * 60 + 45, armed.deadlineMinutes)
         assertEquals("In 7h 45m", armed.countdownLabel)
-        assertEquals("Thu 26 Nov", armed.dayLabel)
+        assertTrue("the day stamp names Thursday the 26th: ${armed.dayLabel}", armed.dayLabel!!.contains("Thu") && armed.dayLabel!!.contains("26"))
 
         // Unarmed / missing permission must NOT emit a countdown promise
         val unarmed = GooseSleepPlannerLogic.resolveNextWindow(
@@ -109,7 +116,7 @@ class GooseSleepPlannerTest {
             targetMinutes = 6 * 60 + 30,
             windowMinutes = 30,
             overrides = overrides,
-            locale = Locale.US,
+            dates = com.noop.ui.designsystem.GooseDateFormats(is24Hour = true),
         )
         assertEquals(thursdayOverride, unarmed.startMinutes)
         assertEquals(5 * 60 + 45, unarmed.deadlineMinutes)
@@ -134,16 +141,8 @@ class GooseSleepPlannerTest {
         assertEquals(5 * 60, alarmStore.targetFor(Calendar.MONDAY))
         assertEquals(6 * 60 + 15, alarmStore.targetFor(Calendar.TUESDAY))
 
-        // Wind-down derivation for early 03:30 wake with 8h sleep + 30m lead -> 19:00 previous evening
-        val earlyWindDown = GooseSleepPlannerLogic.derivedWindDown(
-            wakeMinutes = 3 * 60 + 30,
-            sleepNeedMinutes = 8 * 60,
-            leadMinutes = 30,
-            use24Hour = true,
-        )
-        assertEquals(19 * 60, earlyWindDown.minuteOfDay)
-        assertEquals("19:00", earlyWindDown.formattedTime)
-        assertEquals(-1, earlyWindDown.dayShift)
+        // Wind-down for an early 03:30 wake with 8h sleep + 30m lead -> 19:00 previous evening (B10: one formula)
+        assertEquals(19 * 60 to -1, com.noop.alarm.WindDownPlan.windDownWallClock(3 * 60 + 30, 8 * 60, 100, 30))
 
         val windDownStore = WindDownStore.from(context)
         assertFalse("Wind-down nudge must default OFF", windDownStore.enabled)
@@ -235,7 +234,11 @@ class GooseSleepPlannerTest {
         // Monotonic burn-down N = 4 -> N = 0 locked in; native routes round-trip cleanly.
         assertEquals(GooseRoute.Devices, decodeRoute(encodeRoute(GooseRoute.Devices)!!, emptyList()))
         assertEquals(GooseRoute.DataSources, decodeRoute(encodeRoute(GooseRoute.DataSources)!!, emptyList()))
-        assertEquals(GooseRoute.HardwareLab, decodeRoute(encodeRoute(GooseRoute.HardwareLab)!!, emptyList()))
+        assertEquals(GooseRoute.Diagnostics, decodeRoute(encodeRoute(GooseRoute.Diagnostics)!!, emptyList()))
+        // H15/H16: the Test centre door, the never-pushed strength and food-day routes are gone, so saved copies decode to nothing.
+        assertNull(decodeRoute("hardware_lab", emptyList()))
+        assertNull(decodeRoute("strength_progression\u001Fsquat\u001F", emptyList()))
+        assertNull(decodeRoute("food_day\u001F2026-12-03\u001F\u001F\u001F", emptyList()))
 
         assertNull(decodeRoute("utility\u001FDevices", emptyList()))
         assertNull(decodeRoute("utility\u001FDataSources", emptyList()))

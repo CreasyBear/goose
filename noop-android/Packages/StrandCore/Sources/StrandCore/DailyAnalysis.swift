@@ -630,8 +630,43 @@ public final class DailyAnalysis {
          sleepReadWindowEnd(dayStart: dayStart, nowLocalMidnight: nowLocalMidnight, now: now))
     }
 
+    /// Extract the captured UTC offset (`tz=<offsetSec>`) stored in `DayScanFingerprint.semanticSignature`
+    /// so timezone travel never rewrites or shifts historical scored day boundaries across rescans.
+    public nonisolated static func recordedTzOffset(fromSemanticSignature signature: String?) -> Int? {
+        guard let signature, !signature.isEmpty else { return nil }
+        for token in signature.split(separator: "|") where token.hasPrefix("tz=") {
+            return Int(token.dropFirst(3))
+        }
+        return nil
+    }
+
+    /// Resolve a scan day's calendar key, midnight start, and UTC offset, preferring a previously
+    /// captured offset from `resolvedTzByDay` while preserving `localDay` DST rules for newly
+    /// captured days.
+    nonisolated static func resolveScanDay(
+        daysBefore: Int,
+        nowLocalMidnight: Int,
+        nowOffset: Int,
+        resolvedTzByDay: [String: Int],
+        offsetAt: (Int) -> Int = DailyAnalysis.deviceOffset(at:)
+    ) -> (day: String, dayStart: Int, dayTzOffset: Int) {
+        let local = localDay(daysBefore: daysBefore, nowLocalMidnight: nowLocalMidnight,
+                             nowOffset: nowOffset, offsetAt: offsetAt)
+        let day = AnalyticsEngine.dayString(local.start, offsetSec: local.offsetSec)
+        if let recordedTz = resolvedTzByDay[day],
+           let recordedStart = midnightForDayKey(day, offsetSec: recordedTz) {
+            return (day: day, dayStart: recordedStart, dayTzOffset: recordedTz)
+        }
+        return (day: day, dayStart: local.start, dayTzOffset: local.offsetSec)
+    }
+
     /// Resolve the same day index and local offset as the daily scan, including transition days.
-    public nonisolated static func sleepReadWindow(forDay day: String, now: Int) -> (from: Int, to: Int)? {
+    public nonisolated static func sleepReadWindow(forDay day: String, now: Int, tzOffset: Int? = nil) -> (from: Int, to: Int)? {
+        if let tzOffset, let start = midnightForDayKey(day, offsetSec: tzOffset) {
+            let currentOffset = deviceOffset(at: now)
+            let midnight = midnightLocal(now, offsetSec: currentOffset)
+            return sleepReadWindow(dayStart: start, nowLocalMidnight: midnight, now: now)
+        }
         guard let utcDay = HostTimeZone.utcMidnightEpoch(forDayKey: day) else { return nil }
         let offset = deviceOffset(at: now)
         let midnight = midnightLocal(now, offsetSec: offset)
@@ -2110,10 +2145,29 @@ public final class DailyAnalysis {
         let spo2CandidateDisplayOn = settings.spo2CandidateDisplay
         // Deliberate semantic invalidation seam. Bump only when unchanged inputs intentionally produce a
         // different score. Profile/toggle values are stored separately in a stable textual signature.
+        // Preload stored fingerprints & persisted rows BEFORE resolving per-day windows, widened by ±1 day
+        // around `[firstDay, lastDay]` so edge nights near a -8 h westward timezone jump never vanish and
+        // each historical day retains its original captured `tzOffset`.
+        let firstDay = Self.dayKeyBound(nowLocalMidnight, maxDays: maxDays, tzOffset: tzOffset)
+        let lastDay = AnalyticsEngine.dayString(nowLocalMidnight, offsetSec: tzOffset)
+        let preloadFromDay = HealthspanWindow.dayKey(firstDay, plus: -1)
+        let preloadToDay = HealthspanWindow.dayKey(lastDay, plus: 1)
+        guard let storedFingerprints = try? await store.dayScanFingerprints(deviceId: computedId, from: preloadFromDay, to: preloadToDay),
+              let persistedRows = try? await store.dailyMetrics(deviceId: computedId, from: preloadFromDay, to: preloadToDay) else {
+            host.diagnostic("score inputs unavailable", domain: nil)
+            return
+        }
+        let persistedRowsByDay = Dictionary(persistedRows.map { ($0.day, $0) }, uniquingKeysWith: { _, last in last })
+        let resolvedTzByDay: [String: Int] = storedFingerprints.reduce(into: [:]) { out, entry in
+            if let recorded = Self.recordedTzOffset(fromSemanticSignature: entry.value.semanticSignature) {
+                out[entry.key] = recorded
+            }
+        }
         // Every day this pass will walk, in the same derivation the loop below uses, so the per-day
         // weight map is keyed identically to the days it is looked up by.
         let scanDayKeys = (0..<maxDays).map {
-            AnalyticsEngine.dayString(nowLocalMidnight - $0 * 86_400, offsetSec: tzOffset)
+            Self.resolveScanDay(daysBefore: $0, nowLocalMidnight: nowLocalMidnight,
+                                nowOffset: tzOffset, resolvedTzByDay: resolvedTzByDay).day
         }
         // Newest first, so `.first` is today and `.last` the window's oldest day.
         let newestScanDay = scanDayKeys.first ?? AnalyticsEngine.dayString(nowLocalMidnight,
@@ -2191,9 +2245,10 @@ public final class DailyAnalysis {
         // imported from Apple Health, Hevy or a file after its day was scored left the day reused with the old
         // Effort. Each day's workout time and dismissals go into its signature instead.
         let workoutSignatureByDay = (0..<maxDays).reduce(into: [String: String]()) { out, offset in
-            let dayStart = nowLocalMidnight - offset * 86_400
-            out[AnalyticsEngine.dayString(dayStart, offsetSec: tzOffset)] = Self.effortWorkoutSignature(
-                dayStart: dayStart, spans: effortWorkoutSpans, dismissed: dismissedBouts)
+            let resolved = Self.resolveScanDay(daysBefore: offset, nowLocalMidnight: nowLocalMidnight,
+                                               nowOffset: tzOffset, resolvedTzByDay: resolvedTzByDay)
+            out[resolved.day] = Self.effortWorkoutSignature(
+                dayStart: resolved.dayStart, spans: effortWorkoutSpans, dismissed: dismissedBouts)
         }
         // Lab (#2438): the load rated strength sessions add to the day they start on. A day's value is part of
         // its signature, so rating a session or turning the switch re-derives exactly the days it moves.
@@ -2215,13 +2270,15 @@ public final class DailyAnalysis {
         // precisely the half that is easy to get wrong unnoticed.)
         // A stored split can reference sessions on either side of midnight and of another
         // owner. Bind the complete persisted key and opaque payload, including malformed rows.
-        // Keep scans conservative while a linked override exists. Losing its last row changes
+        // Keep scans conservative while a linked split exists. Losing its last row changes
         // the signature even after a process restart.
-        let editState: (overrides: [String], spans: [ClosedRange<Int>])
+        let editState: (overrides: [String], hasSplitMerge: Bool, spans: [ClosedRange<Int>])
         do {
             editState = try await store.registryWriter.read { db in
-                let overrides = try db.tableExists("coreHostState") ? String.fetchAll(db, sql: """
-                    SELECT hex(key) || ':' || typeof(value) || ':' || hex(value) FROM coreHostState
+                let rows = try db.tableExists("coreHostState") ? Row.fetchAll(db, sql: """
+                    SELECT hex(key) || ':' || typeof(value) || ':' || hex(value) AS sig,
+                           key GLOB 'goose.sleep.splitMerge.v1:*' AS split
+                    FROM coreHostState
                     WHERE key GLOB 'goose.sleep.splitMerge.v1:*' OR key GLOB 'goose.sleep.wakeConfirm.v1:*'
                     ORDER BY key
                     """) : []
@@ -2230,7 +2287,8 @@ public final class DailyAnalysis {
                            max(startTs, coalesce(startTsAdjusted, startTs), endTs) AS hi
                     FROM sleepSession WHERE userEdited = 1
                     """)
-                return (overrides, edited.map { ($0["lo"] as Int)...($0["hi"] as Int) })
+                return (rows.map { $0["sig"] as String }, rows.contains { $0["split"] as Bool },
+                        edited.map { ($0["lo"] as Int)...($0["hi"] as Int) })
             }
         } catch {
             host.diagnostic("score inputs unavailable", domain: nil)
@@ -2240,7 +2298,7 @@ public final class DailyAnalysis {
         let overrideSignature = editState.overrides.isEmpty ? "none" :
             ChargeModelHash.sha256Hex(editState.overrides.joined(separator: ","))
         let editedWindow: @Sendable (String) -> Bool = { day in
-            guard let bounds = Self.sleepReadWindow(forDay: day, now: now) else { return true }
+            guard let bounds = Self.sleepReadWindow(forDay: day, now: now, tzOffset: resolvedTzByDay[day]) else { return true }
             return editedSpans.contains { $0.overlaps(bounds.from...bounds.to) }
         }
         let semanticSignatureHead = [
@@ -2248,10 +2306,11 @@ public final class DailyAnalysis {
             "age=\(profile.age)",
             "sex=\(String(describing: profile.sex))",
         ].joined(separator: "|")
-        let semanticSignatureTail = [
+        let semanticSignatureMid = [
             "sleepOverrides=\(overrideSignature)",
             "stepTicks=\(profile.stepTicksPerStep.bitPattern)",
-            "tz=\(tzOffset)",
+        ].joined(separator: "|")
+        let semanticSignatureTail = [
             "sleepMethod=\(settings.sleepStagerMethod.rawValue)",
             "motionAwareWake=\(settings.motionAwareWake ? 1 : 0)",
             "deepHrv=\(deepHrvWindow ? 1 : 0)",
@@ -2262,12 +2321,12 @@ public final class DailyAnalysis {
             "recoveryEpoch=\(recoveryEpoch)",
         ].joined(separator: "|")
         // The signature a day is COMPARED against and the one it is WRITTEN with have to come from here,
-        // both of them. They already had to agree; now that two fields vary by day, a second copy of this
-        // assembly would be a copy that can disagree — and the failure it produces is silent and total:
-        // no day ever matches again, and the log says only "semanticSignature".
-        let semanticSignature: @Sendable (String) -> String = { day in
+        // both of them. They already had to agree; now that `hrmax`/`tz`/`weight` vary by day, a second
+        // copy of this assembly would fail silently. `tz=\(dayTzOffset)` stays in its exact pipe position.
+        let semanticSignature: @Sendable (String, Int) -> String = { day, dayTzOffset in
             "\(semanticSignatureHead)|hrmax=\(hrmaxByDay[day] ?? profileHrmax)"
-                + "/\(maxHRByDay[day]?.wholeBpm ?? 0)|\(semanticSignatureTail)"
+                + "/\(maxHRByDay[day]?.wholeBpm ?? 0)|\(semanticSignatureMid)"
+                + "|tz=\(dayTzOffset)|\(semanticSignatureTail)"
                 + "|editedSleep=\(editedWindow(day))"
                 + "|weight=\((weightByDay[day] ?? profileWeightKg).bitPattern)"
                 // Only on a day with strength load, so every other day keeps its signature.
@@ -2275,29 +2334,8 @@ public final class DailyAnalysis {
                 // Only on a day with workout time or a dismissed bout, likewise.
                 + (workoutSignatureByDay[day].map { "|workouts=\($0)" } ?? "")
         }
-        // ── Per-day skip (#launch-rescore) ───────────────────────────────────────────────────────────
-        // Re-deriving a day costs a ~54 h read (~950 k rows on a fully-worn library) plus sleep staging,
-        // and the pass does it for EVERY day in the window on EVERY run. On a real install that is almost
-        // entirely waste: a 21-day window on a library with 35 scored days re-computes 20 days nobody
-        // touched. `dayScanFingerprint` records what each scored day was computed FROM, so an unchanged
-        // day is reused from its persisted row instead of re-derived.
-        //
-        // Both halves are read ONCE here, on the main actor, and captured into the loop as plain values:
-        // the stored fingerprints, and the persisted computed rows a reused day is rebuilt from. A day
-        // needs BOTH to be reusable — a fingerprint without a row would skip a day that has no result.
-        //
-        // `scoringVersion` is the deliberate invalidation seam. An algorithm change moves no raw byte, so
-        // every input fingerprint still matches and the new scoring would never reach the old days. It is
-        // NOT the app version: keying on that would re-derive the whole window after every update, which
-        // is precisely the cost this exists to remove.
-        let firstDay = Self.dayKeyBound(nowLocalMidnight, maxDays: maxDays, tzOffset: tzOffset)
-        let lastDay = AnalyticsEngine.dayString(nowLocalMidnight, offsetSec: tzOffset)
-        guard let storedFingerprints = try? await store.dayScanFingerprints(deviceId: computedId, from: firstDay, to: lastDay),
-              let persistedRows = try? await store.dailyMetrics(deviceId: computedId, from: firstDay, to: lastDay) else {
-            host.diagnostic("score inputs unavailable", domain: nil)
-            return
-        }
-        let persistedRowsByDay = Dictionary(persistedRows.map { ($0.day, $0) }, uniquingKeysWith: { _, last in last })
+        // Per-day reuse preconditions (`storedFingerprints`, `persistedRowsByDay`, `resolvedTzByDay`)
+        // were preloaded above across `[preloadFromDay, preloadToDay]` before constructing day signatures.
         let reuseAllowed = allowDayReuse
         // The learned traits THIS pass will score with, quantised once. A reused day must have been
         // scored against the same ones — they feed `analyzeDay` and therefore the stored Rest score, and
@@ -2369,11 +2407,14 @@ public final class DailyAnalysis {
                 // the pass is moving fastest.
                 publishScanStep(offset, reusedDays.count)
                 if offset > 0 { await host.paceIfBackgrounded(since: &paceMark) }
-                // AI-34: the day's own local midnight and UTC offset, so a summer day scored in winter (a
-                // rebuild) starts at its own midnight rather than an hour off it.
-                let (dayStart, dayTzOffset) = Self.localDay(daysBefore: offset, nowLocalMidnight: nowLocalMidnight,
-                                                            nowOffset: tzOffset)
-                let day = AnalyticsEngine.dayString(dayStart, offsetSec: dayTzOffset)
+                // AI-34 + BIO-3: reuse a historical day's stored capture UTC offset when present in
+                // `dayScanFingerprint`, otherwise evaluate the day's own DST rules (`localDay`).
+                let (day, dayStart, dayTzOffset) = Self.resolveScanDay(
+                    daysBefore: offset,
+                    nowLocalMidnight: nowLocalMidnight,
+                    nowOffset: tzOffset,
+                    resolvedTzByDay: resolvedTzByDay
+                )
                 // #2517: the day window is a fixed 86,400 seconds and a transition day is not, so the hour it
                 // misplaces is RECORDED here rather than corrected (upstream 6d750391b). Nil on ordinary days.
                 let dayWindowSkew = AnalyticsEngine.dayWindowSkewLine(
@@ -2419,7 +2460,7 @@ public final class DailyAnalysis {
                 }
 
                 let inputSignature = vitalsAuxFloor.map { floor in
-                    semanticSignature(day) + (skinAnchorRaw.map { "|skinAnchor=\($0.bitPattern)" } ?? "")
+                    semanticSignature(day, dayTzOffset) + (skinAnchorRaw.map { "|skinAnchor=\($0.bitPattern)" } ?? "")
                         + "|w52Aux=\(floor)"
                 }
 
@@ -2461,7 +2502,9 @@ public final class DailyAnalysis {
                                                          scoringVersion: scoringVersion,
                                                          semanticSignature: inputSignature)
                         let misses = stored.reuseMisses(current)
-                        if misses.isEmpty, editState.overrides.isEmpty, !editedWindow(day) {
+                        // Wake confirmations persist forever; they invalidate through `overrideSignature`
+                        // (semanticSignature) instead, so only a split keeps the whole window rescanning.
+                        if misses.isEmpty, !editState.hasSplitMerge, !editedWindow(day) {
                             reusedDays.append(day)
                             continue
                         }
@@ -3595,14 +3638,13 @@ public final class DailyAnalysis {
             : nil
         // Reuse already-persisted W5.2 / #1118 evidence for reused days; freshly scanned days win.
         var hrvWindowsByDay: [String: Int] = [:]
-        let reusedSleepSessionsByDay: [String: [CachedSleepSession]]
+        let storedReusedSleepSessions: [CachedSleepSession]
         if reusedDaySet.isEmpty {
-            reusedSleepSessionsByDay = [:]
+            storedReusedSleepSessions = []
         } else {
-            let stored = (try? await store.sleepSessions(
+            storedReusedSleepSessions = (try? await store.sleepSessions(
                 deviceId: computedId, from: windowStart, to: now, limit: 100_000
             )) ?? []
-            reusedSleepSessionsByDay = Dictionary(grouping: stored) { StoreReader.sleepEndDayKey($0.endTs) }
         }
         var hrvCorrFracByDay: [String: Double] = [:]
         var storedOvercountByDay: [String: Bool] = [:]
@@ -3785,8 +3827,11 @@ public final class DailyAnalysis {
                 // is stable under a bedtime edit (only the onset/`startTsAdjusted` moves), so end-day is the
                 // right key. Filtering here keeps a single-night edit overriding only its OWN night instead of
                 // every night. `effectiveStartTs` (the #318 user-corrected onset) is preserved on the row.
-                dayEditedRows = editedRows.filter {
-                    !SleepNight.isBinaryNap($0) && StoreReader.sleepEndDayKey($0.endTs) == night.daily.day
+                dayEditedRows = editedRows.filter { edit in
+                    let endDay = resolvedTzByDay[night.daily.day].map { tz in
+                        AnalyticsEngine.dayString(edit.endTs, offsetSec: tz)
+                    } ?? StoreReader.sleepEndDayKey(edit.endTs)
+                    return !SleepNight.isBinaryNap(edit) && endDay == night.daily.day
                 }
                 let editsByStart = Dictionary(dayEditedRows.map { ($0.startTs, $0) }, uniquingKeysWith: { a, _ in a })
                 daily = sleepEditedDaily(night.daily, detected: night.cachedSleep, editsByStart: editsByStart,
@@ -3878,8 +3923,13 @@ public final class DailyAnalysis {
                 let hasSleep = (daily.totalSleepMin ?? 0.0) > 0.0 || !night.cachedSleep.isEmpty
                 var sleepSettled = true
                 if daily.day == chargeToday, hasSleep {
+                    let targetTz = resolvedTzByDay[daily.day]
                     let stored = await journalReader.allSleepSessions(from: nowLocalMidnight - 86_400, to: now)
-                        .filter { StoreReader.sleepEndDayKey($0.endTs) == daily.day }
+                        .filter { session in
+                            let endDay = targetTz.map { tz in AnalyticsEngine.dayString(session.endTs, offsetSec: tz) }
+                                ?? StoreReader.sleepEndDayKey(session.endTs)
+                            return endDay == daily.day
+                        }
                     let sessions: [CachedSleepSession]
                     if isReusedDay {
                         sessions = stored
@@ -3967,8 +4017,13 @@ public final class DailyAnalysis {
             } else if isReusedDay {
                 if let priorPts = storedSleepProvByDay[daily.day],
                    let decoded = SleepProvenanceKeys.decode(day: daily.day, points: priorPts) {
-                    let storedForDay = reusedSleepSessionsByDay[daily.day] ?? []
-                    let mainGrp = SleepNight.mainGroup(storedForDay, offsetSec: tzOffset,
+                    let targetTz = resolvedTzByDay[daily.day]
+                    let storedForDay = storedReusedSleepSessions.filter { session in
+                        let endDay = targetTz.map { tz in AnalyticsEngine.dayString(session.endTs, offsetSec: tz) }
+                            ?? StoreReader.sleepEndDayKey(session.endTs)
+                        return endDay == daily.day
+                    }
+                    let mainGrp = SleepNight.mainGroup(storedForDay, offsetSec: targetTz ?? tzOffset,
                                                        habitualMidsleepSec: habitualMidsleepSec,
                                                        splitMergeSessionIds: SleepNightOverrides.splitIDs(storedForDay, store: store))
                     let ordered = (mainGrp.isEmpty ? storedForDay : mainGrp).sorted { $0.startTs < $1.startTs }
@@ -4764,7 +4819,10 @@ public final class DailyAnalysis {
             var wakeDays: [String: Range<Int>] = [:]
             for scan in scanned where scan.vitalsShadow != nil {
                 let day = scan.result.daily.day
-                if let bounds = HostTimeZone.dayBoundsEpoch(forDayKey: day) {
+                if let recordedTz = resolvedTzByDay[day],
+                   let start = Self.midnightForDayKey(day, offsetSec: recordedTz) {
+                    wakeDays[day] = start..<(start + 86_400)
+                } else if let bounds = HostTimeZone.dayBoundsEpoch(forDayKey: day) {
                     wakeDays[day] = bounds.start..<bounds.end
                 }
             }

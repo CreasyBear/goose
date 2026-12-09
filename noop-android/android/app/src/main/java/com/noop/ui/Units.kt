@@ -1,5 +1,13 @@
 package com.noop.ui
 
+import android.content.Context
+import com.noop.ble.WhoopBleClient
+import com.noop.ble.WhoopModel
+import com.noop.data.DeviceStatus
+import com.noop.data.ImportSummary
+import com.noop.data.PairedDeviceRow
+import com.noop.data.SourceKind
+import com.noop.data.WhoopLiveCapabilities
 import com.noop.prefs.EffortScale
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
@@ -180,4 +188,78 @@ object UnitFormatter {
 
     private fun decimalString(v: Double, decimals: Int): String =
         if (decimals == 0) "${v.roundToInt()}" else String.format(Locale.US, "%.${decimals}f", v)
+}
+
+internal fun displayName(device: PairedDeviceRow): String {
+    device.nickname?.takeIf { it.isNotBlank() }?.let { return it }
+    return if (device.model.contains(device.brand, ignoreCase = true)) device.model
+    else "${device.brand} ${device.model}"
+}
+
+internal fun whoopPairedRow(
+    strap: WhoopBleClient.DiscoveredWhoop,
+    model: WhoopModel,
+    nowSeconds: Long,
+): PairedDeviceRow {
+    val label = if (model == WhoopModel.WHOOP4) "4.0" else "5.0 MG"
+    return PairedDeviceRow(
+        id = "whoop-${strap.address}",
+        brand = "WHOOP",
+        model = label,
+        nickname = strap.name?.takeIf { it.isNotBlank() },
+        peripheralId = strap.address,
+        sourceKind = SourceKind.liveBLE.name,
+        capabilities = WhoopLiveCapabilities.encoded(label),
+        status = DeviceStatus.paired.name,
+        addedAt = nowSeconds,
+        lastSeenAt = nowSeconds,
+    )
+}
+
+/**
+ * Emits Test Centre IMPORT trace lines when the IMPORT test mode is active. Counts and wire
+ * categories only — never file names, paths, or biometric values.
+ */
+internal fun emitImportTrace(
+    context: Context,
+    vm: AppViewModel,
+    summary: ImportSummary,
+) {
+    if (!com.noop.testcentre.TestCentre.from(context).active(com.noop.testcentre.TestDomain.IMPORT)) return
+    if (summary.totalRows <= 0) return
+    val kind = com.noop.analytics.ImportTrace.kindWire(summary.source)
+    vm.ble.externalLog(
+        com.noop.analytics.ImportTrace.parserVersionLine(kind, importerVersion = 1),
+        com.noop.testcentre.TestDomain.IMPORT,
+    )
+    val skippedSpans = summary.counts["skippedSpans"] ?: 0
+    for ((rawKey, count) in summary.counts) {
+        if (rawKey == "skippedSpans") continue
+        val category = com.noop.analytics.ImportTrace.categoryWire(summary.source, rawKey)
+        vm.ble.externalLog(
+            com.noop.analytics.ImportTrace.stageLineUnverified(category, rowsIn = count),
+            com.noop.testcentre.TestDomain.IMPORT,
+        )
+    }
+    if (summary.columnCoverage.isNotEmpty()) {
+        vm.ble.externalLog(
+            com.noop.analytics.ImportTrace.columnCoverageLine(
+                stage = "cycles",
+                rows = summary.columnCoverageRows,
+                counts = summary.columnCoverage,
+            ),
+            com.noop.testcentre.TestDomain.IMPORT,
+        )
+    }
+    vm.ble.externalLog(
+        com.noop.analytics.ImportTrace.rejectLine(droppedRows = 0, skippedSpans = skippedSpans),
+        com.noop.testcentre.TestDomain.IMPORT,
+    )
+    val dayKey = if (summary.counts.containsKey("appleDaily")) "appleDaily" else "dailyMetric"
+    val days = summary.counts[dayKey] ?: summary.counts["days"] ?: 0
+    val dayCategory = com.noop.analytics.ImportTrace.categoryWire(summary.source, dayKey)
+    vm.ble.externalLog(
+        com.noop.analytics.ImportTrace.dayDeltaLineUnverified(dayCategory, daysMapped = days),
+        com.noop.testcentre.TestDomain.IMPORT,
+    )
 }

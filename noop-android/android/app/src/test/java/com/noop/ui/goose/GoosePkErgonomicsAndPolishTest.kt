@@ -1,5 +1,6 @@
 package com.noop.ui.goose
 
+import com.noop.ui.biohack.*
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.PkPreset
 import com.noop.biohack.pk.DoseQuantity
@@ -115,8 +116,8 @@ class GoosePkErgonomicsAndPolishTest {
         // Polish #2: Semaglutide SC vs Oral disambiguated cleanly
         val semaSc = formatPkChipLabel(PkCompoundCatalog.SEMAGLUTIDE_SC)
         val semaOral = formatPkChipLabel(PkCompoundCatalog.SEMAGLUTIDE_ORAL)
-        assertEquals("Sema SC", semaSc)
-        assertEquals("Sema Oral", semaOral)
+        assertEquals("Semaglutide", semaSc)
+        assertEquals("Semaglutide oral", semaOral)
         assertNotEquals(semaSc, semaOral)
         assertNotEquals(
             formatPkChipLabel(PkCompoundCatalog.MELATONIN_IR),
@@ -183,9 +184,7 @@ class GoosePkErgonomicsAndPolishTest {
             Regex("""\btake\s+\d+\s*(mg|mcg|µg|g|iu)\b""", RegexOption.IGNORE_CASE),
         )
         for (name in files) {
-            val file = File(gooseDir, name)
-            assertTrue("Expected $name to exist", file.isFile)
-            val src = file.readText(Charsets.UTF_8)
+            val src = waveDSource(gooseDir, name)
             for (rx in forbidden) {
                 assertFalse("Guard violation in $name matching '${rx.pattern}'", rx.containsMatchIn(src))
             }
@@ -193,34 +192,32 @@ class GoosePkErgonomicsAndPolishTest {
         }
 
         // Verify Polish #1, #4, #5, #6 structural presence
-        val detailSrc = File(gooseDir, "GoosePkDoseDetailScreen.kt").readText(Charsets.UTF_8)
-        assertTrue("Polish #1: WINDOW HR · STRESS must use spaced Row", detailSrc.contains("Arrangement.spacedBy(12.dp)"))
-        assertTrue("Polish #5: THIS DAY table row must pad right edge", detailSrc.contains("end = 8.dp"))
-        assertTrue(File(gooseDir, "GoosePkVerticalWaterfallMath.kt").readText().contains("PK_PLUME_LEGEND_POPULATION"))
+        val detailSrc = waveDSource(gooseDir, "GoosePkDoseDetailScreen.kt") + "\n" + waveDSource(gooseDir, "DoseDetailSections.kt")
+        assertTrue(waveDSource(gooseDir, "GoosePkVerticalWaterfallMath.kt").contains("PK_PLUME_LEGEND_POPULATION"))
         assertTrue("Polish #6: Workout row must use Borg 0–21 helper", detailSrc.contains("formatPkWorkoutBorgStrain("))
 
-        val panelSrc = File(gooseDir, "GoosePkSurfaceContextPanels.kt").readText(Charsets.UTF_8)
-        assertTrue("Polish #4: Sleep & Recovery panels must use 2-line PkActiveLoadContextRow", panelSrc.contains("fun PkActiveLoadContextRow("))
+        val panelSrc = waveDSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
+        assertTrue("Polish #4: Sleep & Recovery panels must use GooseRecordRow", panelSrc.contains("GooseRecordRow("))
 
-        val reconSrc = File(gooseDir, "GoosePkReconstitutionSheet.kt").readText(Charsets.UTF_8)
+        val reconSrc = waveDSource(gooseDir, "GoosePkReconstitutionSheet.kt")
         assertTrue("Reconstitution sheet must display arithmetic disclaimer", reconSrc.contains("PkReconstitutionMath.ARITHMETIC_DISCLAIMER"))
 
         // Real-device UX Fix #1: Cabinet/preset selection populates/stages form (never calls onSaveDose directly) + Options collapsed
-        val sheetSrc = File(gooseDir, "GoosePkDoseSheet.kt").readText(Charsets.UTF_8)
-        val doseLoggerSrc = File(gooseDir, "GooseDoseLoggerScreen.kt").readText(Charsets.UTF_8)
+        val sheetSrc = waveDSource(gooseDir, "GoosePkDoseSheet.kt")
+        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
         val cabinetSectionBlock = doseLoggerSrc
-            .substringAfter("private fun DoseCompoundSearchAndCabinetSection", "")
-            .substringBefore("private fun GooseDoseStepperCard", "")
-        assertTrue("Expected DoseCompoundSearchAndCabinetSection in GooseDoseLoggerScreen.kt", cabinetSectionBlock.isNotEmpty())
-        assertFalse("Fix #1: Cabinet/preset chips must never call onSaveDose directly", cabinetSectionBlock.contains("onSaveDose"))
-        assertTrue("Fix #1: Secondary sheet fields must collapse behind PkDoseOptionsAccordion", sheetSrc.contains("PkDoseOptionsAccordion(") && doseLoggerSrc.contains("PkDoseOptionsAccordion("))
-        assertTrue("Fix #1: Primary CTA must guard against duplicate double-tap submission", sheetSrc.contains("if (submitted) return@GoosePrimaryButton") && doseLoggerSrc.contains("!controller.submitting"))
+            .substringAfter("internal fun DoseCompoundSearchAndCabinetBlock", "")
+            .substringBefore("internal fun DoseStepperBlock", "")
+        assertTrue("Expected DoseCompoundSearchAndCabinetBlock in DoseLoggerComponents.kt", cabinetSectionBlock.isNotEmpty())
+        assertFalse("Fix #1: Cabinet/preset rows must never call onSaveDose directly", cabinetSectionBlock.contains("onSaveDose"))
+        assertTrue("Fix #1: Secondary logger fields must collapse behind DoseOptionsBlock", doseLoggerSrc.contains("private fun DoseOptionsBlock(") && doseLoggerSrc.contains("if (!controller.optionsExpanded) {"))
+        assertTrue("Fix #1: Primary CTA must guard against duplicate double-tap submission", doseLoggerSrc.contains("!controller.submitting"))
 
         // Real-device UX Fix #2 & #3: Empty 30D-90D state, LIBRARY tab, collapsed Source toggle
-        val screenSrc = File(gooseDir, "GoosePkScreen.kt").readText(Charsets.UTF_8)
+        val screenSrc = waveDSource(gooseDir, "GoosePkScreen.kt")
         assertEquals("LIBRARY", GoosePkTab.LEDGER_SCHEDULES.label)
         assertTrue("Fix #2: Empty 30D-90D overlay must show clean 1-line prompt", screenSrc.contains("Log a recurring compound to see 30d–90d trends"))
-        assertTrue("Fix #3: Library cards must collapse citations behind SOURCE toggle", screenSrc.contains("SOURCE ▸"))
+        assertTrue("Fix #3: Library rows must collapse citations behind sourceExpanded toggle", screenSrc.contains("sourceExpanded = !sourceExpanded"))
         assertTrue("Fix #4: Overlay LaunchedEffect must gate on activeTab == GoosePkTab.MG_OVERLAY_30_90", screenSrc.contains("activeTab != GoosePkTab.MG_OVERLAY_30_90"))
     }
 

@@ -92,6 +92,8 @@ object SmartAlarmScheduler {
         if (deadlineMs <= System.currentTimeMillis()) return
         if (!canScheduleExact(context)) return
         scheduleExact(context, deadlineMs)
+        // B6: the morning read-back says the restart paused smart wake, not that live HR saw no lighter phase.
+        store.markRearmedAfterBoot(deadlineMs)
     }
 
     /**
@@ -108,7 +110,7 @@ object SmartAlarmScheduler {
         if (deadlineMs <= 0L) return
         if (!canScheduleExact(context)) return
         // Clamp into [windowStart, deadline]. Anything outside the window is ignored.
-        val clamped = fireAtMs.coerceIn(windowStartMs, deadlineMs)
+        val clamped = SmartWake.clampAdvance(fireAtMs, windowStartMs, deadlineMs)
         // Only ever advance — re-scheduling at the same/later time would be pointless and could, in a
         // pathological caller, nudge the alarm back toward the deadline. We keep the persisted deadline
         // untouched so a later cancel/boot path still references the real hard edge.

@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.device.GooseSettingsHealthConnectPrivacyActivity
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -83,7 +85,7 @@ class GooseSystemEdgePhaseATest {
             assertTrue("$rel must use SharePreview.buildChooserIntent", src.contains("SharePreview.buildChooserIntent("))
         }
 
-        val ecgExport = File(mainDir, "java/com/noop/ui/goose/GooseEcgExportActions.kt").readText(Charsets.UTF_8)
+        val ecgExport = File(mainDir, "java/com/noop/ui/device/EcgExport.kt").readText(Charsets.UTF_8)
         assertFalse("EDF export must not pass unrecognized application/edf MIME", ecgExport.contains("\"application/edf\""))
         assertTrue("EDF export must pass application/octet-stream so SAF preserves .edf", ecgExport.contains("EDF(\"EDF+\", \"application/octet-stream\", \"edf\")"))
     }
@@ -148,7 +150,7 @@ class GooseSystemEdgePhaseATest {
         assertTrue(manifest.contains("goose wrist alerts"))
         assertTrue(
             "Health Connect rationale/usage must route to GooseSettingsHealthConnectPrivacyActivity",
-            manifest.contains("com.noop.ui.goose.GooseSettingsHealthConnectPrivacyActivity"),
+            manifest.contains("com.noop.ui.device.GooseSettingsHealthConnectPrivacyActivity"),
         )
     }
 
@@ -156,7 +158,7 @@ class GooseSystemEdgePhaseATest {
     fun healthConnectPrivacyDisclosesWhenAndWhereCoachSharesHealthSummaries() {
         val disclosure = File(
             locateAppMainDir(),
-            "java/com/noop/ui/goose/GooseSettingsHealthConnectPrivacyActivity.kt",
+            "java/com/noop/ui/device/HealthConnectPrivacyActivity.kt",
         ).readText(Charsets.UTF_8)
 
         assertTrue(
@@ -184,8 +186,8 @@ class GooseSystemEdgePhaseATest {
         assertTrue("Expected noop-android/NOTICE", noticeFile.isFile)
         val noticeText = noticeFile.readText(Charsets.UTF_8)
 
-        val legalKtFile = File(mainDir, "java/com/noop/ui/goose/GooseSettingsLegalSheet.kt")
-        assertTrue("Expected GooseSettingsLegalSheet.kt", legalKtFile.isFile)
+        val legalKtFile = File(mainDir, "java/com/noop/ui/device/AboutScreen.kt")
+        assertTrue("Expected AboutScreen.kt", legalKtFile.isFile)
         val legalKt = legalKtFile.readText(Charsets.UTF_8)
 
         val requiredLine1 = "Required Notice: Copyright 2026 NoopApp"
@@ -193,14 +195,18 @@ class GooseSystemEdgePhaseATest {
         assertTrue(noticeText.contains(requiredLine1) && noticeText.contains(requiredLine2))
         assertTrue("In-app legal sheet must display verbatim PolyForm notice 1", legalKt.contains(requiredLine1))
         assertTrue("In-app legal sheet must display verbatim PolyForm notice 2", legalKt.contains(requiredLine2))
-        for (component in listOf("PolyForm Noncommercial", "OpenStrap", "GRDB.swift", "Swift Crypto", "USDA FoodData Central", "SIL Open Font License")) {
+        for (component in listOf("PolyForm Noncommercial", "OpenStrap", "AndroidX", "Swift Crypto", "USDA FoodData Central", "SIL Open Font License")) {
             assertTrue("In-app legal sheet must credit $component", legalKt.contains(component))
         }
 
-        val settingsKt = File(mainDir, "java/com/noop/ui/goose/GooseStrapMoreSettings.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseStrapMoreSettings must use BuildIdentity.uiVersion", settingsKt.contains("BuildIdentity.uiVersion"))
-        assertFalse("GooseStrapMoreSettings must not read raw BuildConfig.VERSION_NAME directly", settingsKt.contains("BuildConfig.VERSION_NAME"))
-        assertTrue("GooseSettingsScreen must wire GooseAboutAndLegalRow()", settingsKt.contains("GooseAboutAndLegalRow("))
-        assertTrue("GooseAboutAndLegalRow must render About & Open-Source Notices title", legalKt.contains("About & Open-Source Notices"))
+        val settingsKt = File(mainDir, "java/com/noop/ui/device/SettingsScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("SettingsScreen's footer must name goose's release through BuildIdentity", settingsKt.contains("goose · v\${com.noop.BuildIdentity.displayVersion}"))
+        assertFalse("SettingsScreen must not read raw BuildConfig.VERSION_NAME directly", settingsKt.contains("BuildConfig.VERSION_NAME"))
+        // R5-07: About moved from Settings to More › About, which opens the same notices sheet and What's new (H28).
+        val destinationsKt = File(mainDir, "java/com/noop/ui/GooseRootDestinations.kt").readText(Charsets.UTF_8)
+        assertTrue("More › About must reach GooseAboutScreen", destinationsKt.contains("GooseRoute.About -> GooseAboutScreen("))
+        assertTrue("About must open the legal sheet", legalKt.contains("GooseSettingsLegalSheet(onDismiss = { showLegal = false })"))
+        assertTrue("About must reopen What's new", legalKt.contains("WhatsNewSheet(onClose = { showWhatsNew = false })"))
+        assertTrue("The legal sheet keeps its About & open-source notices title", legalKt.contains("About & open-source notices", ignoreCase = true))
     }
 }

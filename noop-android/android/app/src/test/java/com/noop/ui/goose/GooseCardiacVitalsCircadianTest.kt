@@ -1,5 +1,16 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.ChargeConfidenceLevel
+import com.noop.ui.HealthMonitorReducer
+import com.noop.ui.RecoveryTier
+import com.noop.ui.RecoveryUiState
+import com.noop.ui.Vital
+import com.noop.ui.spo2BandForDisplay
+import com.noop.ui.trends.GooseMetricSeriesLoader
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.CircadianEngine
 import com.noop.analytics.IllnessSignalEngine
 import com.noop.analytics.SleepRegularity
@@ -19,6 +30,9 @@ import com.noop.ui.HealthVitalsLogic
 import com.noop.ui.JOURNAL_DEVICE_ID
 import com.noop.ui.logicalDay
 import com.noop.ui.mergeJournalEntries
+import com.noop.ui.device.buildEcgDualLensUiModel
+import com.noop.ui.device.deriveEcgStripContextChips
+import com.noop.ui.trends.buildHealthMonitorBulletMap
 import com.noop.vitals.Spo2HonestyGuard
 import java.nio.file.Files
 import java.time.ZoneId
@@ -36,6 +50,7 @@ import java.time.ZoneOffset
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
+import com.noop.ui.sleep.GooseSleepCircadianMath
 
 /**
  * Pure-JVM verification suite for RC-H13 Lane B:
@@ -187,7 +202,7 @@ class GooseCardiacVitalsCircadianTest {
         assertEquals(Spo2HonestyGuard.Spo2Provenance.HEALTH_CONNECT, hcNight.provenance)
         assertEquals(97.4, hcNight.spo2Pct ?: -1.0, 0.01)
         assertTrue(
-            GooseVitalRangeMath.allowSpo2Plot(
+            VitalRangeMath.allowSpo2Plot(
                 isEstimate = false,
                 isNoData = false,
                 state = Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT,
@@ -228,7 +243,7 @@ class GooseCardiacVitalsCircadianTest {
             recentDays = listOf(pureCsvDay, backfilledUncoveredDay, wornMgDay),
             hcSpo2ByDay = hcMap,
         )
-        assertEquals("WHOOP CSV", tags[LocalDate.of(2026, 11, 26)])
+        assertEquals("IMPORTED", tags[LocalDate.of(2026, 11, 26)])
         assertEquals("HEALTH CONNECT", tags[LocalDate.of(2026, 11, 27)])
         assertEquals("HEALTH CONNECT", tags[LocalDate.of(2026, 11, 28)])
 
@@ -244,6 +259,7 @@ class GooseCardiacVitalsCircadianTest {
             vitals = emptyList(),
             spo2ToggleEnabled = true,
             hcSpo2ByDay = hcMap,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT, hmModel.spo2HonestyState.state)
         assertEquals("Health Connect", hmModel.spo2Caption)
@@ -254,6 +270,7 @@ class GooseCardiacVitalsCircadianTest {
             vitals = emptyList(),
             spo2ToggleEnabled = true,
             hcSpo2ByDay = hcMap,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT, carriedModel.spo2HonestyState.state)
         assertEquals("Health Connect · 2d ago", carriedModel.spo2Caption)
@@ -293,13 +310,14 @@ class GooseCardiacVitalsCircadianTest {
             days = baselineDays + nominalRow,
             hcSpo2ByDay = nominalHc,
             recoveryTier = RecoveryTier.High,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(GooseDeviationRadarMath.StatusTier.ALL_IN_RANGE, nominalRadar.statusTier)
         assertEquals(5, nominalRadar.lanes.size)
         assertEquals("HC", nominalRadar.lanes.last().provenanceBadge)
         assertFalse(nominalRadar.autoExpanded)
         assertNull(resolveTodayAnomalyBanner(
-            RecoveryUiState.Scored(82.0, RecoveryTier.High, ChargeConfidenceLevel.SOLID, 20, false, 0.0),
+            RecoveryUiState.Scored(82.0, RecoveryTier.High, ChargeConfidenceLevel.SOLID, 20, false, 0.0, temp = TemperatureUnit.CELSIUS),
             nominalRadar,
         ))
 
@@ -314,6 +332,7 @@ class GooseCardiacVitalsCircadianTest {
             selectedDate = nominalDate,
             days = baselineDays + shiftedRow,
             recoveryTier = RecoveryTier.Low,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(GooseDeviationRadarMath.StatusTier.MULTI_SIGNAL_WATCH, watchRadar.statusTier)
         assertTrue(watchRadar.shiftedCount >= 3)
@@ -321,7 +340,7 @@ class GooseCardiacVitalsCircadianTest {
         assertTrue(watchRadar.trainingPrescription.contains("0.0-6.0"))
 
         val todayBanner = resolveTodayAnomalyBanner(
-            RecoveryUiState.Scored(28.0, RecoveryTier.Low, ChargeConfidenceLevel.SOLID, 20, false, 0.9),
+            RecoveryUiState.Scored(28.0, RecoveryTier.Low, ChargeConfidenceLevel.SOLID, 20, false, 0.9, temp = TemperatureUnit.CELSIUS),
             watchRadar,
         )
         assertNotNull("Multi-signal RAISED shift must surface Today DETAILS strip even without feverFlagged", todayBanner)
@@ -332,6 +351,7 @@ class GooseCardiacVitalsCircadianTest {
             selectedDate = nominalDate,
             days = baselineDays + shiftedRow,
             confounderAlcohol = true,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(GooseDeviationRadarMath.StatusTier.CONFOUNDER_EXPLAINED, alcoholRadar.statusTier)
         assertTrue(alcoholRadar.statusHeadline.contains("alcohol"))
@@ -348,6 +368,7 @@ class GooseCardiacVitalsCircadianTest {
         val reboundRadar = GooseDeviationRadarMath.evaluate(
             selectedDate = baseDate.plusDays(21),
             days = baselineDays + day21Peak + day22Rebound,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertTrue(
             "Expected improving/rebounding trajectory copy, got: ${reboundRadar.trajectoryHeadline}",
@@ -388,6 +409,8 @@ class GooseCardiacVitalsCircadianTest {
             balanceText = "-1h 30m",
             needText = "8h 00m",
             tone = "warning",
+            balanceMin = -90.0,
+            needMin = 480.0,
         )
         // Synthetic circadian HR profile with acrophase at 16:30 -> nadir at 04:30 (2.5h before 07:00 wake)
         val alignedBins = (0 until 24).map { h ->
@@ -406,8 +429,8 @@ class GooseCardiacVitalsCircadianTest {
             hrDaysObserved = 10,
         )
         assertEquals(7, lockedModel.streakNights)
-        assertEquals("7-NIGHT LOCK", lockedModel.streakBadgeText)
-        assertEquals("SRI 88 · HIGH", lockedModel.sriPillText)
+        assertEquals("7 nights in a row on time", lockedModel.streakBadgeText)
+        assertEquals("Regularity 88 · High", lockedModel.sriPillText)
         assertEquals("03:00", lockedModel.targetMidpointText)
         assertTrue(lockedModel.nights.all { it.withinTargetBand && !it.shiftedWarning })
         assertTrue(lockedModel.phaseAligned)
@@ -415,6 +438,8 @@ class GooseCardiacVitalsCircadianTest {
         // 07:00 wake minus (480m base + 30m debt repay = 510m) = 22:30 center -> 22:15–22:45 window
         assertEquals(510, lockedModel.tonightNeedMinutes)
         assertEquals("22:15–22:45", lockedModel.targetBedtimeWindowText)
+        // The 30m is tonight's repayment; the debt is the ledger's own 1h 30m.
+        assertTrue(lockedModel.targetBedtimeReasonText, lockedModel.targetBedtimeReasonText.contains("+30m toward 1h 30m debt"))
 
         // Weekend social jetlag (+3h delayed sleep on anchor night: 02:00 -> 10:00, midpoint 06:00)
         val jetlagNights = lockedNights.dropLast(1) + GooseSleepCircadianMath.NightWindowInput(
@@ -467,6 +492,7 @@ class GooseCardiacVitalsCircadianTest {
             journalByDay = journalByDay,
             pinnedBaselineId = "strip-base",
             zoneId = zone,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertTrue(chips.contains("Baseline"))
         assertTrue(chips.contains("Post-Running · 45m"))
@@ -505,13 +531,14 @@ class GooseCardiacVitalsCircadianTest {
             selectedDate = targetDate,
             days = baselineDays + fourShiftedRow,
             recoveryTier = RecoveryTier.Low,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertTrue("10.0 WHOOP strain must not activate strain confounder", moderatePriorRadar.confoundersActive.isEmpty())
         assertEquals(GooseDeviationRadarMath.StatusTier.MULTI_SIGNAL_WATCH, moderatePriorRadar.statusTier)
         assertEquals(IllnessSignalEngine.Level.RAISED, moderatePriorRadar.illnessResult?.level)
         assertNotNull(
             resolveTodayAnomalyBanner(
-                RecoveryUiState.Scored(26.0, RecoveryTier.Low, ChargeConfidenceLevel.SOLID, 20, false, 1.0),
+                RecoveryUiState.Scored(26.0, RecoveryTier.Low, ChargeConfidenceLevel.SOLID, 20, false, 1.0, temp = TemperatureUnit.CELSIUS),
                 moderatePriorRadar,
             ),
         )
@@ -532,6 +559,7 @@ class GooseCardiacVitalsCircadianTest {
             selectedDate = targetDate,
             days = hardPriorBaseline + twoSignalWorkoutRow,
             recoveryTier = RecoveryTier.Medium,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(GooseDeviationRadarMath.StatusTier.CONFOUNDER_EXPLAINED, workoutExplainedRadar.statusTier)
         assertTrue(
@@ -546,6 +574,7 @@ class GooseCardiacVitalsCircadianTest {
             days = hardPriorBaseline + fourShiftedRow,
             feverFlagged = true,
             recoveryTier = RecoveryTier.Low,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(GooseDeviationRadarMath.StatusTier.MULTI_SIGNAL_WATCH, feverAfterHardStrain.statusTier)
         assertEquals(IllnessSignalEngine.Level.RAISED, feverAfterHardStrain.illnessResult?.level)
@@ -642,6 +671,7 @@ class GooseCardiacVitalsCircadianTest {
             vitals = emptyList(),
             spo2ToggleEnabled = true,
             hcSpo2ByDay = mapOf(dayIso to 98.2),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT, hmValidHc.spo2HonestyState.state)
         assertEquals(98.2, hmValidHc.spo2HonestyState.spo2Pct ?: -1.0, 0.01)
@@ -652,6 +682,7 @@ class GooseCardiacVitalsCircadianTest {
             vitals = emptyList(),
             spo2ToggleEnabled = true,
             hcSpo2ByDay = mapOf(dayIso to Double.NaN),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_CSV_ONLY, hmInvalidHc.spo2HonestyState.state)
         assertEquals(95.0, hmInvalidHc.spo2HonestyState.spo2Pct ?: -1.0, 0.01)
@@ -724,6 +755,7 @@ class GooseCardiacVitalsCircadianTest {
             journalByDay = pillJournal,
             pinnedBaselineId = null,
             zoneId = zone,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertFalse("Sleeping pill / chilled must never emit Unwell ECG chip", chips.contains("Unwell"))
 

@@ -32,7 +32,7 @@ Layer C (Editorial Dawn)         — Calm obsidian shell, atmospheric wash, monu
 | `GooseSailingBiomarkersScreen` | **Layer B** | Underline switcher (`Sailing Telemetry \| Biomarker Vault`), tack-burst oscilloscope trace, hairline 2×2 on-water physiology grid, ACWR mono readout, bloodwork optimal-vs-standard instrument table. |
 | `GooseMoreScreen` | **Layer C** | Full-bleed obsidian list with bare `18dp` monochrome icons and `0.5dp` hairline dividers. Zero rounded card wrapper, zero colored icon squares. |
 | `GooseStrapHubScreen` | **Layer B** | Explicit `SM-01`–`SM-04` link state, hardware telemetry strip (`BATTERY / VOLTAGE / WRIST`), safe ACK-23 gate, background connection control, monochrome utility rows, monospace BLE Link Ledger. |
-| `GooseSettingsScreen` & `GooseLocalBackupScreen` | **Layer C → B** | Hairline-separated groups; `System Health` rendered in sharp Layer B instrument styling (DB/free-space mono telemetry, status dots, `Run Check`, `Arm Local Backup`, `Allow Unrestricted Battery`); Safe Mode recovery banner; WHOOP CSV history import; `.noopbak`, Biohack Vault `.json`, WHOOP CSV, and Scheduled Folder sections. |
+| `GooseSettingsScreen` & `GooseLocalBackupScreen` | **Layer C → B** | Hairline-separated groups; `System Health` rendered in sharp Layer B instrument styling (DB/free-space mono telemetry, status dots, `Run Check`, `Arm Local Backup`, `Allow Unrestricted Battery`); Safe Mode recovery banner; 900-day WHOOP CSV bridge; `.noopbak`, Biohack Vault `.json`, WHOOP CSV, and Scheduled Folder sections. |
 | `GooseActionFlows` (`+` Sheet, Journal, Live HR) | **Layer C → B** | Calm obsidian bottom sheet with bare monochrome icons; tri-state Yes/No/Skip journal rows without neon blobs; Layer B Live HR & R-R beat readout. |
 
 ---
@@ -105,6 +105,10 @@ Goose enforces a strict **two-layer token architecture** inside `GooseTheme.kt` 
 
 ---
 
+### 3.1 Spacing (`GooseSpacing`, `GooseTheme.kt`)
+
+The scale already in use, named with today's values: `S4 S6 S8 S10 S12 S14 S16` (dp), plus `PanelGap` (12) and `PanelInsetH`/`PanelInsetV` (16/14) as applied by `GooseInstrumentPanel`. New and touched code uses the names; raw `n.dp` literals are replaced page by page. Date labels come from `formatDayLabel` / `formatShortDayLabel` (`GooseUi.kt`), not a hand-built formatter.
+
 ## 4. Instrument & Visualization Anatomy
 
 ### 4.1 Layer C Monumental Editorial Dial (`GooseEditorialDial`)
@@ -134,6 +138,10 @@ Goose enforces a strict **two-layer token architecture** inside `GooseTheme.kt` 
 - Monospace time/value ticks (`00:00`, `12:00`, `NOW`).
 
 ---
+
+
+### 4.6 Shared chart (`GooseScrubbableChart`, `GooseChartSeries`)
+Every daily chart is a `GooseChartSeries`. Mark types: `BAR`, `SIGNED_BAR`, `LINE`, `LINE_WITH_DOTS`, `STEP`, `DOTS`, `AREA` (line with a faint fill to the axis), `RANGE_BAR` (floating min-to-max bar with a value tick). `overlaySeries` (`ChartOverlaySeries`) draws any number of extra lines on the primary x/y axes, never one lane each; the y domain covers all of them; default empty. Overlays are drawn in the cached static layer (`drawWithCache`); only the crosshair is drawn in the scrub layer, and the scrub readout stays on the primary series.
 
 ## 5. Banned Anti-Slop Rules
 
@@ -195,6 +203,8 @@ Every Goose Compose surface is audited against four concrete craft disciplines:
 | **Per-Tab Scroll Continuity** | Independent `ScrollState` per tab + tap-active-tab `animateScrollTo(0)` | Switching tabs never resets scroll; re-tapping the active pill scrolls smoothly to top. |
 | **Date Stepping (`< Date >` + Swipe)** | Horizontal swipe on header date strip + `0.78f` opacity hold while querying | Zero blank flicker: previous day stays visible until the new date snapshot resolves. |
 | **Consistent 1-Tap Drill-Downs from Today** | Dial → `RecoveryDetail`; Sleep meter → `Sleep`; Strain meter → `StrainDetail`; `HRV/RHR` → `TelemetryGrid`; `Resp` → `HealthMonitor`; `GRID` / row → `TelemetryGrid` | Every summary primitive on Today maps directly to its Layer B instrument counterpart. |
+
+**Routes.** One back stack: `GooseRoute` / `GooseDrilldownRoute` in `GooseRoot.kt` and `GooseDrilldownRouter.kt`, each with a string encode/decode and a round-trip arm in `GooseRouteRoundTripTest`. A page that needs its own sub-page (food meal/item/week, strength progression) is a route, not an in-page stack with its own Back handler. `StrengthProgression` and `FoodDay(FoodFrame)` are the first; the page lanes move the remaining in-page stacks onto routes.
 
 ### 7.3 24-Hour User Rhythm (`GooseDailyRhythm`)
 Directly below Today's autonomic strip sits **one** calm contextual prompt driven by local wall-clock time without shifting the core vertical spine:

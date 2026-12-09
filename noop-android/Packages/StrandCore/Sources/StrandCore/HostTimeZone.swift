@@ -138,6 +138,17 @@ public enum HostTimeZone {
         return cal
     }
 
+    /// Calendar in the host zone now: the default for every food calendar parameter, since
+    /// `Calendar.current` is UTC inside the Android core.
+    public static var calendar: Calendar { calendar(at: Date()) }
+
+    /// Noon on civil day `day` in `calendar`'s zone, so a day key never slides to a neighbouring local day.
+    public static func noon(forDayKey day: String, calendar: Calendar = HostTimeZone.calendar) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))
+    }
+
     /// Local `yyyy-MM-dd` key at Unix epoch second `ts`, using the offset in force at `ts`.
     public static func dayKey(forEpoch ts: Int) -> String {
         AnalyticsEngine.dayString(ts, offsetSec: offsetSec(forEpoch: ts))

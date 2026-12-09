@@ -239,7 +239,7 @@ class StrapLogArchiveTest {
         )
         byThreshold.append(batch.last())
         // Wait briefly for the background IO executor to drain the 128-byte threshold flush.
-        val deadlineThreshold = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+        val deadlineThreshold = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
         while (System.nanoTime() < deadlineThreshold) {
             if (process(dirThreshold, 10).exportLines().contains(batch.last())) break
             Thread.sleep(15)
@@ -258,7 +258,7 @@ class StrapLogArchiveTest {
             flushThresholdBytes = 64 * 1024,
         )
         byTimer.append("timer-flushed-line")
-        val deadlineTimer = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+        val deadlineTimer = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
         while (System.nanoTime() < deadlineTimer) {
             if (process(dirTimer, 10).exportLines().contains("timer-flushed-line")) break
             Thread.sleep(15)

@@ -127,7 +127,7 @@ class DataRangeScanTest {
      */
     @Test fun `pagesBehind real captures`() {
         val cases = listOf(
-            // WHOOP4, cmdOff 6 (Android device capture, #791)
+            // WHOOP4, cmdOff 6 (Galaxy S24 Ultra capture, #791)
             Triple(
                 "aa4c00a7247e220a01010000000050070100a307010050070100000000000000020035030000" +
                     "c2fc13008046394b00000000bbe1636aa02d0000bbe1636aa02d0000c6e4636ac07c000000000447ea04",

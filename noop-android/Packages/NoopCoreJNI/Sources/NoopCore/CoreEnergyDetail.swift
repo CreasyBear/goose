@@ -49,10 +49,8 @@ enum CoreEnergyDetail {
         guard let profile = settings.energyProfile else {
             return Output(today: today, day: day, summaries: [], points: [], bands: [], comparison: mode, comparisonPoints: [])
         }
-        // The adaptive estimate is the summaries' prior, as `energySummaries` reads it on Apple.
-        let prior = await NutritionReads.adaptiveEstimate(reader: reader, asOf: now)?.estimatedDailyKcal
-        let summaries = await CoreEnergyPlan.summaries(reader: reader, settings: settings, profile: profile,
-                                                       days: historyDays, now: now, adaptivePrior: prior).map(summary)
+        let summaries = await daySummaries(reader: reader, settings: settings, profile: profile,
+                                           days: historyDays, now: now).map(summary)
         let rate = await dayRate(reader: reader, settings: settings, day: day)
         let selected = summaries.last { $0.day == day }
         var training: Double?, movement: Double?
@@ -87,14 +85,35 @@ enum CoreEnergyDetail {
                       intake: intake, usualTotal: EnergyUsualDay.total(summaries.map { (day: $0.day, total: $0.total) }, today: today))
     }
 
-    /// Today's summary alone, for the Today card (`EnergyCard`): the same 30-day read, without the day's curve.
+    /// Total and active burn from the same day summaries as Food & Energy, for a selected calendar window.
+    struct DailyBurn: Encodable {
+        let day: String
+        let total: Double?
+        let active: Double?
+    }
+
+    /// The one read of the day summaries behind every burn figure (Energy, Strain, Food): the adaptive estimate is the
+    /// summaries' prior, as `energySummaries` reads it on Apple, and today's row is repaired.
     @MainActor
-    static func today(reader: StoreReader, settings: CoreGoals.Settings, now: Date = Date()) async -> Summary? {
-        guard let profile = settings.energyProfile else { return nil }
+    static func daySummaries(reader: StoreReader, settings: CoreGoals.Settings, profile: UserProfile, days: Int,
+                             now: Date) async -> [DailyEnergySummary] {
         let prior = await NutritionReads.adaptiveEstimate(reader: reader, asOf: now)?.estimatedDailyKcal
-        let today = StoreReader.localDayKey(now)
-        return await CoreEnergyPlan.summaries(reader: reader, settings: settings, profile: profile, days: historyDays,
-                                              now: now, adaptivePrior: prior).last { $0.day == today }.map(summary)
+        return await CoreEnergyPlan.summaries(reader: reader, settings: settings, profile: profile, days: days,
+                                              now: now, adaptivePrior: prior)
+    }
+
+    @MainActor
+    static func burns(reader: StoreReader, settings: CoreGoals.Settings, from: String, to: String,
+                      now: Date = Date()) async -> [DailyBurn] {
+        guard let profile = settings.energyProfile, from <= to,
+              let start = HostTimeZone.utcMidnightEpoch(forDayKey: from),
+              let today = HostTimeZone.utcMidnightEpoch(forDayKey: StoreReader.localDayKey(now)) else { return [] }
+        // Same window, prior and `now` as the Energy page; a finished day's total is already its full day.
+        let days = max(historyDays, (today - start) / 86_400 + 1)
+        let summaries = await daySummaries(reader: reader, settings: settings, profile: profile, days: days, now: now)
+        return summaries.filter { $0.day >= from && $0.day <= to }.map {
+            DailyBurn(day: $0.day, total: $0.totalBurnedSoFar, active: $0.activeBurnedSoFar)
+        }
     }
 
     static func summary(_ s: DailyEnergySummary) -> Summary {

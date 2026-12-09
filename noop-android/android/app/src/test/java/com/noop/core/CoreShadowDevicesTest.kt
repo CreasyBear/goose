@@ -125,7 +125,7 @@ class CoreShadowDevicesTest {
             val read = CoreRuntime.withReaderScope { snapshot ->
                 switcher.start()
                 assertTrue(entered.await(5, TimeUnit.SECONDS))
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
                 while (switcher.isAlive && switcher.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
                     Thread.yield()
                 }

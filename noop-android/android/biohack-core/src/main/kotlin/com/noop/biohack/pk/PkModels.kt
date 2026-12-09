@@ -1,6 +1,8 @@
 package com.noop.biohack.pk
 
 import com.noop.biohack.DoseEvent
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 
 /**
@@ -480,14 +482,22 @@ data class PkDoseInput(
     val doseUnknown: Boolean = false,
     val overrideHalfLifeHours: Double? = null,
     val scheduleId: String? = null,
+    val utcOffsetSeconds: Int? = null,
 ) {
     init {
+        require(utcOffsetSeconds == null || utcOffsetSeconds in -64_800..64_800) {
+            "utcOffsetSeconds must be in -64800..64800"
+        }
         if (overrideHalfLifeHours != null) {
             require(overrideHalfLifeHours.isFinite() && overrideHalfLifeHours > 0.0) {
                 "overrideHalfLifeHours must be finite and > 0"
             }
         }
     }
+
+    /** Returns the dose's recorded capture offset [ZoneId], falling back to [fallback] when unset. */
+    fun captureZoneOr(fallback: ZoneId): ZoneId =
+        utcOffsetSeconds?.let(ZoneOffset::ofTotalSeconds) ?: fallback
 }
 
 data class PkBodyContext(
@@ -673,9 +683,9 @@ data class PkTrialAdvice(
  */
 enum class DoseSourceKind(val label: String) {
     MANUAL("Logged"),
-    SCHEDULE("Schedule"),
-    FOOD_LOG_MEASURED("Food log"),
-    FOOD_LOG_ESTIMATED("Food log (est.)"),
+    SCHEDULE("Scheduled"),
+    FOOD_LOG_MEASURED("Imported"),
+    FOOD_LOG_ESTIMATED("Estimated"),
     ;
 
     companion object {

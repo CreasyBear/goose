@@ -1,5 +1,17 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.biohack.IntakeCommitExecutor
+import com.noop.ui.biohack.IntakeFoodBackend
+import com.noop.ui.biohack.IntakeStagingPersistence
+import com.noop.ui.biohack.IntakeStagingPhase
+import com.noop.ui.biohack.IntakeStagingReducer
+import com.noop.ui.biohack.IntakeStagingState
+import com.noop.ui.biohack.IntakeUndoResult
+import com.noop.ui.biohack.StagedIntakeItem
+import com.noop.ui.today.PkStackBundleResolver
+import com.noop.ui.today.stackRecipe
+import com.noop.ui.trends.ioDispatcher
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.PkCompoundOverride
 import com.noop.biohack.PkInventoryItem
@@ -107,6 +119,39 @@ class IntakeStagingStateMachineTest {
 
         override fun entriesForDay(dayKey: String): List<CoreFood.Entry> =
             entriesById.values.filter { it.day == dayKey }
+    }
+
+    @Test fun restoredNamedTraySavesOnlyCheckedMembersAndUndoesOnlyTheirStock() = runBlocking {
+        val store = InMemoryBiohackStore()
+        val cafe = PkCompoundCatalog.CAFFEINE
+        val tea = PkCompoundCatalog.L_THEANINE
+        val entries = listOf(cafe, tea).map { spec ->
+            StagedIntakeItem.Dose(spec.id, spec, spec.name, spec.defaultDose)
+        }
+        PkStackBundleResolver.saveCustomStackFromStagedDoses("Test stack", entries, store, 42)
+        val bundle = PkStackBundleResolver.resolveBundles(emptyList(), store.listPresets(), emptyList(), listOf(cafe, tea)).single()
+        val first = bundle.items.first { it.compoundSpec.id == tea.id }.stagedDose
+        val day = LocalDate.of(2026, 12, 1)
+        val at = day.atTime(8, 0).toEpochSecond(ZoneOffset.UTC)
+        val staged = IntakeStagingReducer.stageAll(IntakeStagingState.Empty, listOf(first), at)
+        val stepped = IntakeStagingReducer.stepItemCount(staged, first.key, 1)
+        val restored = IntakeStagingPersistence.decode(IntakeStagingPersistence.encode(stepped))
+        val food = FakeIntakeFoodBackend()
+        store.upsertInventory(PkInventoryItem(tea.id, "mg", 1000.0))
+        val receipt = IntakeCommitExecutor.commit(restored.stagedItems, at, day.toString(), null, store, food,
+            ZoneOffset.UTC, nowEpochMs = 1000, ioDispatcher = Dispatchers.Unconfined)
+        val dose = store.listAllDoses().single()
+        assertEquals("Test stack", receipt.summaryLabel)
+        assertEquals(listOf(dose.id), dose.stack!!.memberIds)
+        assertEquals(first.quantity.amount * 2, dose.doseAmount, 0.0)
+        assertEquals(bundle.items.first().stagedDose.stackRecipe, dose.stack!!.recipe)
+        val replay = IntakeCommitExecutor.commit(restored.stagedItems, at, day.toString(), null, store, food,
+            ZoneOffset.UTC, nowEpochMs = 1030, ioDispatcher = Dispatchers.Unconfined)
+        assertEquals("Already logged", replay.summaryLabel)
+        assertTrue(replay.insertedDoseIds.isEmpty())
+        assertTrue(receipt.undo(nowEpochMs = 1500) is IntakeUndoResult.Undone)
+        assertTrue(store.listAllDoses().isEmpty())
+        assertEquals(1000.0, store.getInventory(tea.id)!!.remainingAmount, 0.0)
     }
 
     @Test
@@ -421,9 +466,8 @@ class IntakeStagingStateMachineTest {
         // Post-commit: dose exists, remainingAmount stayed clamped at 0.0, and snapshot was captured
         assertEquals(1, store.listAllDoses().size)
         assertEquals(0.0, store.getInventory(PkCompoundCatalog.L_THEANINE.id)!!.remainingAmount, 1e-9)
-        assertEquals(1, receipt.inventoryDeltas.size)
-        assertEquals(preEmptyInv, receipt.inventoryDeltas.single().previousItem)
-        assertEquals(0.0, receipt.inventoryDeltas.single().decrementedAmount, 1e-9)
+        assertEquals(1, receipt.stockCount)
+        assertEquals(0.0, store.capturedStock(receipt.insertedDoseIds.single())!!.second, 1e-9)
 
         // Undo must delete the dose AND leave remainingAmount == 0.0 (never fabricating +200.0 mg!)
         val undoResult = receipt.undo(nowEpochMs = 12_000L)

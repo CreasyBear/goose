@@ -9,6 +9,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import com.noop.ui.sleep.computeNocturnalRhrNadirOffsetHours
+import com.noop.ui.sleep.computeSleepNadirSummary
 
 class GooseNocturnalNadirMathTest {
 
@@ -134,11 +136,8 @@ class GooseNocturnalNadirMathTest {
         assertTrue("Expected nadir near 3.0h (ignoring excluded 32 bpm), got ${summary!!.offsetHours}", summary.offsetHours in 2.7..3.3)
         assertEquals(48, summary.nadirBpm)
         assertEquals(61, summary.onsetBpm)
-        assertTrue(formatSleepNadirTag(summary).startsWith("NADIR 48 · +3."))
-        assertTrue(formatSleepNadirFooter(summary).startsWith("ONSET 61 → NADIR 48 bpm (+3."))
 
-        // Sparse night returns null and falls back to HR OVERLAY footer
+        // Sparse night returns null
         assertNull(computeSleepNadirSummary(night, epochs = null, hrPoints = emptyList()))
-        assertEquals("HR OVERLAY", formatSleepNadirFooter(null))
     }
 }

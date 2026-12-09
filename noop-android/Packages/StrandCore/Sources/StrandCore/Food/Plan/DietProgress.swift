@@ -88,7 +88,7 @@ public enum DietProgress {
     public static func resolve(plan: DietPlan, goalWeightKg: Double?, weighIns: [(day: String, kg: Double)],
                                bodyFat: [(day: String, value: Double)] = [], waist: [(day: String, value: Double)] = [],
                                strengthChangePercent: Double? = nil) -> Progress? {
-        let samples = weighIns.compactMap { w in WeightSeries.date(forDay: w.day).map { (date: $0, value: w.kg) } }
+        let samples = weighIns.compactMap { w in HostTimeZone.noon(forDayKey: w.day).map { (date: $0, value: w.kg) } }
             .filter { $0.value.isFinite && $0.value > 0 }.sorted { $0.date < $1.date }
         let smoothed = WeightTrendSummary.smoothedSeries(samples)
         guard let trend = smoothed.last?.value else { return nil }
@@ -105,7 +105,7 @@ public enum DietProgress {
             if inRange, let last = smoothed.last?.date {
                 let outside = smoothed.last { abs($0.value - start) > holdBandKg }?.date
                 // Counted from the plan's start at the earliest: weeks before the plan were not holding it.
-                let planStart = WeightSeries.date(forDay: plan.startDay) ?? .distantPast
+                let planStart = HostTimeZone.noon(forDayKey: plan.startDay) ?? .distantPast
                 let since = max(outside ?? smoothed.first?.date ?? last, planStart)
                 weeks = Int(last.timeIntervalSince(since) / (7 * 86_400))
             }

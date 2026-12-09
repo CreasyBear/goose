@@ -11,6 +11,7 @@ import com.noop.biohack.JournalProposal
 import com.noop.biohack.MealTimingProposal
 import com.noop.biohack.MetabolicDayLog
 import com.noop.biohack.Pharmacokinetics
+import com.noop.ui.biohack.saveCheckInDose
 import com.noop.core.CoreFood
 import com.noop.core.CoreRead
 import com.noop.core.CoreReaderState
@@ -373,6 +374,21 @@ class ConciergeCardExecutor(
     }
 }
 
+internal fun buildConciergeCaffeineDoseEvent(
+    dayKey: String,
+    index: Int,
+    dose: CaffeineDoseProposal,
+    zone: ZoneId = ZoneId.systemDefault(),
+): DoseEvent = DoseEvent(
+    id = "concierge_caf_${dayKey}_${dose.inferredEpochSec}_$index",
+    compoundId = Pharmacokinetics.CAFFEINE.id,
+    compoundName = dose.label,
+    doseMg = dose.totalMg,
+    takenAtEpochSec = dose.inferredEpochSec,
+    halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
+    utcOffsetSeconds = com.noop.biohack.captureOffsetSeconds(dose.inferredEpochSec, zone),
+)
+
 /**
  * Production Android [ConciergeCommitSink] talking strictly to non-UI stores on [Dispatchers.IO].
  * Zero `com.noop.ui.*` imports and zero writes to `NoopPrefs.KEY_STRAP_SETTING_WRITES`.
@@ -498,16 +514,7 @@ class AndroidConciergeCommitSink(
         if (caffeineDoses.isNotEmpty() || mealTiming != null) {
             val biohackStore = BiohackStoreProvider.get(context)
             for ((idx, dose) in caffeineDoses.withIndex()) {
-                biohackStore.logDose(
-                    DoseEvent(
-                        id = "concierge_caf_${dayKey}_${dose.inferredEpochSec}_$idx",
-                        compoundId = Pharmacokinetics.CAFFEINE.id,
-                        compoundName = dose.label,
-                        doseMg = dose.totalMg,
-                        takenAtEpochSec = dose.inferredEpochSec,
-                        halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
-                    ),
-                )
+                biohackStore.saveCheckInDose(buildConciergeCaffeineDoseEvent(dayKey, idx, dose))
                 extraWrites += 1
             }
             if (mealTiming != null) {

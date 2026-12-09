@@ -21,6 +21,14 @@
     native <methods>;
 }
 
+# R5-06 reflection audit (R8 full mode). Glance builds an ActionCallback by class name from the widget's
+# action parameters (`actionRunCallback<T>()`), so its implementations keep their no-arg constructor. The other
+# reflection targets carry their own consumer rules and need nothing here: ViewModels (lifecycle-viewmodel),
+# WorkManager workers (work-runtime), Health Connect (connect-client), Compose's LocalLifecycleOwner (fixed by
+# lifecycle 2.8.3, see build.gradle.kts), manifest components (AAPT). The only JNI entry point is SwiftCore above;
+# the native side calls no Java method by name.
+-keep class * implements androidx.glance.appwidget.action.ActionCallback { <init>(); }
+
 # Tink (pulled in by androidx.security:security-crypto for the encrypted AI-key store)
 # references errorprone annotations that aren't on the runtime classpath. They're
 # compile-time only and safe to ignore under R8.

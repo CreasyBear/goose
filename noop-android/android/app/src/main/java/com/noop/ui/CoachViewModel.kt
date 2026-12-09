@@ -1031,3 +1031,28 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/**
+ * A question handed over by the Today Coach launcher sheet, for [CoachScreen] to send once (#1862).
+ *
+ * `@Volatile` because it is written on the main thread and read by the screen's first composition.
+ * Setting it performs NO network work by itself; the send still happens in the Coach screen, which owns
+ * the consent and error surface.
+ */
+object CoachHandoff {
+    @Volatile
+    var pendingPrompt: String? = null
+
+    /** A metric handed over by "Ask coach" (title and the card's summary), read once by the chat. */
+    @Volatile
+    var pendingCard: Pair<String, String>? = null
+
+    fun consumeCard(): Pair<String, String>? = pendingCard.also { pendingCard = null }
+
+    /** Take the pending question and clear it, so a recomposition cannot send it twice. */
+    fun consume(): String? {
+        val p = pendingPrompt
+        pendingPrompt = null
+        return p
+    }
+}

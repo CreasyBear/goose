@@ -17,7 +17,7 @@ public enum DietActiveDay {
     /// (1 for a past day), `realToStrap` the real burn divided by the strap's when it is known.
     public static func bonusKcal(plan: DietPlan, day: String, burnedKcal: Double?, usualStrapKcal: Double,
                                  elapsedFraction: Double, realToStrap: Double? = nil, training: DietTrainingDays = .init(),
-                                 calendar: Calendar = .current) -> Double {
+                                 calendar: Calendar = HostTimeZone.calendar) -> Double {
         // A training day with the plan's shift already carries its extra; the same burn must not count twice.
         if plan.effectiveDayShift > 0,
            (1...6).contains(DietTargets.weekTrainingCount(day, plan: plan, training: training, calendar: calendar)),
@@ -31,8 +31,8 @@ public enum DietActiveDay {
     }
 
     /// How much of `day` has passed at `now`: 1 for a past day, 0 for a later one, the share of the clock today.
-    public static func elapsedFraction(day: String, now: Date, calendar: Calendar = .current) -> Double {
-        guard let date = WeightSeries.date(forDay: day) else { return 1 }
+    public static func elapsedFraction(day: String, now: Date, calendar: Calendar = HostTimeZone.calendar) -> Double {
+        guard let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return 1 }
         let start = calendar.startOfDay(for: date)
         guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return 1 }
         if now >= end { return 1 }

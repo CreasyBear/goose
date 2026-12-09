@@ -26,6 +26,8 @@ object CoreEnergyPlan {
         val formulas: List<Formula>, val corridorKcal: List<Double>, val corridorSpreadKcal: Double?,
         /** Each day's measured burn in the window, today until now. */
         val burnedByDay: Map<String, Double> = emptyMap(),
+        /** The core's civil today the `today*` fields belong to; null from an older payload. */
+        val today: String? = null,
     )
 
     fun formulaLog(context: Context): String = NoopPrefs.of(context).getString(FORMULA_LOG, "") ?: ""
@@ -92,6 +94,7 @@ object CoreEnergyPlan {
             corridorKcal = if (corridor == null) emptyList() else (0 until corridor.length()).map { corridor.getDouble(it) },
             corridorSpreadKcal = dbl("corridorSpreadKcal"),
             burnedByDay = o.optJSONObject("burnedByDay")?.let { m -> m.keys().asSequence().associateWith { m.getDouble(it) } } ?: emptyMap(),
+            today = str("today"),
         )
     }
 }

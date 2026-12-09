@@ -14,10 +14,10 @@ import com.noop.core.StrapNativeSession
 import com.noop.mgcore.*
 import com.noop.protocol.Framing
 import com.noop.protocol.Whoop5Ecg
-import com.noop.ui.goose.LocalCreateDocument
-import com.noop.ui.goose.exportLocalStrip
-import com.noop.ui.goose.isLocalAcquisitionDocument
-import com.noop.ui.goose.stripFilename
+import com.noop.ui.device.LocalCreateDocument
+import com.noop.ui.device.exportLocalStrip
+import com.noop.ui.device.isLocalAcquisitionDocument
+import com.noop.ui.device.stripFilename
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine

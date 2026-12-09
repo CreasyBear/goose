@@ -124,27 +124,42 @@ class GooseForgeSurfaceInventoryTest {
         val symbolsObj = json.getJSONObject("shell_bridge_symbols")
         assertEquals("shell_bridge_symbols must remain empty (N = 0)", 0, symbolsObj.length())
 
-        // 3. Verify all core6_forbidden_files exist and scan every file in com/noop/ui/goose/.
+        // 3. Verify all core6_forbidden_files exist and scan every file across Goose and Area packages.
+        val uiDir = File(repoRoot, "noop-android/android/app/src/main/java/com/noop/ui")
         val core6Array = json.getJSONArray("core6_forbidden_files")
         val core6Forbidden = (0 until core6Array.length()).map { core6Array.getString(it) }.toSet()
 
-        val scannedFiles = gooseDir.listFiles { f -> f.isFile && f.extension == "kt" }
-            ?.sortedBy { it.name }
-            .orEmpty()
+        val rootGooseFiles = listOf("GooseRoot.kt", "GooseDrilldownRouter.kt", "GooseCore6StateMachines.kt", "GooseUi.kt")
+            .map { File(uiDir, it) }
+            .filter { it.isFile }
+        val areaDirs = listOf("goose", "today", "sleep", "twin").map { File(uiDir, it) }.filter { it.isDirectory }
+        val scannedFiles = rootGooseFiles + areaDirs.flatMap { dir ->
+            dir.listFiles { f -> f.isFile && f.extension == "kt" }?.sortedBy { it.name }.orEmpty()
+        }
         assertTrue("Expected Goose Kotlin files under ${gooseDir.path}", scannedFiles.isNotEmpty())
 
-        val existingFileNames = scannedFiles.map { it.name }.toSet()
-        val missingCore6 = core6Forbidden - existingFileNames
+        val missingCore6 = core6Forbidden.filterNot { entry ->
+            val target = if ('/' in entry) File(uiDir, entry) else File(gooseDir, entry).takeIf { it.isFile } ?: File(uiDir, entry)
+            target.isFile
+        }
         assertTrue(
-            "Stale core6_forbidden_files entries not found in com/noop/ui/goose/: $missingCore6",
+            "Stale core6_forbidden_files entries not found under com/noop/ui/: $missingCore6",
             missingCore6.isEmpty(),
         )
 
+        val areaFiles = listOf("recovery", "strain", "trends", "device", "biohack", "nutrition").flatMap { area ->
+            File(repoRoot, "noop-android/android/app/src/main/java/com/noop/ui/$area")
+                .walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .sortedBy { it.path }
+                .toList()
+        }
+
         val violations = mutableListOf<String>()
-        for (file in scannedFiles) {
+        for (file in scannedFiles + areaFiles) {
             val actualSymbols = scanSurfaceSymbols(file)
             if (actualSymbols.isNotEmpty()) {
-                violations += "FORGE/CLASSIC REGRESSION in ${file.name}: forbidden symbols $actualSymbols"
+                violations += "FORGE/CLASSIC REGRESSION in ${file.relativeTo(uiDir).invariantSeparatorsPath}: forbidden symbols $actualSymbols"
             }
         }
 

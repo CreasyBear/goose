@@ -3179,7 +3179,8 @@ public enum SleepStager {
 
     /// Mean RMSSD over 5-min tumbling windows across the session (ms), or nil.
     /// A window counts only with `HRVAnalyzer.minBeats` clean intervals (see `sessionHrvWindows`).
-    static func sessionAvgHRV(start: Int, end: Int, rr: [RRInterval]) -> Double? {
+    /// Byte-parity twin of Kotlin `SleepStager.sessionAvgHRV`.
+    public static func sessionAvgHRV(start: Int, end: Int, rr: [RRInterval]) -> Double? {
         let vals = sessionHrvWindows(start: start, end: end, rr: rr, stages: []).compactMap { $0.rmssd }
         if vals.isEmpty { return nil }
         // #1118: refuse the night outright when its own R-R banks more beat-time than the wall clock it
@@ -3232,7 +3233,7 @@ public enum SleepStager {
     /// the final one, which is `[t, end]`, so a beat sitting exactly on an aligned `end` lands in a
     /// window instead of being admitted by the prefilter and then dropped. Window stage tagging and
     /// `startTs` are unchanged — the final window keeps its half-open center `t + windowS / 2`.
-    static func sessionHrvWindows(start: Int, end: Int, rr: [RRInterval], stages: [StageSegment]) -> [HrvWindow] {
+    public static func sessionHrvWindows(start: Int, end: Int, rr: [RRInterval], stages: [StageSegment]) -> [HrvWindow] {
         // CONTRACT: `rr` MUST already be ts-sorted (RMSSD is built from SUCCESSIVE differences, so a bucket
         // has to be chronological). The value path passes the loop's pre-sorted `rrS`; the trace caller sorts
         // its own copy. Not sorted here on purpose — re-sorting the value path could reorder same-second RR

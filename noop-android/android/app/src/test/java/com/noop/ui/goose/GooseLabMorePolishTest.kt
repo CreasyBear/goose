@@ -1,5 +1,12 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.JournalCohortView
+import com.noop.ui.displayName
+import com.noop.ui.today.computeRollingRmssdMs
+import com.noop.ui.biohack.*
+import com.noop.ui.recovery.*
+import com.noop.ui.strain.*
 import com.noop.biohack.BiomarkerBand
 import com.noop.biohack.BiomarkerPanel
 import com.noop.biohack.BiomarkerReading
@@ -201,15 +208,15 @@ class GooseLabMorePolishTest {
         assertEquals(0.25f, fx, 1e-5f)
         assertEquals(1.0f, fy, 1e-5f)
         assertEquals(0.5f, fz, 1e-5f)
-        assertEquals("DOMINANT Y", dominantVarianceAxisLabel(0.002, 0.008, 0.004))
-        assertEquals("DOMINANT X", dominantVarianceAxisLabel(0.010, 0.002, 0.004))
-        assertEquals("DOMINANT Z", dominantVarianceAxisLabel(0.001, 0.002, 0.009))
+        assertEquals("Y moves most", dominantVarianceAxisLabel(0.002, 0.008, 0.004))
+        assertEquals("X moves most", dominantVarianceAxisLabel(0.010, 0.002, 0.004))
+        assertEquals("Z moves most", dominantVarianceAxisLabel(0.001, 0.002, 0.009))
 
         val zeros = computeAxisVarianceFractions(0.0, 0.0, 0.0)
         assertEquals(Triple(0f, 0f, 0f), zeros)
-        assertEquals("FLAT", dominantVarianceAxisLabel(0.0, 0.0, 0.0))
-        assertEquals("FLAT", dominantVarianceAxisLabel(-0.001, 0.0, 0.0))
-        assertEquals("FLAT", dominantVarianceAxisLabel(Double.NaN, 0.0, 0.0))
+        assertEquals("Flat", dominantVarianceAxisLabel(0.0, 0.0, 0.0))
+        assertEquals("Flat", dominantVarianceAxisLabel(-0.001, 0.0, 0.0))
+        assertEquals("Flat", dominantVarianceAxisLabel(Double.NaN, 0.0, 0.0))
     }
 
     @Test
@@ -546,17 +553,17 @@ class GooseLabMorePolishTest {
         val std = ReferenceRange(min = 30.0, max = 400.0)
         val opt = ReferenceRange(min = 70.0, max = 150.0)
 
-        val inOpt = computeBiomarkerBulletGeometry(110.0, std, opt)
+        val inOpt = computeBiomarkerRangeFractions(110.0, std, opt)
         assertTrue(inOpt.stdStart <= inOpt.optStart)
         assertTrue(inOpt.optStart < inOpt.optEnd)
         assertTrue(inOpt.optEnd <= inOpt.stdEnd)
         assertTrue(inOpt.markerFrac in inOpt.optStart..inOpt.optEnd)
 
-        val outHigh = computeBiomarkerBulletGeometry(520.0, std, opt)
+        val outHigh = computeBiomarkerRangeFractions(520.0, std, opt)
         assertTrue(outHigh.markerFrac > outHigh.stdEnd)
         assertTrue(outHigh.markerFrac <= 1f)
 
-        val outLow = computeBiomarkerBulletGeometry(10.0, std, opt)
+        val outLow = computeBiomarkerRangeFractions(10.0, std, opt)
         assertTrue(outLow.markerFrac < outLow.stdStart)
         assertTrue(outLow.markerFrac >= 0f)
     }

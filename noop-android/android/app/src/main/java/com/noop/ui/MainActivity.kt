@@ -1,13 +1,11 @@
 package com.noop.ui
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
@@ -44,15 +42,21 @@ import com.noop.R
 import com.noop.data.DemoSeeder
 import com.noop.data.WhoopRepository
 import com.noop.prefs.NoopPrefs
+import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.device.DataUpdateScreen
+import com.noop.ui.device.OnboardingScreen
+import com.noop.ui.device.Terms
+import com.noop.ui.device.TermsGateScreen
+import com.noop.ui.today.WhatsNewSheet
 import com.noop.push.SelfHostedPushScheduler
-import com.noop.ui.goose.GooseDeepLinkBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
  * Single-activity host. Requests the runtime BLE permissions the strap connection
- * needs, then renders the Compose tree under [NoopTheme]. The design system is
- * dark-only, so we draw edge-to-edge over the near-black [Palette.surfaceBase].
+ * needs, then renders the Compose tree under [com.noop.ui.goose.GooseTheme]. The design system is
+ * dark-only, so we draw edge-to-edge over the void canvas [com.noop.ui.goose.GooseTokens.surfaceCanvas].
  */
 class MainActivity : ComponentActivity() {
     private companion object {
@@ -81,12 +85,6 @@ class MainActivity : ComponentActivity() {
             super.getSystemService(name)
         }
 
-    private val permissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            // Permission results flow back into the BLE client's own runtime checks;
-            // the UI simply reflects connection state. No blocking here.
-        }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -95,7 +93,7 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.ENABLE_DEMO) {
             intent.getStringExtra("goose_demo_pk_scenario")?.let { code ->
                 lifecycleScope.launch(Dispatchers.IO) {
-                    com.noop.ui.goose.seedDemoPkScenarioOffMain(applicationContext, code)
+                    com.noop.ui.biohack.seedDemoPkScenarioOffMain(applicationContext, code)
                 }
             }
         }
@@ -112,7 +110,7 @@ class MainActivity : ComponentActivity() {
         // fingerprint exists to prevent. Masking happens where it is SHOWN and COPIED, inside the screen.
         CrashCapture.pendingCrash(this)?.let { crash ->
             setContent {
-                NoopTheme {
+                com.noop.ui.goose.GooseTheme {
                     CrashRecoveryScreen(
                         crash = crash,
                         onContinue = {
@@ -127,7 +125,7 @@ class MainActivity : ComponentActivity() {
         // Fork (DX23876), Android without Room: an earlier build's Room store is handed to the core once, before
         // any screen reads, and the app restarts so every part of it opens on the adopted store.
         if (!skipRoomAdoption && com.noop.core.CoreRoomAdoption.pending(this)) {
-            setContent { NoopTheme { DataUpdateScreen() } }
+            setContent { com.noop.ui.goose.GooseTheme { DataUpdateScreen() } }
             lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 val outcome = com.noop.core.CoreRoomAdoption.adoptIfNeeded(applicationContext)
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -148,9 +146,6 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        // Load the saved "Card transparency" so every frosted card renders at the chosen opacity from launch.
-        CardAppearance.init(this)
-
         // Demo build only: preload a full synthetic dataset so every screen is populated
         // out of the box (no strap, no import). No-op once seeded; never runs on the full app.
         if (BuildConfig.ENABLE_DEMO) {
@@ -163,20 +158,16 @@ class MainActivity : ComponentActivity() {
                     DemoSeeder.seedDemoDeviceIfNeeded((application as NoopApplication).deviceRegistry)
                 }
                 if (pkScenario != null) {
-                    com.noop.ui.goose.seedDemoPkScenarioOffMain(applicationContext, pkScenario)
+                    com.noop.ui.biohack.seedDemoPkScenarioOffMain(applicationContext, pkScenario)
                 }
             }
         }
 
-        // Only pre-warm permissions at launch for already-onboarded users. First-run onboarding
-        // requests each permission at the step that explains it, Bluetooth when the Connect step
-        // appears, notifications when it enables the background keep-alive, so the OS prompt never
-        // lands before the screen that justifies it.
-        if (NoopPrefs.of(this).getBoolean(NoopPrefs.KEY_ONBOARDED, false)) {
-            requestBlePermissions()
-        }
+        // No permission prompt at launch. Bluetooth is asked for at the moment a strap is paired
+        // (rememberRequestScan on the Devices screen, the Connect step of onboarding), notifications
+        // where onboarding enables the background keep-alive.
 
-        val gooseMode = com.noop.ui.goose.GooseUi.enabled(this, intent)
+        val gooseMode = com.noop.ui.GooseUi.enabled(this, intent)
         val safeMode = CrashCapture.isSafeMode(this)
         if (gooseMode) {
             com.noop.stability.GooseSchedulerPolicy.silenceQuarantinedSchedulers(applicationContext)
@@ -227,11 +218,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Load the Light/Dark/System + chart-colour preferences before first composition so the theme
-        // and chart ramps are correct from the very first frame (no flash).
-        AppearancePrefs.load(this)
-        ChartStylePrefs.load(this)
-        AccentPrefs.load(this)   // chrome accent colour (mint / WHOOP blue / custom), live snapshot state
         // W6.2 F14: Decode optional profile photo & background image asynchronously on Dispatchers.IO
         // so first composition is never blocked by multi-megapixel JPEG decodes on the Main Thread.
         ProfileAvatarStore.loadAsync(this, lifecycleScope)
@@ -239,35 +225,17 @@ class MainActivity : ComponentActivity() {
         BottomBarStyleStore.load(this)   // #1836: bottom-bar layout choice, default the shipped slot
 
         setContent {
-            NoopTheme {
+            com.noop.ui.goose.GooseTheme {
                 NoopRoot(gooseDeepLinks)
             }
         }
-    }
-
-    /** Request the BLE permissions appropriate to the running OS version. */
-    private fun requestBlePermissions() {
-        val needed = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                // Android 12+: granular Bluetooth permissions.
-                add(Manifest.permission.BLUETOOTH_SCAN)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-                // Pre-12: location is required for BLE scanning.
-                add(Manifest.permission.ACCESS_FINE_LOCATION)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }.toTypedArray()
-
-        if (needed.isNotEmpty()) permissionLauncher.launch(needed)
     }
 }
 
 @Composable
 private fun CrashRecoveryScreen(crash: String, onContinue: () -> Unit) {
     val clipboard = LocalClipboardManager.current
+    val tokens = com.noop.ui.goose.GooseTheme.tokens
     // Masked for the two paths that leave the device — the visible trace and the clipboard. The stored
     // file stays verbatim for anything that needs it, and the acknowledgement fingerprint is taken on
     // the raw text by the caller. redactStrapLogPii is the same sink the strap log and the test bundle
@@ -275,13 +243,13 @@ private fun CrashRecoveryScreen(crash: String, onContinue: () -> Unit) {
     // exception carrying a device address is exactly its shape, and this screen's copy button exists
     // to paste into public bug reports.
     val shown = remember(crash) { com.noop.ble.redactStrapLogPii(crash) }
-    Surface(Modifier.fillMaxSize(), color = Palette.surfaceBase) {
+    Surface(Modifier.fillMaxSize(), color = tokens.surfaceCanvas) {
         Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 32.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.Section).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(GooseSpacing.S16),
         ) {
-            Text(stringResource(R.string.crash_recovery_title), style = NoopType.title1, color = Palette.textPrimary)
-            Text(stringResource(R.string.crash_recovery_body), style = NoopType.body, color = Palette.textSecondary)
+            Text(stringResource(R.string.crash_recovery_title), style = GooseType.HeaderTitle, color = tokens.contentPrimary)
+            Text(stringResource(R.string.crash_recovery_body), style = GooseType.Body, color = tokens.contentSecondary)
             Button(onClick = { clipboard.setText(AnnotatedString(shown)) }) {
                 Text(stringResource(R.string.crash_recovery_copy))
             }
@@ -289,7 +257,7 @@ private fun CrashRecoveryScreen(crash: String, onContinue: () -> Unit) {
                 Text(stringResource(R.string.crash_recovery_continue))
             }
             SelectionContainer {
-                Text(shown, style = NoopType.caption, color = Palette.textSecondary)
+                Text(shown, style = GooseType.Caption, color = tokens.contentSecondary)
             }
         }
     }
@@ -425,9 +393,18 @@ private fun NoopRoot(gooseDeepLinks: GooseDeepLinkBus) {
 
     // Existing, onboarded user: render the native Goose shell unconditionally, and if they've
     // updated since last launch (stored version behind current), show "What's New" once over top.
+    val recentDays by appViewModel.recentDays.collectAsStateWithLifecycle()
+    var reportedFullyDrawn by remember { mutableStateOf(false) }
+    LaunchedEffect(recentDays.isNotEmpty()) {
+        if (!reportedFullyDrawn && (recentDays.isNotEmpty() || !BuildConfig.ENABLE_DEMO)) {
+            androidx.compose.runtime.withFrameNanos { }
+            reportedFullyDrawn = true
+            (context as? android.app.Activity)?.let { act -> runCatching { act.reportFullyDrawn() } }
+        }
+    }
     val whatsNewOpen = lastSeenChangelog != AppChangelog.CURRENT_VERSION
     com.noop.ui.goose.GooseTheme {
-        com.noop.ui.goose.GooseRoot(
+        com.noop.ui.GooseRoot(
             viewModel = appViewModel,
             deepLinks = gooseDeepLinks,
             externalModalOpen = whatsNewOpen,
@@ -444,7 +421,7 @@ private fun NoopRoot(gooseDeepLinks: GooseDeepLinkBus) {
             },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Surface(modifier = Modifier.fillMaxSize(), color = Palette.surfaceBase) {
+            com.noop.ui.designsystem.GooseTheme {
                 WhatsNewSheet(
                     onClose = {
                         prefs.edit()

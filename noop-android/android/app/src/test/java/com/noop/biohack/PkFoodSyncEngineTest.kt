@@ -2,6 +2,7 @@ package com.noop.biohack
 
 import android.app.Application
 import com.noop.BuildConfig
+import com.noop.biohack.pk.DoseSessionNote
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.PkBodyContext
@@ -148,6 +149,23 @@ class PkFoodSyncEngineTest {
         }
 
     @Test
+    fun `food dose logged first is dropped when a manual dose overlaps later unless it has a note`() =
+        runAgainstBothStores { store ->
+            val coffee = foodEntry("e_first", 8, 0, "Brewed Coffee", grams = 240.0)
+            val noted = foodEntry("e_noted", 12, 0, "Brewed Coffee", grams = 240.0)
+            PkFoodSyncEngine.reconcileDay(dayKey, listOf(coffee, noted), store, zone)
+            val notedDose = store.findDoseByExternalRef("food:e_noted:caffeine")!!
+            store.insertDoseNote(DoseSessionNote("N", notedDose.id, notedDose.takenAtEpochSec, text = "Focused"))
+            for (hour in listOf(8, 12)) {
+                store.logDose(DoseEvent("manual_$hour", "caffeine", "Coffee", 100.0,
+                    day.atTime(hour, 0).toEpochSecond(zone), 5.5, sourceKind = DoseSourceKind.MANUAL))
+            }
+            PkFoodSyncEngine.reconcileDay(dayKey, listOf(coffee, noted), store, zone)
+            assertNull(store.findDoseByExternalRef("food:e_first:caffeine"))
+            assertNotNull(store.findDoseByExternalRef("food:e_noted:caffeine"))
+        }
+
+    @Test
     fun `deleted food dose stays suppressed, user_modified dose stays locked, and deleted meal removes unmodified orphan`() =
         runAgainstBothStores { store ->
             val entries = listOf(
@@ -201,7 +219,6 @@ class PkFoodSyncEngineTest {
             )
             assertEquals(3, PkFoodSyncEngine.reconcileDay(dayKey, seeded, store, zone).insertedCount)
 
-            // Live CoreFood reconcile returns empty list (does not contain synthetic demo_h10_food_* entries).
             val livePass = PkFoodSyncEngine.reconcileDay(dayKey, emptyList(), store, zone)
 
             // Regular meal orphan MUST always be deleted.
@@ -232,9 +249,10 @@ class PkFoodSyncEngineTest {
                     dayStartEpochSec: Long,
                     dayEndEpochSec: Long,
                     activeExternalRefs: Set<String>,
+                    removedFoodIds: Set<String>?,
                 ): Int {
                     deleteOrphanCalls.incrementAndGet()
-                    return backing.deleteOrphanFoodDoses(dayStartEpochSec, dayEndEpochSec, activeExternalRefs)
+                    return backing.deleteOrphanFoodDoses(dayStartEpochSec, dayEndEpochSec, activeExternalRefs, removedFoodIds)
                 }
             }
 

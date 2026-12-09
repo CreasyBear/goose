@@ -12,14 +12,14 @@ import com.noop.biohack.ParsedCheckInDraft
 import com.noop.data.WhoopDao
 import com.noop.data.WhoopRepository
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.goose.ConciergePlatePrompts
-import com.noop.ui.goose.EditablePlateRow
-import com.noop.ui.goose.formatFallbackActionLabel
-import com.noop.ui.goose.resolveMealCardOverline
-import com.noop.ui.goose.resolveMealFallbackBannerCopy
-import com.noop.ui.goose.resolvePlateItemBadge
-import com.noop.ui.goose.shouldShowMealFallbackBanner
-import com.noop.ui.goose.stepPlateRowGrams
+import com.noop.ui.nutrition.ConciergePlatePrompts
+import com.noop.ui.nutrition.EditablePlateRow
+import com.noop.ui.nutrition.formatFallbackActionLabel
+import com.noop.ui.nutrition.resolveMealCardOverline
+import com.noop.ui.nutrition.resolveMealFallbackBannerCopy
+import com.noop.ui.nutrition.resolvePlateItemBadge
+import com.noop.ui.nutrition.shouldShowMealFallbackBanner
+import com.noop.ui.nutrition.stepPlateRowGrams
 import kotlinx.coroutines.test.runTest
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -128,6 +128,7 @@ class ConciergeCardExecutorTest {
     fun setUp() {
         val c = ctx()
         NoopPrefs.of(c).edit().clear().commit()
+        c.createDeviceProtectedStorageContext().getSharedPreferences("noop_smart_alarm", Context.MODE_PRIVATE).edit().clear().commit()
         c.getSharedPreferences("noop_smart_alarm", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
@@ -426,13 +427,13 @@ class ConciergeCardExecutorTest {
     @Test
     fun foodCaptureSheetCommitCartPreservesPerLineProvenanceOrigins() {
         val candidates = listOf(
-            File("src/main/java/com/noop/ui/goose/GooseFoodCaptureSheet.kt"),
-            File("app/src/main/java/com/noop/ui/goose/GooseFoodCaptureSheet.kt"),
-            File("android/app/src/main/java/com/noop/ui/goose/GooseFoodCaptureSheet.kt"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose/GooseFoodCaptureSheet.kt"),
+            File("src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
+            File("app/src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
+            File("android/app/src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
+            File("noop-android/android/app/src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
         )
         val file = candidates.firstOrNull { it.isFile }
-        assertNotNull("Expected GooseFoodCaptureSheet.kt to exist", file)
+        assertNotNull("Expected FoodCaptureSheet.kt to exist", file)
         val src = file!!.readText(Charsets.UTF_8)
 
         assertFalse(

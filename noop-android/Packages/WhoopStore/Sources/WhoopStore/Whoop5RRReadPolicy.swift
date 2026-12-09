@@ -1,3 +1,4 @@
+import Foundation
 import GRDB
 import WhoopProtocol
 
@@ -26,6 +27,75 @@ extension WhoopStore {
     /// Marks every stored fill beat once, in `v74-rr-whoop5-fill` (upstream v47): the condition of
     /// `whoop5RrFillFlagSQL` over the whole table.
     static let whoop5RrFillMigrationSQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE rrMs = 500 AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
+
+    /// The R-R values a WHOOP 5/MG clamps to at the ends of its range: 333 ms (180 bpm) and 2,400 ms (25 bpm).
+    static let whoop5RrSentinelValues: Set<Int> = [333, 2400]
+
+    /// FIX-1: marks the strap's saturation sentinels in one device's ts window, the same way and under the same
+    /// conditions as `whoop5RrFillFlagSQL`. On one MG's real history, exact 333 ms (0.77% of beats) and
+    /// 2,400 ms (0.17%) were the table's min and max and piled up far above their neighbours (334-340 and
+    /// 2,390-2,399 held a few hundred beats between them), with a same-second strap heart rate median of
+    /// 70-71 bpm and 99% under 100 bpm. A 333 ms beat at 70 bpm is a clamp, not a heartbeat. Marked, never
+    /// deleted. Kotlin twin: `WHOOP5_RR_SENTINEL_FLAG_SQL`.
+    static let whoop5RrSentinelFlagSQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE deviceId = :deviceId AND ts >= :fromTs AND ts <= :toTs AND rrMs IN (333, 2400) AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
+
+    /// Marks every stored sentinel once, in `v94-rr-whoop5-sentinel`: `whoop5RrSentinelFlagSQL` over the whole
+    /// table. Idempotent: a marked row no longer matches `tsSuspect IS NULL`.
+    static let whoop5RrSentinelMigrationSQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE rrMs IN (333, 2400) AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
+
+    /// FIX-1 for hours `compactColdHours` already moved into `coldHourBlock` (v93): the rule of
+    /// `whoop5RrSentinelMigrationSQL`, applied to each block's beats with the block's own same-second heart rate
+    /// (a complete hour moves with its heart rate). A changed block is re-encoded with the compaction's own
+    /// round-trip and SHA-256 check, so a hot hour and a compacted hour give one answer. Idempotent: a marked
+    /// beat no longer matches. Blocks of an unknown codec version are left alone (no reader can open them).
+    static func markColdWhoop5RrSentinels(_ db: Database) throws {
+        // Keys first, then one payload at a time: never every block in memory at once.
+        let hours = try Row.fetchAll(db, sql: """
+            SELECT deviceId, hourTs FROM coldHourBlock WHERE rrCount > 0 AND codecVersion = ?
+            """, arguments: [ColdBlockCodec.currentVersion]).map { ($0["deviceId"] as String, $0["hourTs"] as Int64) }
+        var changed = false
+        for (deviceId, hourTs) in hours {
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT payload, sha256 FROM coldHourBlock WHERE deviceId = ? AND hourTs = ?
+                """, arguments: [deviceId, hourTs]) else { continue }
+            // A block that fails decode, SHA-256 or the round-trip is left exactly as it is: one bad hour keeps
+            // today's behaviour (its sentinel unmarked) and can never stop the store from opening.
+            guard let block = try? ColdBlockCodec.decode(row["payload"] as Data, expectedSha256: row["sha256"] as String)
+            else { continue }
+            let marked = markWhoop5RrSentinels(block)
+            guard marked != block,
+                  let encoded = try? ColdBlockCodec.encode(marked),
+                  (try? ColdBlockCodec.decode(encoded.payload, expectedSha256: encoded.sha256)) == marked
+            else { continue }
+            try db.execute(sql: """
+                UPDATE coldHourBlock SET payload = ?, sha256 = ? WHERE deviceId = ? AND hourTs = ?
+                """, arguments: [encoded.payload, encoded.sha256, deviceId, hourTs])
+            changed = true
+        }
+        if changed { invalidateColdSummaryCache() }
+    }
+
+    /// The sentinel rule on one decoded hour: an unmarked 333 / 2,400 ms beat on channel 5 or 7 whose second has a
+    /// heart rate under 100 bpm becomes `tsSuspect = 1`. Every other field is kept.
+    static func markWhoop5RrSentinels(_ block: ColdHourBlock) -> ColdHourBlock {
+        let resting = Set(block.hr.filter { $0.bpm < 100 }.map(\.ts))
+        func isSentinel(_ r: ColdRrRow) -> Bool {
+            r.tsSuspect == nil && whoop5RrSentinelValues.contains(Int(r.rrMs))
+                && (r.srcChannel == 5 || r.srcChannel == 7) && resting.contains(r.ts)
+        }
+        guard block.rr.contains(where: isSentinel) else { return block }
+        return ColdHourBlock(
+            hourTs: block.hourTs, hr: block.hr, gravity: block.gravity, skinTemp: block.skinTemp,
+            sleepState: block.sleepState, steps: block.steps,
+            rr: block.rr.map { r in
+                isSentinel(r)
+                    ? ColdRrRow(ts: r.ts, rrMs: r.rrMs, seq: r.seq, synced: r.synced, ord: r.ord,
+                                srcChannel: r.srcChannel, tsSuspect: 1, transport: r.transport,
+                                tsSource: r.tsSource, recvMs: r.recvMs)
+                    : r
+            }
+        ).canonicalized()
+    }
 
     /// The earliest beat this device has banked on a labelled channel, or nil when it has none.
     ///

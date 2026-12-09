@@ -1,13 +1,21 @@
 package com.noop.core
 
+import com.noop.biohack.PendingFoodWrite
 import android.content.Context
 import com.noop.BuildConfig
 import com.noop.ble.ledger.LinkRestoreResult
 import com.noop.data.BackupSettingsBridge
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import org.json.JSONObject
+import org.json.JSONArray
+import com.noop.biohack.SqliteBiohackStore
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -22,6 +30,7 @@ object CoreBackup {
     data class SidecarRestoreOutcome(
         val linkSidecarRestoreOutcome: LinkRestoreResult? = null,
         val preservedStagedLinkSidecar: File? = null,
+        val journalFailure: String? = null,
     )
 
     sealed interface Result {
@@ -42,7 +51,7 @@ object CoreBackup {
             val preservedStagedLinkSidecar: File? = null,
         ) : Result
         data class TooLarge(val entry: String) : Result
-        data class Failed(val why: String) : Result
+        data class Failed(val why: String, val retryExport: Boolean = false) : Result
     }
 
     /** The core's result line as a [Result]; anything unreadable is a failure carrying the line. */
@@ -79,29 +88,57 @@ object CoreBackup {
 
     private fun scratch(context: Context) = File(context.cacheDir, "core-backup").apply { mkdirs() }
 
-    fun export(context: Context, out: OutputStream): Result = exportLock.withLock {
-        if (!CoreRuntime.available) return@withLock Result.Failed("noCore")
+    fun export(context: Context, out: OutputStream): Result {
+        if (!CoreRuntime.available) return Result.Failed("noCore")
         CoreRead.open(context)
-        if (!CoreUserInputs.ensure(context)) return@withLock Result.Failed("inputMigration")
+        if (!CoreUserInputs.ensure(context)) return Result.Failed("inputMigration")
+        return runBlocking {
+            CoreUserInputs.withJournalWriteLock {
+                exportArchive(context, out) { paths, settings ->
+                    parse(CoreRuntime.exportBackup(paths.stagedArchive.path, paths.runScratch.path,
+                        BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toString(), settings))
+                }
+            }
+        }
+    }
+
+    private const val EXPORT_FAILURE = "The backup could not be verified. Your data is still on this device."
+    /** Retry would fail the same way, so no retryExport: the person has to finish the meal change first. */
+    internal val unfinishedFoodExport = Result.Failed("A meal change is half done. Finish or undo it from the bar at the bottom of Today, then back up again.")
+
+    internal fun exportArchive(
+        context: Context, out: OutputStream,
+        stageSidecars: (Context, File) -> String? = ::stageExportSidecars,
+        write: (ExportPaths, String) -> Result,
+    ): Result = exportLock.withLock {
         val dir = scratch(context)
         val paths = allocateExportPaths(dir)
         paths.runScratch.mkdirs()
         try {
-            stageExportSidecars(context, paths.extrasDir)
-            val settings = runCatching { BackupSettingsBridge.snapshotJson(context) }.getOrNull()
-            val result = parse(
-                CoreRuntime.exportBackup(
-                    paths.stagedArchive.path,
-                    paths.runScratch.path,
-                    BuildConfig.VERSION_NAME,
-                    BuildConfig.VERSION_CODE.toString(),
-                    settings,
-                ),
-            )
+            val journal = context.getDatabasePath(SqliteBiohackStore.DEFAULT_DB_NAME)
+            val core = File(context.filesDir, "core/noop-core.sqlite")
+            val (digest, result) = synchronized(CoreFood) {
+                val firstCut = if (journal.isFile) journalFoodCut(core, journal) else null
+                val digest = stageSidecars(context, paths.extrasDir)
+                if (digest != null && hasUnfinishedFoodWrite(File(paths.extrasDir, journal.name))) {
+                    return@withLock unfinishedFoodExport
+                }
+                if (digest != null && firstCut != journalFoodCut(core, File(paths.extrasDir, journal.name))) {
+                    throw IOException("Food changed during export. Try again.")
+                }
+                val settings = JSONObject(BackupSettingsBridge.snapshotJson(context) ?: "{}").apply {
+                    digest?.let { put(JOURNAL_DIGEST, it) }
+                }.toString()
+                digest to write(paths, settings)
+            }
+            if (result == Result.Done && digest != null) DoseArchive.validate(paths.stagedArchive, File(paths.runScratch, "check"), true, digest)
             // Reclaim staged sidecar & snapshot scratch before streaming the archive to SAF output.
             paths.runScratch.deleteRecursively()
             if (result == Result.Done) paths.stagedArchive.inputStream().use { it.copyTo(out) }
             result
+        } catch (failure: Exception) {
+            android.util.Log.w("CoreBackup", "export failed", failure)
+            Result.Failed(failure.message?.takeIf { it.isNotBlank() } ?: EXPORT_FAILURE, retryExport = true)
         } finally {
             paths.stagedArchive.delete()
             paths.runScratch.deleteRecursively()
@@ -110,23 +147,42 @@ object CoreBackup {
 
     fun import(context: Context, input: InputStream, allowOversize: Boolean = false): Result {
         if (!CoreRuntime.available) return Result.Failed("noCore")
-        CoreRead.open(context)
         return restore(context, input, allowOversize)
     }
 
     /** Retries the archive retained after an oversized restore request. */
     fun importStagedAnyway(context: Context): Result = restore(context, null, true)
 
-    private fun restore(context: Context, input: InputStream?, allowOversize: Boolean): Result = runBlocking {
+    internal fun restore(context: Context, input: InputStream?, allowOversize: Boolean,
+                         replaceCore: (String, String, Boolean) -> String? = { path, scratch, large ->
+                             CoreRead.open(context)
+                             CoreRuntime.importBackup(path, scratch, large)
+                         }): Result = runBlocking {
         try {
             val dir = scratch(context)
             val result = CoreUserInputs.withJournalWriteLock { scope ->
                 val staged = File(dir, "import.noopbak")
                 if (input != null) staged.outputStream().use { input.copyTo(it) }
                 if (!staged.isFile) return@withJournalWriteLock Result.Failed("noStagedFile")
-                restoredSettings(dir).delete()
-                restoredExtrasDir(dir).deleteRecursively()
-                val parsed = parse(CoreRuntime.importBackup(staged.path, dir.path, allowOversize))
+                val pending = DoseArchive.pending(context)
+                if (File(pending, DoseArchive.PREPARED).exists()) return@withJournalWriteLock Result.Failed("Restart to finish restoring the journal.")
+                pending.deleteRecursively()
+                val hasJournal = try { DoseArchive.validate(staged, pending, allowOversize) }
+                catch (e: DoseArchive.Oversize) { pending.deleteRecursively(); return@withJournalWriteLock Result.TooLarge(e.entry) }
+                catch (e: Exception) { pending.deleteRecursively(); return@withJournalWriteLock Result.Failed("The archive could not be verified. Your current data was kept.") }
+                val working = if (hasJournal) pending else dir
+                if (hasJournal) {
+                    val journal = File(restoredExtrasDir(working), SqliteBiohackStore.DEFAULT_DB_NAME)
+                    File(working, DoseArchive.SWAP_MARKER).outputStream().use { marker ->
+                        marker.write(digest(journal).toByteArray())
+                        marker.fd.sync()
+                    }
+                } else {
+                    restoredSettings(dir).delete()
+                    restoredExtrasDir(dir).deleteRecursively()
+                    pending.deleteRecursively()
+                }
+                val parsed = parse(replaceCore(staged.path, working.path, allowOversize))
                 // These Swift failure reasons occur after unlinking the live database, even on rollback.
                 val failure = (parsed as? Result.Failed)?.why
                 val failureDescription = when (failure) {
@@ -137,10 +193,19 @@ object CoreBackup {
                 }
                 if (parsed == Result.Imported || failureDescription != null) scope.storeRestored()
                 if (parsed !is Result.TooLarge) staged.delete()
-                if (failureDescription != null) Result.Failed("$failureDescription Restart the app before continuing ($failure).")
-                else parsed
+                if (failureDescription != null) {
+                    if (hasJournal) pending.deleteRecursively()
+                    Result.Failed("$failureDescription Restart the app before continuing ($failure).")
+                } else if (parsed == Result.Imported) {
+                    val finished = finalizeImport(context, working, parsed)
+                    if (hasJournal && finished !is Result.Failed) DoseArchive.retire(working)
+                    finished
+                } else {
+                    if (hasJournal) pending.deleteRecursively()
+                    parsed
+                }
             }
-            finalizeImport(context, dir, result)
+            result
         } catch (e: CoreUserInputs.RestartRequired) {
             Result.Failed(e.message.orEmpty())
         }
@@ -151,6 +216,10 @@ object CoreBackup {
         if (parsed != Result.Imported) return parsed
         val sidecarOutcome = afterRestore(context, dir)
         val linkOutcome = sidecarOutcome.linkSidecarRestoreOutcome
+        sidecarOutcome.journalFailure?.let {
+            val links = if (linkOutcome is LinkRestoreResult.RefusedUnexportedLocalData) " Local link records were also preserved." else ""
+            return Result.Failed("The core was restored. $it$links Restart before continuing.")
+        }
         return if (linkOutcome is LinkRestoreResult.RefusedUnexportedLocalData) {
             Result.ImportedWithLinkSidecarPreserved(
                 linkSidecarRestoreOutcome = linkOutcome,
@@ -170,22 +239,78 @@ object CoreBackup {
     /** The link ledger sidecar's entry name: the database file's own name. */
     internal const val LINK_LEDGER_ENTRY = com.noop.ble.ledger.SqliteLinkLedger.DEFAULT_DB_NAME
 
-    internal fun stageExportSidecars(context: Context, extrasDir: File) {
-        extrasDir.deleteRecursively()
-        extrasDir.mkdirs()
-        // 1. Biohack SQLite vault — transactionally consistent `VACUUM INTO` snapshot (never raw copyTo).
-        runCatching {
-            val biohackDb = context.getDatabasePath(com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME)
-            if (biohackDb.isFile && biohackDb.length() > 0L) {
-                val staged = File(extrasDir, com.noop.biohack.SqliteBiohackStore.DEFAULT_DB_NAME)
-                val snapshotted = runCatching {
-                    com.noop.biohack.BiohackStoreProvider.get(context).snapshotTo(staged)
-                }.getOrDefault(false)
-                if (!snapshotted) {
-                    snapshotSqliteFileViaVacuumInto(biohackDb, staged)
+    internal const val FOOD_CUT = "gooseJournalFoodSha256"
+    internal const val JOURNAL_DIGEST = "gooseDoseJournalSha256"
+
+    internal fun digest(file: File): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n == -1) break
+                hash.update(buffer, 0, n)
+            }
+        }
+        return hash.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hasUnfinishedFoodWrite(journal: File): Boolean =
+        android.database.sqlite.SQLiteDatabase.openDatabase(journal.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.version >= 5 && db.rawQuery("SELECT id, payload FROM pk_intake_recovery", null).use { rows ->
+                while (rows.moveToNext()) {
+                    if (rows.getString(0).startsWith(PendingFoodWrite.PREFIX) || PendingFoodWrite.blocksExport(JSONObject(rows.getString(1)))) return true
+                }
+                false
+            }
+        }
+
+    internal fun journalFoodCut(image: File, journal: File): String? {
+        val readOnly = android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+        val ids = android.database.sqlite.SQLiteDatabase.openDatabase(journal.path, null, readOnly).use { db ->
+            db.rawQuery("SELECT payload FROM dose_logs", null).use { rows ->
+                buildSet {
+                    while (rows.moveToNext()) {
+                        val dose = JSONObject(rows.getString(0))
+                        if (dose.optString("sourceKind").startsWith("FOOD_LOG_")) {
+                            val ref = dose.optString("externalRefId")
+                            if (ref.startsWith("food:")) add(ref.removePrefix("food:").substringBeforeLast(":"))
+                        }
+                    }
                 }
             }
         }
+        if (ids.isEmpty()) return null
+        val facts = JSONArray()
+        android.database.sqlite.SQLiteDatabase.openDatabase(image.path, null, readOnly).use { core ->
+            for (id in ids.sorted()) {
+                val entry = JSONArray().put(id)
+                core.rawQuery("SELECT * FROM foodLogEntry WHERE id = ?", arrayOf(id)).use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        for (name in cursor.columnNames.sorted()) {
+                            val column = cursor.getColumnIndexOrThrow(name)
+                            entry.put(name).put(if (cursor.isNull(column)) JSONObject.NULL else cursor.getString(column))
+                        }
+                    }
+                }
+                facts.put(entry)
+            }
+        }
+        return MessageDigest.getInstance("SHA-256").digest(facts.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun stageExportSidecars(context: Context, extrasDir: File): String? {
+        extrasDir.deleteRecursively()
+        extrasDir.mkdirs()
+        // 1. Biohack SQLite vault — transactionally consistent `VACUUM INTO` snapshot (never raw copyTo).
+        val db = context.getDatabasePath(SqliteBiohackStore.DEFAULT_DB_NAME)
+        val journalDigest = if (db.isFile) {
+            val staged = File(extrasDir, db.name)
+            if (!SqliteBiohackStore(context).use { it.snapshotTo(staged) } &&
+                !snapshotSqliteFileViaVacuumInto(db, staged)) throw IOException("The dose journal could not be saved.")
+            digest(staged)
+        } else null
         // 2. SwiftCore UserDefaults plist.
         runCatching {
             val plist = File(context.filesDir, "core-home/config/defaults.plist")
@@ -194,15 +319,20 @@ object CoreBackup {
             }
         }
         // 3. Key non-PII NoopPrefs toggles.
-        runCatching {
-            BackupSettingsBridge.goosePrefsSnapshotJson(context)?.let { json ->
-                File(extrasDir, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME).writeText(json, Charsets.UTF_8)
+        val prefs = BackupSettingsBridge.goosePrefsSnapshotJson(context)
+        if (prefs != null || journalDigest != null) {
+            val metadata = JSONObject(prefs ?: "{}")
+            journalDigest?.let {
+                metadata.put(JOURNAL_DIGEST, it)
+                journalFoodCut(File(context.filesDir, "core/noop-core.sqlite"), File(extrasDir, db.name))?.let { cut -> metadata.put(FOOD_CUT, cut) }
             }
+            File(extrasDir, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME).writeText(metadata.toString())
         }
         // Link ledger and firmware capabilities share one optional, checkpointed image.
         runCatching {
             com.noop.ble.ledger.SqliteLinkLedger(context).use { it.snapshotTo(File(extrasDir, LINK_LEDGER_ENTRY)) }
         }
+        return journalDigest
     }
 
     /**
@@ -260,27 +390,54 @@ object CoreBackup {
 
     /**
      * Put a restored SQLite sidecar in place of the live one: only a file that starts with the SQLite
-     * header, and with the old `-wal`/`-shm` removed so they are not replayed over it. An absent or
-     * unreadable sidecar is skipped without a word; it is optional, and the receiver's own file stays.
+     * header and passes the schema and integrity checks. An absent sidecar leaves the receiver's copy
+     * in place. The old WAL and shared memory files belong to the previous main database.
      */
     internal fun restoreSqliteSidecar(restored: File, dest: File): Boolean {
         if (!restored.isFile || restored.length() < 16L) return false
-        val header = restored.inputStream().use { inp ->
-            ByteArray(16).also { buf -> inp.read(buf) }.toString(Charsets.US_ASCII)
-        }
-        if (!header.startsWith("SQLite format 3")) return false
+        validateJournal(restored)
         dest.parentFile?.mkdirs()
-        File("${dest.path}-wal").delete()
-        File("${dest.path}-shm").delete()
-        restored.copyTo(dest, overwrite = true)
+        val temp = File.createTempFile("dose-restore-", ".sqlite", dest.parentFile)
+        try {
+            restored.copyTo(temp, overwrite = true)
+            Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            File("${dest.path}-wal").delete()
+            File("${dest.path}-shm").delete()
+        } finally {
+            temp.delete()
+        }
         return true
     }
 
-    /** The sidecars a restored backup carried, applied from [extras]. Surfaces any link-ledger refusal explicitly. */
-    internal fun applyRestoredSidecars(context: Context, extras: File): SidecarRestoreOutcome {
-        runCatching {
-            restoreSqliteSidecar(File(extras, "goose_biohack.sqlite"), context.getDatabasePath("goose_biohack.sqlite"))
+    internal fun validateJournal(restored: File) {
+        android.database.sqlite.SQLiteDatabase.openDatabase(restored.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+            check(db.version in 1..SqliteBiohackStore.DB_VERSION && db.isDatabaseIntegrityOk) { "The dose journal could not be read." }
+            db.rawQuery("SELECT id, takenAt, payload FROM dose_logs LIMIT 0", null).use { it.count }
         }
+    }
+
+    /** The sidecars a restored backup carried, applied from [extras]. Surfaces any link-ledger refusal explicitly. */
+    internal fun applyRestoredSidecars(context: Context, extras: File, expected: String? = null): SidecarRestoreOutcome {
+        val stagedJournal = File(extras, SqliteBiohackStore.DEFAULT_DB_NAME)
+        val journalFailure = runCatching {
+            val prefs = File(extras, com.noop.data.GooseBackupPrefsCodec.ENTRY_NAME)
+            val metadata = DoseArchive.optionalMetadata(prefs) ?: JSONObject()
+            val advertised = metadata.optString(JOURNAL_DIGEST).ifBlank { null }
+            val required = expected ?: advertised
+            if (required != null) check(stagedJournal.isFile && digest(stagedJournal) == required &&
+                advertised == required) { "The archived dose journal is missing or differs from its recorded copy." }
+            if (required != null) check(metadata.optString(FOOD_CUT).ifBlank { null } == journalFoodCut(File(context.filesDir, "core/noop-core.sqlite"), stagedJournal)) {
+                "The food and dose journal come from different saves."
+            }
+            if (stagedJournal.isFile) {
+                com.noop.biohack.BiohackStoreProvider.replaceMountedDatabase {
+                    check(restoreSqliteSidecar(stagedJournal, context.getDatabasePath(stagedJournal.name))) {
+                        "The archived dose journal could not be read."
+                    }
+                }
+                com.noop.biohack.BiohackMutationSignal.noteCommitted()
+            }
+        }.exceptionOrNull()?.let { "The dose journal could not be verified. Its previous copy was kept." }
         val stagedLink = File(extras, LINK_LEDGER_ENTRY)
         val linkOutcome: LinkRestoreResult? = if (stagedLink.isFile) {
             runCatching {
@@ -318,6 +475,7 @@ object CoreBackup {
         return SidecarRestoreOutcome(
             linkSidecarRestoreOutcome = linkOutcome,
             preservedStagedLinkSidecar = preservedStagedLink,
+            journalFailure = journalFailure,
         )
     }
 
@@ -325,14 +483,16 @@ object CoreBackup {
     private fun afterRestore(context: Context, dir: File): SidecarRestoreOutcome {
         CoreInputLanes.forgetRepairAfterRestore(context)
         val settings = restoredSettings(dir)
-        if (settings.isFile) {
-            runCatching { BackupSettingsBridge.apply(context, settings.readText()) }
-            settings.delete()
+        val settingsText = settings.takeIf { it.isFile }?.readText()
+        val expected = DoseArchive.optionalMetadata(settings)?.optString(JOURNAL_DIGEST)?.ifBlank { null }
+        if (settingsText != null) {
+            runCatching { BackupSettingsBridge.apply(context, settingsText) }
+            if (dir != DoseArchive.pending(context)) settings.delete()
         }
         val extras = restoredExtrasDir(dir)
-        return if (extras.isDirectory) {
-            val outcome = applyRestoredSidecars(context, extras)
-            extras.deleteRecursively()
+        return if (extras.isDirectory || expected != null) {
+            val outcome = applyRestoredSidecars(context, extras, expected)
+            if (outcome.journalFailure == null && dir != DoseArchive.pending(context)) extras.deleteRecursively()
             outcome
         } else {
             SidecarRestoreOutcome()

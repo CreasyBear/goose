@@ -236,6 +236,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 150.0,
                     takenAtEpochSec = ts,
                     halfLifeHours = 0.0,
+                    utcOffsetSeconds = 0,
                 ),
             )
             store.upsertCompoundOverride(PkCompoundOverride("caffeine", 7.0, note = "Personal t1/2"))
@@ -247,6 +248,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 100.0,
                     takenAtEpochSec = anchorDay.atTime(10, 0).toEpochSecond(zone),
                     halfLifeHours = 5.5,
+                    utcOffsetSeconds = 0,
                 ),
             )
 
@@ -293,6 +295,43 @@ class PkSnapshotLoaderContextTest {
             assertTrue(preSleep.isLateMeal)
             assertTrue(PkDayContextTag.ALCOHOL in preSleep.contextTags)
             assertTrue(PkDayContextTag.LATE_MEAL in preSleep.contextTags)
+        }
+
+    @Test
+    fun `loadPreSleepContext counts only doses before onset as bedtime load and lists a 03_00 dose as taken during the night`() =
+        runBlocking {
+            val store = InMemoryBiohackStore()
+            val prevDay = anchorDay.minusDays(1)
+            val nightStart = prevDay.atTime(23, 0).toEpochSecond(zone)
+            val nightEnd = anchorDay.atTime(7, 0).toEpochSecond(zone)
+            fun caffeine(id: String, at: Long) = DoseEvent(id, "caffeine", "Caffeine", 100.0, at, 5.5, utcOffsetSeconds = 0)
+            store.logDose(caffeine("eve", prevDay.atTime(20, 0).toEpochSecond(zone)))
+            store.logDose(caffeine("night", anchorDay.atTime(3, 0).toEpochSecond(zone)))
+            val loader = PkSnapshotLoader(
+                store = store,
+                telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!,
+            )
+
+            val snap = loader.loadPreSleepContext(nightStart, nightEnd, anchorDay, zone = zone)
+
+            val caff = snap.bedtimeLoad.single { it.compoundId == "caffeine" }
+            assertEquals("eve", caff.primaryDoseId)
+            assertEquals(listOf("night"), snap.nightDoses.map { it.id })
+
+            // The curve keeps the 03:00 dose: higher after 03:00 than with the 20:00 dose alone.
+            val eveOnly = InMemoryBiohackStore().also {
+                it.logDose(caffeine("eve", prevDay.atTime(20, 0).toEpochSecond(zone)))
+            }
+            val aloneSnap = PkSnapshotLoader(
+                store = eveOnly,
+                telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!,
+            ).loadPreSleepContext(nightStart, nightEnd, anchorDay, zone = zone)
+            val at = anchorDay.atTime(3, 30).toEpochSecond(zone)
+            fun valueAt(item: PkActiveCompoundWindowItem) =
+                (item.curve as PkCurveResult.SystemicMassCurve).points.minByOrNull { kotlin.math.abs(it.epochSec - at) }!!.centralCanonical
+            val withNight = snap.activeCompounds.single { it.compoundId == "caffeine" }
+            val alone = aloneSnap.activeCompounds.single { it.compoundId == "caffeine" }
+            assertTrue(valueAt(withNight) > valueAt(alone))
         }
 
     @Test
@@ -401,6 +440,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 110.0,
                     takenAtEpochSec = anchorDay.atTime(16, 15).toEpochSecond(zone),
                     halfLifeHours = 5.5,
+                    utcOffsetSeconds = 0,
                 ),
             )
             // Post-midnight pre-sleep dose at 00:30 on anchorDay (belongs to night ending morning of anchorDay)
@@ -413,6 +453,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 1.0,
                     takenAtEpochSec = anchorDay.atTime(0, 30).toEpochSecond(zone),
                     halfLifeHours = 0.75,
+                    utcOffsetSeconds = 0,
                 ),
             )
             // Historical day -5: strap NOT worn on night -5 -> -4 (day -4 missing), while day -5 has prior night 88%
@@ -425,6 +466,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 100.0,
                     takenAtEpochSec = histUnwornDay.atTime(16, 0).toEpochSecond(zone),
                     halfLifeHours = 5.5,
+                    utcOffsetSeconds = 0,
                 ),
             )
             // Historical day -10: strap worn on night -10 -> -9 (day -9 has 52% recovery)
@@ -437,6 +479,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 105.0,
                     takenAtEpochSec = histWornDay.atTime(16, 10).toEpochSecond(zone),
                     halfLifeHours = 5.5,
+                    utcOffsetSeconds = 0,
                 ),
             )
 
@@ -514,6 +557,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 144.0,
                     takenAtEpochSec = prevDay.atTime(22, 15).toEpochSecond(zone),
                     halfLifeHours = 0.0,
+                    utcOffsetSeconds = 0,
                 ),
             )
             // Pre-workout Electrolytes at 06:15 (2h 45m before 09:00 workout — outside chartStart=07:00 but inside 4h!)
@@ -525,6 +569,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 1_000.0,
                     takenAtEpochSec = anchorDay.atTime(6, 15).toEpochSecond(zone),
                     halfLifeHours = 0.0,
+                    utcOffsetSeconds = 0,
                 ),
             )
             // Vitamin D3 (TissueStore) at 07:30 (1h 30m before 09:00 workout)
@@ -538,6 +583,7 @@ class PkSnapshotLoaderContextTest {
                     halfLifeHours = 0.0,
                     doseAmount = 4_000.0,
                     doseUnit = DoseUnit.IU,
+                    utcOffsetSeconds = 0,
                 ),
             )
             // Stale Magnesium Glycinate taken 6h before workout (03:00) -> MUST be excluded from 09:00 workout
@@ -549,6 +595,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 200.0,
                     takenAtEpochSec = anchorDay.atTime(3, 0).toEpochSecond(zone),
                     halfLifeHours = 0.0,
+                    utcOffsetSeconds = 0,
                 ),
             )
 
@@ -616,6 +663,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 110.0,
                     takenAtEpochSec = anchorDay.atTime(16, 15).toEpochSecond(zone),
                     halfLifeHours = 5.5,
+                    utcOffsetSeconds = 0,
                 ),
             )
             store.logDose(
@@ -626,6 +674,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 100.0,
                     takenAtEpochSec = pastDay.atTime(16, 0).toEpochSecond(zone),
                     halfLifeHours = 5.5,
+                    utcOffsetSeconds = 0,
                 ),
             )
             store.logDose(
@@ -636,6 +685,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 150.0,
                     takenAtEpochSec = anchorDay.atTime(19, 0).toEpochSecond(zone),
                     halfLifeHours = 0.0,
+                    utcOffsetSeconds = 0,
                 ),
             )
             store.logDose(
@@ -646,6 +696,7 @@ class PkSnapshotLoaderContextTest {
                     doseMg = 150.0,
                     takenAtEpochSec = pastDay.atTime(19, 10).toEpochSecond(zone),
                     halfLifeHours = 0.0,
+                    utcOffsetSeconds = 0,
                 ),
             )
 
@@ -661,6 +712,7 @@ class PkSnapshotLoaderContextTest {
                     halfLifeHours = 0.0,
                     doseAmount = 7.0,
                     doseUnit = DoseUnit.G,
+                    utcOffsetSeconds = 0,
                 ),
             )
             store.logDose(
@@ -673,6 +725,7 @@ class PkSnapshotLoaderContextTest {
                     halfLifeHours = 0.0,
                     doseAmount = 7.0,
                     doseUnit = DoseUnit.G,
+                    utcOffsetSeconds = 0,
                 ),
             )
 
@@ -723,5 +776,80 @@ class PkSnapshotLoaderContextTest {
             assertEquals(setOf(PkDayContextTag.ALCOHOL), PkSnapshotLoader.classifyJournalQuestionTags("Alcoholic beverage"))
             assertEquals(setOf(PkDayContextTag.LATE_MEAL), PkSnapshotLoader.classifyJournalQuestionTags("Ate a late meal"))
             assertEquals(setOf(PkDayContextTag.SICK), PkSnapshotLoader.classifyJournalQuestionTags("Felt sick today"))
+        }
+
+    @Test
+    fun `BIO-1 impactWithOutcomes caps at 20 while similarDays remains capped at 4 across 25 matching days`() =
+        runBlocking {
+            val store = InMemoryBiohackStore()
+            val targetId = "bio1_target_caffeine"
+            store.logDose(
+                DoseEvent(
+                    id = targetId,
+                    compoundId = PkCompoundCatalog.CAFFEINE.id,
+                    compoundName = PkCompoundCatalog.CAFFEINE.name,
+                    doseMg = 120.0,
+                    takenAtEpochSec = anchorDay.atTime(15, 0).toEpochSecond(zone),
+                    utcOffsetSeconds = 0,
+                    halfLifeHours = 5.5,
+                ),
+            )
+            val summaries = linkedMapOf<String, PkDaySummaryRaw>()
+            summaries[anchorDay.plusDays(1).toString()] = PkDaySummaryRaw(
+                dayIso = anchorDay.plusDays(1).toString(),
+                sleepPerfPct = 78.0,
+                asleepMinutes = 420.0,
+                deepMinutes = 68.0,
+                remMinutes = 90.0,
+                restingHrBpm = 54.0,
+                hrvMs = 58.0,
+                recoveryPct = 66.0,
+            )
+            for (d in 1..25) {
+                val doseDay = anchorDay.minusDays(d.toLong())
+                val wakeDay = doseDay.plusDays(1)
+                store.logDose(
+                    DoseEvent(
+                        id = "bio1_hist_$d",
+                        compoundId = PkCompoundCatalog.CAFFEINE.id,
+                        compoundName = PkCompoundCatalog.CAFFEINE.name,
+                        doseMg = 120.0,
+                        takenAtEpochSec = doseDay.atTime(15, 0).toEpochSecond(zone),
+                        utcOffsetSeconds = 0,
+                        halfLifeHours = 5.5,
+                    ),
+                )
+                summaries[wakeDay.toString()] = PkDaySummaryRaw(
+                    dayIso = wakeDay.toString(),
+                    sleepPerfPct = 80.0,
+                    asleepMinutes = 430.0,
+                    deepMinutes = 70.0 + (d % 5),
+                    remMinutes = 92.0,
+                    restingHrBpm = 53.0,
+                    hrvMs = 60.0 + (d % 4),
+                    recoveryPct = 70.0,
+                )
+            }
+            val telemetry = object : PkTelemetrySource {
+                override fun readBodyContext(): PkBodyContext = PkBodyContext()
+                override fun readMealEpochsForDays(dayKeys: List<String>): List<Long> = emptyList()
+                override fun readDailySeries(metric: CoreRead.Metric, fromDayIso: String, toDayIso: String): Map<String, Double> = emptyMap()
+                override fun readNocturnalSleepAndHr(day: LocalDate, zone: ZoneId): PkNocturnalSleepRaw? = null
+                override fun readDaySummary(dayIso: String): PkDaySummaryRaw? = summaries[dayIso]
+                override fun readDailySummaries(fromDayIso: String, toDayIso: String): Map<String, PkDaySummaryRaw> =
+                    summaries.filterKeys { it in fromDayIso..toDayIso }
+            }
+
+            val loader = PkSnapshotLoader(store = store, telemetry = telemetry)
+            val detail = loader.loadDoseActivityDetail(targetId, anchorDay, zone = zone)!!
+
+            assertEquals(4, detail.similarDays.size)
+            assertEquals(20, detail.impactWithOutcomes.size)
+            assertEquals(detail.thisDayOutcome, detail.impactWithOutcomes.first())
+            assertEquals(
+                detail.similarDays.map { it.outcome.dayIso },
+                detail.impactWithOutcomes.drop(1).take(4).map { it.dayIso },
+            )
+            assertEquals(20, detail.impactWithOutcomes.map { it.dayIso }.distinct().size)
         }
 }

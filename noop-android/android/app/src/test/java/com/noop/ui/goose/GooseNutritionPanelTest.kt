@@ -1,5 +1,9 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.displayName
+import com.noop.ui.nutrition.extractNutritionDaySummary
+import com.noop.ui.biohack.*
 import com.noop.biohack.BiohackStoreProvider
 import com.noop.biohack.BiohackTrialStoreOps
 import com.noop.biohack.BiomarkerBand
@@ -99,8 +103,8 @@ class GooseNutritionPanelTest {
         assertEquals(145.0, summary.carbsG, 1e-6)
         assertEquals(48.0, summary.fatG, 1e-6)
         assertEquals(listOf("BREAKFAST", "LUNCH", "DINNER"), summary.meals.map { it.label })
-        assertEquals("08:15", summary.meals[0].timeLabel)
-        assertEquals("19:45", summary.meals[2].timeLabel)
+        assertEquals("8:15\u00A0AM", summary.meals[0].timeLabel)
+        assertEquals("7:45\u00A0PM", summary.meals[2].timeLabel)
         assertEquals(dessertEntryTs, summary.latestMealEpochSec)
 
         val resolved = Pharmacokinetics.resolveMealTiming(

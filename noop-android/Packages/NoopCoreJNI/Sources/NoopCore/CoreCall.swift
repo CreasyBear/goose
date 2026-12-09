@@ -26,6 +26,7 @@ public enum CoreCall {
         "analysis.passLog",
         "analysis.background",
         "restMode.latest",
+        "energy.burns",
         "store.hrSamples",
         "store.hrBuckets",
         "store.hrWindowStats",
@@ -177,6 +178,20 @@ public enum CoreCall {
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             do { try await store.deleteAllData(deviceId: id); return #"{"ok":true}"# }
             catch { return #"{"error":"deleteFailed"}"# }
+        case "sleep.editBase":
+            // A night as it stood before its first hand edit (window and stages), so every later edit is cut from
+            // the original and setting the old times back restores it. Written once unless `overwrite`; `clear` removes it; `value` absent reads it.
+            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            let key = "sleep.editBase.v1:\(string("deviceId")):\(int("startTs", 0))"
+            if args["clear"] as? Bool == true { store.setCoreHostState(nil, forKey: key); return ok(true) }
+            if let value = args["value"] as? String {
+                // Kept once, unless the row was never edited (then the row as stored is the original).
+                if args["overwrite"] as? Bool == true || store.coreHostStateString(forKey: key) == nil {
+                    store.setCoreHostState(value, forKey: key)
+                }
+                return ok(true)
+            }
+            return CoreRead.json(["value": store.coreHostStateString(forKey: key)])
         case "sleep.restage":
             // A night the wearer added or edited, staged from the strap's raw streams with the wearer's stager,
             // as the Apple apps do (`EditedSleepHeal.restage`); null when the window has too little raw data.
@@ -726,13 +741,6 @@ public enum CoreCall {
             return CoreRead.json(await CoreMetricDetail.insights(reader: reader, catalogKey: string("key"),
                 catalogSource: string("source"), series: points("series"), windowed: points("windowed"),
                 isAll: (args["isAll"] as? Bool) ?? false, revision: int("revision", 0)))
-        case "read.liveEffort":
-            // Today's Effort as a Today screen must show it: the live score floored at the stored row.
-            return CoreRead.json(["value": await CoreRead.liveEffort(
-                reader: reader, hrMaxOverride: (args["hrMaxOverride"] as? NSNumber)?.intValue ?? 0,
-                age: (args["age"] as? NSNumber)?.intValue ?? 0,
-                restingHr: (args["restingHr"] as? NSNumber)?.intValue,
-                storedEffort: (args["storedEffort"] as? NSNumber)?.doubleValue)])
         case "read.workoutEffort":
             return CoreRead.json(await CoreRead.workoutEffort(
                 start: int("start", 0),
@@ -805,10 +813,11 @@ public enum CoreCall {
             return CoreRead.json(await CoreRead.workouts(days: (args["days"] as? Int) ?? 4000,
                                                          dismissed: args["dismissedWorkouts"] as? [String] ?? [], reader: reader))
         case "sleep.debt":
-            return CoreRead.json(await CoreSleepDebt.read(reader: reader))
-        case "energy.today":
-            guard let s = await CoreEnergyDetail.today(reader: reader, settings: CoreGoalEnergy.settings(args)) else { return "null" }
-            return CoreRead.json(s)
+            return CoreRead.json(await CoreSleepDebt.read(reader: reader, historyFrom: args["from"] as? String))
+        case "energy.burns":
+            let burns = await CoreEnergyDetail.burns(reader: reader, settings: CoreGoalEnergy.settings(args),
+                                                     from: string("from"), to: string("to"))
+            return CoreRead.json(["burns": burns])
         case "energy.detail":
             return CoreRead.json(await CoreEnergyDetail.read(reader: reader, settings: CoreGoalEnergy.settings(args),
                                                              day: string("day"), comparison: string("comparison")))

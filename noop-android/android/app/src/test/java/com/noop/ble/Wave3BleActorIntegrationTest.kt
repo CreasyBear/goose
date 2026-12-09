@@ -300,7 +300,7 @@ class Wave3BleActorIntegrationTest {
 
             // Release the held IO receipt from gatt1 after replacement and wait for IO coroutine to post to actor.
             releaseIoReceipt.complete(Unit)
-            val waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            val waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
             while (!ioJob.isCompleted && System.nanoTime() < waitDeadline) {
                 Thread.sleep(5)
             }

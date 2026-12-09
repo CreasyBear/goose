@@ -76,15 +76,36 @@ object GooseQuipCompiler {
             }
 
             plan.state == TwinStateId.Z4_Z5_SPRINT -> {
-                val bpm = snap.liveBpm ?: snap.z4ThresholdBpm
+                // Only quote a heart rate the strap actually streamed, and only claim Zone 4+ while it is at or above
+                // the threshold (the state lingers through the exit sustain window, and a planned Z4 workout can
+                // run below it).
+                val bpm = snap.liveBpm
+                val z4 = snap.z4ThresholdBpm
+                val atZ4 = bpm != null && bpm >= z4
                 TwinQuip(
-                    text = selectVoice(
-                        snap.voiceRegister,
-                        tars = "$bpm bpm sustained (>= Z4 ${snap.z4ThresholdBpm} bpm). Aerodynamic neck posture engaged.",
-                        commander = "$bpm bpm in Zone 4+. Holding threshold output.",
-                        guardian = "$bpm bpm high-output bout. Threshold ${snap.z4ThresholdBpm} bpm exceeded.",
-                        braun = "LIVE HR · $bpm BPM · Z4+",
-                    ),
+                    text = when {
+                        atZ4 -> selectVoice(
+                            snap.voiceRegister,
+                            tars = "$bpm bpm sustained (>= Z4 $z4 bpm). Aerodynamic neck posture engaged.",
+                            commander = "$bpm bpm in Zone 4+. Holding threshold output.",
+                            guardian = "$bpm bpm high-output bout. Threshold $z4 bpm exceeded.",
+                            braun = "LIVE HR · $bpm BPM · Z4+",
+                        )
+                        bpm != null -> selectVoice(
+                            snap.voiceRegister,
+                            tars = "$bpm bpm · easing off. Aerodynamic neck posture relaxing.",
+                            commander = "$bpm bpm · easing off.",
+                            guardian = "$bpm bpm · easing off after a high-output bout.",
+                            braun = "LIVE HR · $bpm BPM",
+                        )
+                        else -> selectVoice(
+                            snap.voiceRegister,
+                            tars = "Sprint state active at $hm; live HR feed offline.",
+                            commander = "Zone 4+ effort at $hm. Live heart rate offline.",
+                            guardian = "High-output bout at $hm. Live heart rate not streaming.",
+                            braun = "Z4+ · $hm · NO LIVE HR",
+                        )
+                    },
                     portal = QuipPortal.STRAIN_DETAIL,
                     portalBadgeLabel = "STRAIN ›",
                 )

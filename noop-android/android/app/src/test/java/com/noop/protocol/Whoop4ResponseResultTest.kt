@@ -11,7 +11,7 @@ import org.junit.Test
  * out of raw hex to establish that their strap was answering `GET_EXTENDED_BATTERY_INFO` with FAILURE rather
  * than with an empty success — a materially different conclusion.
  *
- * Every frame below is a REAL capture from that report (WHOOP 4.0, Android device), not synthesised, which
+ * Every frame below is a REAL capture from that report (WHOOP 4.0, Galaxy S24 Ultra), not synthesised, which
  * is what grounds the claim that payload[0] is the origin-seq echo and payload[1] the result code. The two
  * frames disagree on the result byte (0x01 vs 0x00) while agreeing on the layout, and the long-standing
  * `GET_BATTERY_LEVEL` decode has always read its value from payload[2..4] — already skipping both bytes.

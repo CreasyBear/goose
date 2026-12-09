@@ -1,5 +1,25 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDayProvenance
+import com.noop.ui.GooseLogic
+import com.noop.ui.GooseTelemetryMath
+import com.noop.ui.HealthMonitorReducer
+import com.noop.ui.JournalImpactItemUi
+import com.noop.ui.JournalImpactUiReducer
+import com.noop.ui.RecoveryStateReducer
+import com.noop.ui.RecoveryTier
+import com.noop.ui.RecoveryUiState
+import com.noop.ui.SleepStateReducer
+import com.noop.ui.SleepUiState
+import com.noop.ui.StressStateReducer
+import com.noop.ui.StressUiState
+import com.noop.ui.UnscoredRecoveryReason
+import com.noop.ui.displayName
+import com.noop.ui.sleep.HypnogramStage
+import com.noop.ui.sleep.resolveHypnogramStage
+import com.noop.ui.today.GooseTodaySnapshot
+import com.noop.prefs.TemperatureUnit
 import androidx.compose.ui.graphics.Color
 import com.noop.analytics.Baselines
 import com.noop.analytics.DaytimeStress
@@ -37,6 +57,7 @@ import java.nio.file.Files
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import com.noop.ui.today.resolveMatchedTodaySnapshot
 
 class GooseCore6StateMachinesTest {
 
@@ -86,7 +107,7 @@ class GooseCore6StateMachinesTest {
     fun oneObservedDailySpo2CannotBecomeACalibratedWindow() {
         val day = LocalDate.of(2026,11,24)
         val row = DailyMetric(deviceId="mg-noop",day=day.toString(),spo2Pct=96.0)
-        val model = HealthMonitorReducer.evaluate(day,listOf(row),emptyList(),true)
+        val model = HealthMonitorReducer.evaluate(day,listOf(row),emptyList(),true, temp = TemperatureUnit.CELSIUS)
         assertEquals("Observed daily SpO2",model.spo2Caption)
         assertEquals(0,model.spo2HonestyState.totalInputRecords)
         assertTrue(model.spo2HonestyState.windows.isEmpty())
@@ -95,26 +116,29 @@ class GooseCore6StateMachinesTest {
 
     @Test
     fun recoverySettlingWarmingUpUnscoredAndConfidenceSuffix() {
-        assertEquals(RecoveryUiState.Loading, RecoveryStateReducer.reduce(loading = true, day = null))
+        assertEquals(RecoveryUiState.Loading, RecoveryStateReducer.reduce(loading = true, day = null, temp = TemperatureUnit.CELSIUS))
 
-        val settling = RecoveryStateReducer.reduce(loading = false, day = sampleDay(sleepSettled = false))
+        val settling = RecoveryStateReducer.reduce(loading = false, day = sampleDay(sleepSettled = false), temp = TemperatureUnit.CELSIUS)
         assertTrue(settling is RecoveryUiState.Settling)
 
         val warming = RecoveryStateReducer.reduce(
             loading = false,
             day = sampleDay(charge = null, chargeConfidence = "calibrating", chargeBaselineNights = 5),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(RecoveryUiState.WarmingUp(validNights = 5, target = 14), warming)
 
         val missing = RecoveryStateReducer.reduce(
             loading = false,
             day = sampleDay(charge = null, sleepMinutes = 0.0),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(RecoveryUiState.Unscored(UnscoredRecoveryReason.MISSING_SLEEP), missing)
 
         val building = RecoveryStateReducer.reduce(
             loading = false,
             day = sampleDay(charge = 64.0, chargeConfidence = "building", chargeBaselineNights = 9),
+            temp = TemperatureUnit.CELSIUS,
         ) as RecoveryUiState.Scored
         assertEquals("· Building (9/14)", building.confidenceSuffix)
         assertFalse(building.feverFlagged)
@@ -123,6 +147,7 @@ class GooseCore6StateMachinesTest {
         val solid = RecoveryStateReducer.reduce(
             loading = false,
             day = sampleDay(charge = 82.0, chargeConfidence = "solid", chargeBaselineNights = 28),
+            temp = TemperatureUnit.CELSIUS,
         ) as RecoveryUiState.Scored
         assertNull(solid.confidenceSuffix)
     }
@@ -153,7 +178,7 @@ class GooseCore6StateMachinesTest {
         assertNull("Day A snapshot must NOT match Day B while IO is pending", whileLoadingB)
         assertEquals(
             RecoveryUiState.Loading,
-            RecoveryStateReducer.reduce(loading = whileLoadingB == null, day = whileLoadingB?.day, provenance = whileLoadingB?.chargeProvenance),
+            RecoveryStateReducer.reduce(loading = whileLoadingB == null, day = whileLoadingB?.day, provenance = whileLoadingB?.chargeProvenance, temp = TemperatureUnit.CELSIUS),
         )
         assertEquals("—", GooseLogic.formatPercent(whileLoadingB?.day?.charge))
         assertEquals("—", GooseLogic.formatPercent(whileLoadingB?.day?.rest))
@@ -189,6 +214,7 @@ class GooseCore6StateMachinesTest {
                 chargeConfidence = "solid",
                 chargeBaselineNights = 28,
             ),
+            temp = TemperatureUnit.CELSIUS,
         )
         assertTrue("Fever day must remain Scored (never blanked)", state is RecoveryUiState.Scored)
         val scored = state as RecoveryUiState.Scored
@@ -229,7 +255,7 @@ class GooseCore6StateMachinesTest {
 
         assertEquals(HypnogramStage.UNKNOWN, resolveHypnogramStage("unknown"))
         assertEquals(HypnogramStage.UNKNOWN, resolveHypnogramStage("abstained"))
-        assertEquals("UNSCORED", HypnogramStage.UNKNOWN.scrubLabel)
+        assertEquals("Unscored", HypnogramStage.UNKNOWN.scrubLabel)
         assertTrue(HypnogramStage.UNKNOWN.lane != HypnogramStage.LIGHT.lane)
     }
 
@@ -374,6 +400,7 @@ class GooseCore6StateMachinesTest {
             days = healthyDays,
             vitals = vitals,
             spo2ToggleEnabled = false,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(0, modelToggleOff.outOfRangeCount)
         assertEquals(Spo2HonestyGuard.Spo2NightState.TOGGLE_OFF, modelToggleOff.spo2HonestyState.state)
@@ -385,6 +412,7 @@ class GooseCore6StateMachinesTest {
             vitals = vitals,
             spo2ToggleEnabled = true,
             hasRawSpo2Records = true,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(Spo2HonestyGuard.Spo2NightState.ZERO_VALID, modelZeroValid.spo2HonestyState.state)
         assertEquals("Low overnight signal", modelZeroValid.spo2Caption)
@@ -407,6 +435,7 @@ class GooseCore6StateMachinesTest {
             days = sickDays,
             vitals = sickVitals,
             spo2ToggleEnabled = true,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertTrue(sickModel.outOfRangeCount >= 2)
         assertNotNull(sickModel.illnessResult)

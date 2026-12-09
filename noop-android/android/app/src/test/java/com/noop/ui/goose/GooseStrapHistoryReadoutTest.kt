@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.device.GooseStrapHistory
 import com.noop.ble.offload.HistoryServedLatchState
 import com.noop.ble.offload.HistoryServedVerdict
 import com.noop.ble.offload.OffloadAttempt

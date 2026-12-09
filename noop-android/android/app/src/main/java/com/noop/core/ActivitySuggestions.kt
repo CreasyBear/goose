@@ -59,7 +59,8 @@ internal class ActivitySuggestions(
         SavedRefreshFailed(true, "Activity updated. Refresh unavailable."),
         StaleScope(false, "Device changed. Refresh the activity list."),
         Conflict(false, "A workout already uses this time and sport."),
-        Rejected(false, "Activity could not be updated.")
+        Rejected(false, "Activity could not be updated."),
+        NotSaved(false, "The activity was not saved. Retry when ready.")
     }
 
     enum class Reload { Loaded, Superseded, Unavailable }

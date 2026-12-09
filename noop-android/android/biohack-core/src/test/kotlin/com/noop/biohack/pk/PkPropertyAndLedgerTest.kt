@@ -312,6 +312,7 @@ class PkPropertyAndLedgerTest {
             dailyHrvMs = hrvMap,
             windowStartDayIso = startDate.toString(),
             windowEndDayIso = endDate.toString(),
+            zone = ZoneOffset.UTC,
         )
         assertEquals(42, overlay.days.size)
         assertEquals(52.0, overlay.preStartBaselineRhrBpm!!, 1e-6)
@@ -481,6 +482,7 @@ class PkPropertyAndLedgerTest {
                 dailyHrvMs = emptyMap(),
                 windowStartDayIso = "2026-10-01",
                 windowEndDayIso = "2026-10-07",
+                zone = ZoneOffset.UTC,
             )
         }
 
@@ -526,13 +528,14 @@ class PkPropertyAndLedgerTest {
         val vitDOverlay = PkEngine.evaluateBiometricOverlay(
             compound = PkCompoundCatalog.VITAMIN_D3,
             confirmedDoses = listOf(
-                PkDoseInput("vd1", "vitamin_d3", DoseQuantity(2000.0, DoseUnit.IU), d1.atStartOfDay(ZoneOffset.UTC).toEpochSecond()),
-                PkDoseInput("vd2", "vitamin_d3", DoseQuantity(4000.0, DoseUnit.IU), d2.atStartOfDay(ZoneOffset.UTC).toEpochSecond()),
+                PkDoseInput("vd1", "vitamin_d3", DoseQuantity(2000.0, DoseUnit.IU), d1.atStartOfDay(ZoneOffset.UTC).toEpochSecond(), scheduleId = "sched_vitd"),
+                PkDoseInput("vd2", "vitamin_d3", DoseQuantity(4000.0, DoseUnit.IU), d2.atStartOfDay(ZoneOffset.UTC).toEpochSecond(), scheduleId = "sched_vitd"),
             ),
             dailyRhrBpm = emptyMap(),
             dailyHrvMs = emptyMap(),
             windowStartDayIso = d1.toString(),
             windowEndDayIso = d2.toString(),
+            zone = ZoneOffset.UTC,
         )
         val vitDStepLabel = vitDOverlay.days.first { it.dayIso == d2.toString() }.titrationStepLabel
         assertEquals("2000 IU → 4000 IU", vitDStepLabel)
@@ -613,6 +616,55 @@ class PkPropertyAndLedgerTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             PkSteadyState.recommendedLookbackSec(Double.NaN)
+        }
+    }
+
+    @Test
+    fun evaluateSuperpositionSeriesMatchesPointwiseOracleAcrossAllCatalogRegimes() {
+        val singularCaffeine = PkCompoundCatalog.CAFFEINE.copy(
+            id = "test_singular_lhopital",
+            model = KineticModel.Bateman1Comp(
+                halfLifeHours = PkSolver.LN_2,
+                timeToPeakHours = 1.0,
+                bioavailability = 0.9,
+                fedEffect = FedEffectSpec(tmaxMultiplier = 1.5, lagHours = 0.75),
+            ),
+        )
+        val flipFlop = PkCompoundCatalog.CAFFEINE.copy(
+            id = "test_flipflop",
+            model = KineticModel.Bateman1Comp(
+                halfLifeHours = 2.0,
+                timeToPeakHours = 6.0,
+                bioavailability = 0.8,
+            ),
+        )
+        val specs = PkCompoundCatalog.ALL.filter {
+            it.model is KineticModel.Bateman1Comp || it.model is KineticModel.BimodalRelease
+        } + listOf(singularCaffeine, flipFlop)
+
+        val meals = listOf(baseEpoch + 3_600L, baseEpoch + 25_000L, baseEpoch + 55_000L)
+        val sortedMeals = PkSolver.sortMealEpochs(meals)
+        val grid = LongArray(240) { idx -> baseEpoch + idx * 900L }
+
+        for (spec in specs) {
+            val doses = (0 until 10).map { k ->
+                PkDoseInput(
+                    id = "${spec.id}_$k",
+                    compoundId = spec.id,
+                    quantity = spec.defaultDose,
+                    takenAtEpochSec = baseEpoch + k * 14_400L,
+                    route = if (k == 3 && spec.model is KineticModel.Bateman1Comp) Route.IV_BOLUS else spec.defaultRoute,
+                    formulation = spec.defaultFormulation,
+                    fedState = FedState.AUTO,
+                )
+            }
+            val resolved = doses.mapNotNull { PkSolver.resolveDoseKinetics(spec, it, sortedMeals) }
+            val (centralArr, totalArr) = PkSolver.evaluateSuperpositionSeries(resolved, grid)
+            for (idx in grid.indices) {
+                val (expC, expT) = PkSolver.evaluateSuperpositionAt(resolved, grid[idx])
+                assertEquals("${spec.id} central[$idx]", expC, centralArr[idx], 1e-10)
+                assertEquals("${spec.id} total[$idx]", expT, totalArr[idx], 1e-10)
+            }
         }
     }
 }

@@ -29,8 +29,8 @@ SM_ATLAS_REL = Path("docs/architecture/STATE_MACHINES.md")
 REG_PATH = os.path.join(REPO, "docs", "architecture", "FEATURE_REGISTER.json")
 
 FORBIDDEN_PATTERNS = [
-    r"my_whoop[_]data",
-    r"[/]Users/",
+    r"my_whoop_data",
+    r"/Users/",
     r"oauth",
     r"bearer\s+",
 ]

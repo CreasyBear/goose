@@ -1,5 +1,8 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseShortcut
+import com.noop.ui.parseGooseShortcut
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

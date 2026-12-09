@@ -293,7 +293,8 @@ data class MaintenanceRunResult(
  *    The prune is of link rows only: `firmwareCapability` lives in the same file, is keyed per firmware
  *    rather than per link, and is kept.
  * 3. [BiohackStore.runMaintenance] (WAL truncate, optimize, quick-check).
- * 4. Stale temporary file sweep in `cacheDir/logs/` and `cacheDir/xiaomi-*` older than 7 days
+ * 4. Stale temporary file sweep in `cacheDir/logs/` and `cacheDir/xiaomi-*` older than 7 days, plus
+ *    `cacheDir/core-backup/export-*` staging older than 1 day
  *    (never touches `filesDir`, live SQLite DBs, or `.noopbak` files).
  * 5. Free disk floor check (`>= 200 MB`) and atomic local snapshot persistence to
  *    `filesDir/goose_system_health.json` (zero personal health rows, zero MACs/serials).
@@ -304,6 +305,8 @@ object GooseMaintenanceEngine {
     const val DEFAULT_LEDGER_MAX_RECORDS: Int = 2_000
     const val DEFAULT_LEDGER_MAX_AGE_MS: Long = 90L * 86_400_000L
     const val DEFAULT_TEMP_MAX_AGE_MS: Long = 7L * 86_400_000L
+    /** F9: leftover backup-export staging under `cacheDir/core-backup/` is swept after one day. */
+    const val EXPORT_STAGING_MAX_AGE_MS: Long = 86_400_000L
     const val MIN_FREE_DISK_BYTES: Long = StorageLifecycleConstants.DISK_FLOOR_BYTES
     const val CRITICAL_FREE_DISK_BYTES: Long = 50L * 1024L * 1024L
     const val HEALTH_SNAPSHOT_FILE: String = "goose_system_health.json"
@@ -753,11 +756,13 @@ object GooseMaintenanceEngine {
     }
 
     /**
-     * Sweep ONLY stale temp files in `cacheDir/logs/` and `cacheDir/xiaomi-*` older than [maxAgeMs].
+     * Sweep ONLY stale temp files in `cacheDir/logs/` and `cacheDir/xiaomi-*` older than [maxAgeMs], and backup
+     * export staging `cacheDir/core-backup/export-*` older than [EXPORT_STAGING_MAX_AGE_MS].
      *
      * Safety invariants:
-     * - Never scans or deletes outside `cacheDir/logs/` and `cacheDir/xiaomi-*`.
-     * - Never deletes `.db`, `.sqlite`, `-wal`, `-shm`, or `.noopbak` files even if placed inside cache.
+     * - Never scans or deletes outside `cacheDir/logs/`, `cacheDir/xiaomi-*` and `cacheDir/core-backup/export-*`.
+     * - Never deletes `.db`, `.sqlite`, `-wal`, `-shm`, or `.noopbak` files even if placed inside cache, except
+     *   export staging copies under `core-backup/export-*`.
      * - Never touches `filesDir`.
      */
     fun sweepStaleTempFiles(
@@ -809,6 +814,20 @@ object GooseMaintenanceEngine {
         for (child in cacheChildren) {
             if (child.name.startsWith("xiaomi-")) {
                 sweepTree(child, deleteRootDirIfEmpty = true)
+            }
+        }
+
+        // 3. F9: `cacheDir/core-backup/export-*` staging a process death left behind mid-export (`CoreBackup`
+        // removes it in `finally` otherwise). A copy, never the live store, so the protected suffixes do not apply;
+        // a day is far past any real export. Restore staging (`import.noopbak`, `restored-*`) is never matched.
+        val exportCutoffMs = nowMs - EXPORT_STAGING_MAX_AGE_MS
+        File(cacheDir, "core-backup").listFiles()?.forEach { staged ->
+            if (!staged.name.startsWith("export-") || staged.lastModified() >= exportCutoffMs) return@forEach
+            val files = staged.walkBottomUp().filter { it.isFile }.toList()
+            val bytes = files.sumOf { it.length().coerceAtLeast(0L) }
+            if (staged.deleteRecursively()) {
+                deleted += files.size
+                reclaimed += bytes
             }
         }
 

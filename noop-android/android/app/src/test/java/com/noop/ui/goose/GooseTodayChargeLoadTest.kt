@@ -1,5 +1,12 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseDayProvenance
+import com.noop.ui.RecoveryStateReducer
+import com.noop.ui.RecoveryUiState
+import com.noop.ui.recovery.GooseChargeProvenanceText
+import com.noop.ui.today.TodayHeroCommitToken
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.ChargeEvidence
 import com.noop.analytics.ChargeProvenance
 import com.noop.analytics.ChargeReason
@@ -14,6 +21,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.time.LocalDate
+import com.noop.ui.today.TODAY_UNSETTLED_POLL_INTERVAL_MS
+import com.noop.ui.today.TodayHeroLoadResult
+import com.noop.ui.today.TodaySecondaryLoadResult
+import com.noop.ui.today.mergeTodayHeroSnapshot
+import com.noop.ui.today.mergeTodaySecondarySnapshot
+import com.noop.ui.today.resolveMatchedTodaySnapshot
+import com.noop.ui.today.resolveTodayHeroRecoveryState
+import com.noop.ui.today.shouldRunTodaySecondaryStage
 
 /**
  * Regression suite for `fix/today-charge-load`:
@@ -127,10 +142,10 @@ class GooseTodayChargeLoadTest {
             ),
         )
         assertNull(heroSnap.daytimeStressMean)
-        assertNull(heroSnap.mgBurnKcal)
+        assertNull(heroSnap.bedtimeEpochSec)
 
         // Today hero state must exactly match Recovery Drilldown state
-        val todayState = resolveTodayHeroRecoveryState(resolveMatchedTodaySnapshot(heroSnap, today, keyRev1))
+        val todayState = resolveTodayHeroRecoveryState(resolveMatchedTodaySnapshot(heroSnap, today, keyRev1), TemperatureUnit.CELSIUS)
         val drilldownState = RecoveryStateReducer.reduce(
             loading = false,
             day = day,
@@ -142,6 +157,7 @@ class GooseTodayChargeLoadTest {
                 drivers = emptyList(),
             ),
             provenance = prov,
+            temp = TemperatureUnit.CELSIUS,
         )
         assertEquals(drilldownState, todayState)
         assertEquals(79.0, (todayState as RecoveryUiState.Scored).score, 0.001)
@@ -151,7 +167,7 @@ class GooseTodayChargeLoadTest {
             val expected = keyRev1.copy(revision = rev)
             val matched = resolveMatchedTodaySnapshot(heroSnap, today, expected)
             assertNotNull("Same-day coreRevision=$rev must retain matched snapshot", matched)
-            val state = resolveTodayHeroRecoveryState(matched)
+            val state = resolveTodayHeroRecoveryState(matched, TemperatureUnit.CELSIUS)
             assertTrue("Same-day coreRevision=$rev must keep Scored state", state is RecoveryUiState.Scored)
             assertEquals(79.0, (state as RecoveryUiState.Scored).score, 0.001)
             assertEquals(71.0, matched?.day?.hrv ?: -1.0, 0.001)
@@ -184,10 +200,9 @@ class GooseTodayChargeLoadTest {
                 selectedDate = dayA,
                 expectedKey = keyA,
                 secondary = TodaySecondaryLoadResult(
-                    liveEffort = 55.0,
                     journalCount = 3,
                     daytimeStressMean = 1.4,
-                    mgBurnKcal = 2450.0,
+                    bedtimeEpochSec = 2450L,
                 ),
             )!!
         }
@@ -195,7 +210,7 @@ class GooseTodayChargeLoadTest {
         // Day A -> Day B transition gates immediately to Loading (zero Day A flash under Day B header)
         val whileLoadingB = resolveMatchedTodaySnapshot(snapA, dayB, keyB)
         assertNull(whileLoadingB)
-        assertEquals(RecoveryUiState.Loading, resolveTodayHeroRecoveryState(whileLoadingB))
+        assertEquals(RecoveryUiState.Loading, resolveTodayHeroRecoveryState(whileLoadingB, TemperatureUnit.CELSIUS))
 
         // Strap switch and timezone switch also gate immediately to Loading
         assertNull(resolveMatchedTodaySnapshot(snapA, dayA, keyA.copy(sourceIdentity = "whoop-mg-2")))
@@ -215,15 +230,15 @@ class GooseTodayChargeLoadTest {
         )
         assertEquals(0, snapB.journalCount)
         assertNull(snapB.daytimeStressMean)
-        assertNull(snapB.mgBurnKcal)
-        assertEquals(62.0, (resolveTodayHeroRecoveryState(snapB) as RecoveryUiState.Scored).score, 0.001)
+        assertNull(snapB.bedtimeEpochSec)
+        assertEquals(62.0, (resolveTodayHeroRecoveryState(snapB, TemperatureUnit.CELSIUS) as RecoveryUiState.Scored).score, 0.001)
 
         // Late Stage 2 from Day A arriving after Day B is active must be ignored
         val afterLateDayASecondary = mergeTodaySecondarySnapshot(
             current = snapB,
             selectedDate = dayA,
             expectedKey = keyA,
-            secondary = TodaySecondaryLoadResult(liveEffort = 99.0, daytimeStressMean = 2.9),
+            secondary = TodaySecondaryLoadResult(daytimeStressMean = 2.9),
         )
         assertEquals(snapB, afterLateDayASecondary)
     }
@@ -250,8 +265,8 @@ class GooseTodayChargeLoadTest {
                 chargeProvenance = settlingProv,
             ),
         )
-        val todaySettling = resolveTodayHeroRecoveryState(settlingSnap)
-        val drillSettling = RecoveryStateReducer.reduce(loading = false, day = settlingDay, provenance = settlingProv)
+        val todaySettling = resolveTodayHeroRecoveryState(settlingSnap, TemperatureUnit.CELSIUS)
+        val drillSettling = RecoveryStateReducer.reduce(loading = false, day = settlingDay, provenance = settlingProv, temp = TemperatureUnit.CELSIUS)
         assertEquals(drillSettling, todaySettling)
         assertTrue(todaySettling is RecoveryUiState.Settling)
 
@@ -261,10 +276,9 @@ class GooseTodayChargeLoadTest {
             selectedDate = today,
             expectedKey = keyRev1,
             secondary = TodaySecondaryLoadResult(
-                liveEffort = 33.0,
                 journalCount = 2,
                 daytimeStressMean = 1.2,
-                mgBurnKcal = 1850.0,
+                bedtimeEpochSec = 1850L,
             ),
         )!!
         assertEquals(2, enrichedSettling.journalCount)
@@ -296,8 +310,8 @@ class GooseTodayChargeLoadTest {
                 chargeProvenance = finalProv,
             ),
         )
-        val todayFinal = resolveTodayHeroRecoveryState(finalSnap)
-        val drillFinal = RecoveryStateReducer.reduce(loading = false, day = finalDay, provenance = finalProv)
+        val todayFinal = resolveTodayHeroRecoveryState(finalSnap, TemperatureUnit.CELSIUS)
+        val drillFinal = RecoveryStateReducer.reduce(loading = false, day = finalDay, provenance = finalProv, temp = TemperatureUnit.CELSIUS)
         assertEquals(drillFinal, todayFinal)
         assertTrue(todayFinal is RecoveryUiState.Scored)
         assertEquals(74.0, (todayFinal as RecoveryUiState.Scored).score, 0.001)
@@ -305,22 +319,21 @@ class GooseTodayChargeLoadTest {
         // Secondary fields carried cleanly across same-day refresh (no flicker to "—")
         assertEquals(2, finalSnap.journalCount)
         assertEquals(1.2, finalSnap.daytimeStressMean ?: -1.0, 0.001)
-        assertEquals(1850.0, finalSnap.mgBurnKcal ?: -1.0, 0.001)
+        assertEquals(1850L, finalSnap.bedtimeEpochSec)
 
-        // Stage 2 live effort update preserves Charge/Recovery score & provenance untouched
+        // Stage 2 update preserves Charge/Recovery score & provenance untouched
         val withLiveEffort = mergeTodaySecondarySnapshot(
             current = finalSnap,
             selectedDate = today,
             expectedKey = keyRev2,
             secondary = TodaySecondaryLoadResult(
-                liveEffort = 48.5,
                 journalCount = 2,
                 daytimeStressMean = 1.3,
-                mgBurnKcal = 2050.0,
+                bedtimeEpochSec = 2050L,
             ),
         )!!
-        assertEquals(48.5, withLiveEffort.day?.effort ?: -1.0, 0.001)
-        assertEquals(74.0, (resolveTodayHeroRecoveryState(withLiveEffort) as RecoveryUiState.Scored).score, 0.001)
+        assertEquals(finalSnap.day?.effort, withLiveEffort.day?.effort)
+        assertEquals(74.0, (resolveTodayHeroRecoveryState(withLiveEffort, TemperatureUnit.CELSIUS) as RecoveryUiState.Scored).score, 0.001)
         assertEquals(finalProv, withLiveEffort.chargeProvenance)
     }
 
@@ -364,7 +377,7 @@ class GooseTodayChargeLoadTest {
             ),
         )
 
-        // And Stage 1 re-poll with preserveLiveEffort=true preserves Stage 2's higher liveEffort without dipping
+        // And a Stage 1 re-poll shows the core's Effort as is and keeps Stage 2's enrichments
         val storedDay = sampleDay(day = today.toString(), charge = null, effort = 30.0, sleepSettled = false)
         val enrichedWithLive = mergeTodayHeroSnapshot(
             previous = null,
@@ -376,7 +389,7 @@ class GooseTodayChargeLoadTest {
                 current = base,
                 selectedDate = today,
                 expectedKey = keyRev1,
-                secondary = TodaySecondaryLoadResult(liveEffort = 48.5, daytimeStressMean = 1.3),
+                secondary = TodaySecondaryLoadResult(daytimeStressMean = 1.3),
             )!!
         }
         val afterSettledPollStillUnsettled = mergeTodayHeroSnapshot(
@@ -384,9 +397,8 @@ class GooseTodayChargeLoadTest {
             datasetKey = keyRev1,
             date = today,
             hero = TodayHeroLoadResult(storedDay, emptyMap(), GooseDayProvenance.MgLive, null),
-            preserveLiveEffort = true,
         )
-        assertEquals(48.5, afterSettledPollStillUnsettled.day?.effort ?: -1.0, 0.001)
+        assertEquals(30.0, afterSettledPollStillUnsettled.day?.effort ?: -1.0, 0.001)
         assertEquals(1.3, afterSettledPollStillUnsettled.daytimeStressMean ?: -1.0, 0.001)
 
         // 3. When settledPollTick observes sleepSettled transition false -> true:
@@ -439,7 +451,7 @@ class GooseTodayChargeLoadTest {
 
     @Test
     fun todayHeroLoaderIsDecoupledFromHeavyMainActorSecondaryReadsAndTracksZoneAndSettledTtl() {
-        val src = File(locateAppDir(), "src/main/java/com/noop/ui/goose/GooseTodayScreen.kt").readText(Charsets.UTF_8)
+        val src = File(locateAppDir(), "src/main/java/com/noop/ui/today/TodayUiState.kt").readText(Charsets.UTF_8)
         val heroBlockStart = src.indexOf("private suspend fun loadTodayHeroCore(")
         val secondaryBlockStart = src.indexOf("private suspend fun loadTodaySecondaryEnrichments(")
         val secondaryBlockEnd = src.indexOf("internal data class TodayQuietMeterDeltas(")
@@ -452,10 +464,9 @@ class GooseTodayChargeLoadTest {
         assertTrue("Hero loader must open core and read CoreRead.day", heroBlock.contains("CoreRead.day(dayKey)"))
         assertTrue("Hero loader must read CoreChargeProvenance.forDay", heroBlock.contains("CoreChargeProvenance.forDay(dayKey)"))
         assertFalse("Hero loader must NOT block on @MainActor CoreStress.day", heroBlock.contains("CoreStress.day("))
-        assertFalse("Hero loader must NOT block on @MainActor CoreEnergyDetail.today", heroBlock.contains("CoreEnergyDetail.today("))
         assertFalse("Hero loader must NOT block on CoreFood.day", heroBlock.contains("CoreFood.day("))
         assertFalse("Hero loader must NOT block on 24h CoreRead.heartRate", heroBlock.contains("CoreRead.heartRate("))
-        assertFalse("Hero loader must NOT block on CoreLiveEffort.today", heroBlock.contains("CoreLiveEffort.today("))
+        assertFalse("Today must read effort only through CoreRead.day, with no second effort path", src.contains("liveEffort", ignoreCase = true))
 
         // L1: ensureActive() checks between blocking JNI steps in both Stage 1 and Stage 2
         assertTrue("Hero loader must check ensureActive() across blocking steps", heroBlock.split("coroutineContext.ensureActive()").size - 1 >= 4)

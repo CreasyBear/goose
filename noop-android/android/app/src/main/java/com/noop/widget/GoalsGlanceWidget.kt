@@ -10,7 +10,6 @@ import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.LocalContext
-import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -37,7 +36,7 @@ import com.noop.core.CoreRead
 import com.noop.prefs.UnitPrefs
 import com.noop.prefs.UnitSystem
 import com.noop.prefs.dismissedTrainingWorkouts
-import com.noop.ui.MainActivity
+import com.noop.ui.goals.GoalsWords
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -57,7 +56,7 @@ class GoalsGlanceWidget : GlanceAppWidget() {
         // Read inside the composition: `publish`'s `updateAll` recomposes a session that is still running rather
         // than calling `provideGlance` again, so a read out here kept showing what the session started with.
         provideContent {
-            val (goals, summary) = stored(context)
+            val (goals, summary) = WidgetRevision.read { stored(context) }
             GoalsWidgetContent(goals, summary, dark)
         }
     }
@@ -104,6 +103,7 @@ class GoalsGlanceWidget : GlanceAppWidget() {
             val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (prefs.getString(KEY, null) == json) return
             prefs.edit().putString(KEY, json).apply()
+            WidgetRevision.bump()
             runCatching { GoalsGlanceWidget().updateAll(app) }
         }
     }
@@ -124,7 +124,7 @@ private fun GoalsWidgetContent(goals: List<GoalsGlanceWidget.Goal>, summary: Str
     val track = WidgetTheme.trackColor(dark)
     Column(
         modifier = GlanceModifier.fillMaxSize().background(surface).cornerRadius(16.dp)
-            .clickable(actionStartActivity<MainActivity>()).padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.goals)).padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.Start, verticalAlignment = Alignment.Top,
     ) {
         Text(context.getString(R.string.forge_goals_more_title),
@@ -171,7 +171,7 @@ internal fun goalsWidgetContent(
                     name = it.title,
                     progress = it.progress?.let { p -> "${(p * 100).roundToInt()} %" } ?: "",
                     fraction = it.progress ?: 0.0,
-                    state = it.statusText ?: context.getString(goalHealthWordRes(it.health)),
+                    state = it.statusText ?: context.getString(GoalsWords.healthRes(it.health)),
                 )
             }
         }
@@ -193,7 +193,7 @@ private fun periodWidgetGoal(context: Context, goal: CoreGoals.Period) = GoalsGl
     name = goalShortName(context, goal),
     progress = goalProgressText(context, goal),
     fraction = goal.fraction.coerceIn(0.0, 1.0),
-    state = context.getString(goalStateWordRes(goal.state)),
+    state = context.getString(GoalsWords.stateRes(goal.state)),
 )
 
 private fun goalImperialDistance(context: Context): Boolean =
@@ -236,45 +236,6 @@ private fun goalShortName(context: Context, goal: CoreGoals.Period): String = wh
     "habitDays" -> goal.habitKey
         ?.replace('_', ' ')
         ?.replaceFirstChar { it.uppercase() }
-        ?: context.getString(goalMetricLabelRes(goal.metric))
-    else -> context.getString(goalMetricLabelRes(goal.metric))
-}
-
-private fun goalMetricLabelRes(metric: String): Int = when (metric) {
-    "workouts" -> R.string.forge_goals_m_workouts
-    "trainingMinutes" -> R.string.forge_goals_m_training_minutes
-    "distance" -> R.string.forge_goals_m_distance
-    "stepDays" -> R.string.forge_goals_m_step_days
-    "sleepNights" -> R.string.forge_goals_m_sleep_nights
-    "sleepAverage" -> R.string.forge_goals_m_sleep_average
-    "zoneMinutes" -> R.string.forge_goals_m_zone_minutes
-    "workingSets" -> R.string.forge_goals_m_working_sets
-    "activeEnergy" -> R.string.forge_goals_m_active_energy
-    "restDays" -> R.string.forge_goals_m_rest_days
-    "hydrationDays" -> R.string.forge_goals_m_hydration_days
-    "habitDays" -> R.string.forge_goals_m_habit_days
-    "strengthMinutes" -> R.string.forge_goals_m_strength_minutes
-    "moderateMinutes" -> R.string.forge_goals_m_moderate_minutes
-    else -> R.string.forge_goals_m_vigorous_minutes
-}
-
-private fun goalStateWordRes(state: String): Int = when (state) {
-    "achieved" -> R.string.forge_goals_s_achieved
-    "ahead" -> R.string.forge_goals_s_ahead
-    "onTrack" -> R.string.forge_goals_s_on_track
-    "close" -> R.string.forge_goals_s_close
-    "behind" -> R.string.forge_goals_s_behind
-    "outOfReach" -> R.string.forge_goals_s_out_of_reach
-    "protected" -> R.string.forge_goals_s_protected
-    "starting" -> R.string.forge_goals_s_starting
-    else -> R.string.forge_goals_s_no_data
-}
-
-private fun goalHealthWordRes(health: String): Int = when (health) {
-    "decisionNeeded" -> R.string.forge_goals_h_decision
-    "atRisk" -> R.string.forge_goals_h_at_risk
-    "attention" -> R.string.forge_goals_h_attention
-    "onTrack" -> R.string.forge_goals_s_on_track
-    "paused" -> R.string.forge_goals_paused_one
-    else -> R.string.forge_goals_h_building
+        ?: context.getString(GoalsWords.metricRes(goal.metric))
+    else -> context.getString(GoalsWords.metricRes(goal.metric))
 }

@@ -29,11 +29,19 @@ internal class RadioObserverHost(private val app: NoopApplication) {
             }
 
             override fun onRadioRestored(hasStartedActivities: Boolean) {
-                if (!StrapResume.eligible(app)) return
-                if (hasStartedActivities) {
-                    WhoopConnectionService.start(app, restore = true)
-                } else {
-                    StrapResume.defer(app, "radio-on-background")
+                when (StrapResume.radioRestore(
+                    eligible = StrapResume.eligible(app),
+                    appVisible = hasStartedActivities,
+                    // A5: battery-exempt, or the owner's CDM presence (an association lets a companion app start a
+                    // foreground service from the background). A start the OS still refuses is caught by
+                    // StrapResume.startOrDefer and becomes the old deferral.
+                    batteryExempt = runCatching {
+                        BackgroundHealth.isBatteryExempt(app) || com.noop.prefs.NoopPrefs.companionPresence(app)
+                    }.getOrDefault(false),
+                )) {
+                    StrapResume.RadioRestore.NONE -> Unit
+                    StrapResume.RadioRestore.START -> WhoopConnectionService.start(app, restore = true)
+                    StrapResume.RadioRestore.DEFER -> StrapResume.defer(app, "radio-on-background")
                 }
             }
 

@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseUi
 import android.content.Context
 import android.content.Intent
 import org.junit.Assert.assertFalse
@@ -105,7 +107,7 @@ class GooseShellReturnTest {
         val mainActivity = File(mainJavaRoot, "com/noop/ui/MainActivity.kt")
         assertTrue("Expected MainActivity.kt", mainActivity.isFile)
         val mainSource = mainActivity.readText()
-        val gooseRootCall = Regex("""com\.noop\.ui\.goose\.GooseRoot\s*\(\s*(?:viewModel\s*=\s*)?appViewModel\b""")
+        val gooseRootCall = Regex("""(?:com\.noop\.ui\.)?GooseRoot\s*\(\s*(?:viewModel\s*=\s*)?appViewModel\b""")
         assertTrue(
             "MainActivity must unconditionally mount GooseRoot",
             gooseRootCall.containsMatchIn(mainSource),

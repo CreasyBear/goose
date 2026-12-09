@@ -11,7 +11,7 @@ import com.noop.data.raw.*
 import com.noop.mgcore.*
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.MetadataType
-import com.noop.ui.goose.imuExportFailure
+import com.noop.ui.device.imuExportFailure
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*

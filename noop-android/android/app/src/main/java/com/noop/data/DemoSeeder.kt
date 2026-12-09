@@ -1,5 +1,10 @@
 package com.noop.data
 
+import com.noop.analytics.Calories
+import com.noop.analytics.EffortScore
+import com.noop.analytics.StrainScorer
+import com.noop.analytics.UserProfile
+import com.noop.prefs.ProfileStore
 import com.noop.core.CoreRead
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,7 +39,8 @@ import kotlin.random.Random
 object DemoSeeder {
 
     internal const val WHOOP = "my-whoop"
-    internal const val DEMO_HR_DEVICE = "my-whoop-demo-hr"
+    // Heart rate is stored under the canonical WHOOP id: the core reads only registered straps and that id, so a separate demo id was invisible to Strain, zones and calories.
+    internal const val DEMO_HR_DEVICE = WHOOP
     private const val APPLE = "apple-health"
     // The NOOP-COMPUTED strap source ("<strap>-noop") the IntelligenceEngine persists its derived weekly
     // scores under (fitness_age / vo2max_est / vitality / body_age). The Health screen + Today "Your cards"
@@ -45,8 +51,6 @@ object DemoSeeder {
     private const val WHOOP_NOOP = "$WHOOP-noop"
     private const val DAYS = 120
 
-    /** Effort rescale factor: the old 0–21 strain scale → the new 0–100 Effort scale (100/21). */
-    private const val STRAIN_SCALE = 100.0 / 21.0
 
     private val SPORTS = listOf(
         "Running", "Cycling", "Strength", "HIIT", "Swimming", "Yoga", "Walking", "Rowing"
@@ -57,38 +61,10 @@ object DemoSeeder {
     /** Seed only if the demo (and the user) has no daily history yet. Safe to call on every launch. */
     suspend fun seedIfEmpty(repo: WhoopRepository) {
         seedMutex.withLock {
-            if (repo.days(WHOOP).isNotEmpty()) return
+            val existing = repo.days(WHOOP).size
+            runCatching { android.util.Log.i("DemoSeeder", "seedIfEmpty: $WHOOP holds $existing daily rows") }
+            if (existing > 0) return
             seed(repo)
-        }
-    }
-
-    /**
-     * Demo-only: ensures the last 7 days of sleep/workout-aligned synthetic HR exist under
-     * [DEMO_HR_DEVICE] (safe if `daily` is already seeded on an upgraded demo install or if
-     * Telemetry Grid opens before async seeding finishes). Never touches real-strap HR rows.
-     */
-    suspend fun seedRecentHrIfEmpty(repo: WhoopRepository) {
-        seedMutex.withLock {
-            val zone = ZoneId.systemDefault()
-            val today = LocalDate.now()
-            val fromSec = today.minusDays(6).atStartOfDay(zone).toEpochSecond()
-            val toSec = today.plusDays(1).atStartOfDay(zone).toEpochSecond()
-            if (repo.hrSamplesForDevice(DEMO_HR_DEVICE, fromSec, toSec, limit = 1).isNotEmpty()) return
-            val recentDays = repo.days(WHOOP).sortedBy { it.day }.takeLast(7)
-            if (recentDays.isEmpty()) return
-            val sleeps = repo.sleepSessionsForDevice(WHOOP, fromSec - 86_400L, toSec)
-            val workouts = repo.workoutsUnion(WHOOP, fromSec, toSec)
-            val recentHr = buildDemoHeartRateSamples(
-                deviceId = DEMO_HR_DEVICE,
-                days = recentDays,
-                sleeps = sleeps,
-                workouts = workouts,
-                zone = zone,
-            )
-            if (recentHr.isNotEmpty()) {
-                repo.upsertDevice(DEMO_HR_DEVICE, name = "WHOOP (demo HR)")
-                repo.insertHr(recentHr, clock = WriteClock.IMPORTED)
-            }
         }
     }
 
@@ -129,6 +105,9 @@ object DemoSeeder {
     private suspend fun seed(repo: WhoopRepository) {
         val rng = Random(0xC0FFEE)
         val zone = ZoneId.systemDefault()
+        // The one anchor instant: everything below is either a fixed clock time on its date or dropped when it has not
+        // happened by now. Nothing is moved, so a reseed at another minute gives the same times.
+        val nowSec = java.time.Instant.now().epochSecond
         val startDay = LocalDate.now().minusDays((DAYS - 1).toLong())
 
         repo.upsertDevice(WHOOP, name = "WHOOP (demo)")
@@ -139,6 +118,10 @@ object DemoSeeder {
         val apple = ArrayList<AppleDaily>(DAYS)
         val workouts = ArrayList<WorkoutRow>()
         val journal = ArrayList<JournalEntry>()
+        // Every night (finished or still going) drives the heart-rate trace; only finished nights are stored.
+        val nights = ArrayList<SleepSession>(DAYS)
+        // Days whose night has not ended yet: no daily row, no sleep figures.
+        val unsettledDays = HashSet<String>()
 
         var weight = 79.5
         var fitness = 0.0 // slow upward drift: HRV rises, resting-HR falls, VO2max climbs
@@ -176,40 +159,27 @@ object DemoSeeder {
                     (rhr - 55) * 1.4 - disturbances * 0.8 + gauss(rng, 0.0, 5.0)
                 ).coerceIn(8.0, 99.0)
 
-            // --- strain (Effort): workout-driven, rescaled 0–21 → 0–100 (×100/21) so demo
-            // Effort sits on the new scale ---
-            val strain = (
-                (if (nWorkouts == 0) gauss(rng, 7.5, 1.8)
-                else gauss(rng, 13.5, 2.4) + (nWorkouts - 1) * 2.5) * STRAIN_SCALE
-                ).coerceIn(3.0 * STRAIN_SCALE, 100.0)
-
-            daily.add(
-                DailyMetric(
-                    deviceId = WHOOP, day = day,
-                    totalSleepMin = round1(totalSleep), efficiency = round1(efficiency),
-                    deepMin = round1(deep), remMin = round1(rem), lightMin = round1(light),
-                    disturbances = disturbances, restingHr = rhr, avgHrv = round1(hrv),
-                    recovery = round1(recovery), strain = round1(strain), exerciseCount = nWorkouts,
-                    spo2Pct = round1(spo2), skinTempDevC = round2(skinTempDev), respRateBpm = round1(resp),
-                )
-            )
+            // Day strain is scored from the seeded heart rate after it is built (see below), never drawn.
 
             // --- sleep session: previous night ~23:10 → wake (exact arithmetic: endTs - startTs == asleep + awake) ---
-            val onset = date.minusDays(1).atTime(23, 10).atZone(zone).toEpochSecond() + rng.nextInt(-1800, 1800)
+            val plannedOnset = date.minusDays(1).atTime(23, 10).atZone(zone).toEpochSecond() + rng.nextInt(-1800, 1800)
             val deepR = round1(deep)
             val remR = round1(rem)
             val lightR = round1(light)
             val asleepR = round1(deepR + remR + lightR)
             val awakeR = round1(((asleepR / (efficiency / 100.0)) - asleepR).coerceAtLeast(4.0))
             val inBedSec = ((asleepR + awakeR) * 60.0).roundToLong()
+            // A night ends by 08:15 at the latest (kept length, earlier start), so the 08:30 caffeine is never inside it.
+            val onset = minOf(plannedOnset, date.atTime(8, 15).atZone(zone).toEpochSecond() - inBedSec)
             val effExact = round1((asleepR / (asleepR + awakeR)) * 100.0)
-            sleeps.add(
-                SleepSession(
-                    deviceId = WHOOP, startTs = onset, endTs = onset + inBedSec,
-                    efficiency = effExact, restingHr = rhr, avgHrv = round1(hrv),
-                    stagesJSON = stagesJson(deepR, remR, lightR, awakeR),
-                )
+            val night = SleepSession(
+                deviceId = WHOOP, startTs = onset, endTs = onset + inBedSec,
+                efficiency = effExact, restingHr = rhr, avgHrv = round1(hrv),
+                stagesJSON = stagesJson(onset, inBedSec, deepR, remR, lightR, awakeR),
             )
+            nights.add(night)
+            val nightOver = night.endTs <= nowSec
+            if (nightOver) sleeps.add(night) else unsettledDays.add(day)
 
             // --- long-format extras (body composition) under my-whoop ---
             weight += gauss(rng, -0.02, 0.18)
@@ -237,7 +207,7 @@ object DemoSeeder {
                 AppleDaily(
                     deviceId = APPLE, day = day,
                     steps = steps,
-                    activeKcal = round1((steps * 0.045 + nWorkouts * 220).coerceIn(120.0, 1400.0)),
+                    activeKcal = null, // from the steps and the sessions' heart rate below
                     basalKcal = round1(gauss(rng, 1650.0, 40.0)),
                     vo2max = round1((46 + fitness * 0.3 + gauss(rng, 0.0, 0.5)).coerceIn(38.0, 56.0)),
                     avgHr = gauss(rng, 72.0, 5.0).toInt(),
@@ -253,40 +223,49 @@ object DemoSeeder {
                 val durSec = (gauss(rng, 48.0, 16.0).coerceIn(18.0, 110.0) * 60)
                 val start = date.atTime(if (weekend) 9 else 18, rng.nextInt(0, 50))
                     .atZone(zone).toEpochSecond() + k * 3600
-                val avg = gauss(rng, 138.0, 12.0).toInt()
                 val src = if (rng.nextDouble() < 0.7) WHOOP else APPLE
                 val distanceSports = setOf("Running", "Cycling", "Walking", "Swimming", "Rowing")
+                val distance = if (sport in distanceSports) round1(gauss(rng, 6500.0, 2500.0).coerceAtLeast(500.0)) else null
+                // A session that has not finished by now is dropped, and one that would run into the night is too (draws above are kept, so a reseed does not shift later values).
+                if (!hasHappened(start, durSec.toLong(), nowSec) || start < night.endTs) return@repeat
                 workouts.add(
                     WorkoutRow(
                         deviceId = src, startTs = start, endTs = start + durSec.toLong(),
                         sport = sport, source = src,
                         durationS = round1(durSec),
-                        energyKcal = round1((durSec / 60) * gauss(rng, 9.0, 2.0)),
-                        avgHr = avg, maxHr = (avg + gauss(rng, 22.0, 6.0)).toInt(),
-                        // strain is already 0–100 (daily Effort), so the per-workout share keeps
-                        // the 0–100 scale; bounds rescaled from the old 4–21 (×100/21).
-                        strain = round1((strain * gauss(rng, 0.6, 0.1)).coerceIn(4.0 * STRAIN_SCALE, 100.0)),
-                        distanceM = if (sport in distanceSports)
-                            round1(gauss(rng, 6500.0, 2500.0).coerceAtLeast(500.0)) else null,
-                        // Only WHOOP-sourced rows carry zones (matching real imports — Apple Health
-                        // rows never do), so the demo Workouts screen showcases the HR Zones card.
-                        zonesJSON = if (src == WHOOP) run {
-                            val z = listOf(
-                                gauss(rng, 15.0, 5.0), gauss(rng, 30.0, 8.0), gauss(rng, 28.0, 8.0),
-                                gauss(rng, 15.0, 6.0), gauss(rng, 6.0, 3.0),
-                            ).map { it.coerceIn(0.0, 100.0) }
-                            """{"zone1":${round1(z[0])},"zone2":${round1(z[1])},"zone3":${round1(z[2])},"zone4":${round1(z[3])},"zone5":${round1(z[4])}}"""
-                        } else null,
+                        // avg/max/kcal stay null: the app derives them from the seeded heart rate, so they cannot disagree with it.
+                        energyKcal = null, avgHr = null, maxHr = null,
+                        // Scored from the seeded heart rate below, so it cannot disagree with it.
+                        strain = null,
+                        distanceM = distance,
+                        // No stored zones: the Workouts screen derives them from the seeded heart rate, so they cannot disagree with it.
+                        zonesJSON = null,
                         notes = null,
                     )
                 )
             }
 
+            daily.add(
+                DailyMetric(
+                    deviceId = WHOOP, day = day,
+                    totalSleepMin = round1(totalSleep), efficiency = round1(efficiency),
+                    deepMin = round1(deep), remMin = round1(rem), lightMin = round1(light),
+                    disturbances = disturbances, restingHr = rhr, avgHrv = round1(hrv),
+                    recovery = round1(recovery), strain = null, // scored from the seeded heart rate below
+                    exerciseCount = workouts.count { it.startTs in date.atStartOfDay(zone).toEpochSecond() until date.plusDays(1).atStartOfDay(zone).toEpochSecond() },
+                    spo2Pct = round1(spo2), skinTempDevC = round2(skinTempDev), respRateBpm = round1(resp),
+                )
+            )
+
             // --- journal answers for the recent 40 days ---
             if (i >= DAYS - 40) {
-                journal.add(JournalEntry(WHOOP, day, "Any alcohol?", rng.nextDouble() < 0.18))
-                journal.add(JournalEntry(WHOOP, day, "Caffeine after 4pm?", rng.nextDouble() < 0.30))
-                journal.add(JournalEntry(WHOOP, day, "Felt stressed?", rng.nextDouble() < 0.28))
+                val answers = listOf(
+                    "Any alcohol?" to (rng.nextDouble() < 0.18),
+                    "Caffeine after 4pm?" to (rng.nextDouble() < 0.30),
+                    "Felt stressed?" to (rng.nextDouble() < 0.28),
+                )
+                // Today's answers do not exist before its night has ended.
+                if (nightOver) answers.forEach { (q, a) -> journal.add(JournalEntry(WHOOP, day, q, a)) }
             }
         }
 
@@ -330,6 +309,7 @@ object DemoSeeder {
             val (rMean, rSd) = meanStd(rhrAll)
             val (hMean, hSd) = meanStd(hrvAll)
             for (d in daily) {
+                if (d.day in unsettledDays) continue
                 val rhr = d.restingHr?.toDouble() ?: continue
                 val hrv = d.avgHrv ?: continue
                 val z = 0.6 * ((rhr - rMean) / rSd) - 0.6 * ((hrv - hMean) / hSd)
@@ -337,25 +317,72 @@ object DemoSeeder {
             }
         }
 
-        repo.upsertDailyMetrics(daily)
-        repo.upsertSleepSessions(sleeps)
-        repo.upsertMetricSeries(series)
-        repo.upsertAppleDaily(apple)
-        if (workouts.isNotEmpty()) repo.upsertWorkouts(workouts)
-        if (journal.isNotEmpty()) repo.upsertJournal(journal)
-
-        val recentDays = daily.takeLast(7)
+        // The seeded heart rate is the one trace: every session's strain is scored from it, not drawn.
         val recentHr = buildDemoHeartRateSamples(
             deviceId = DEMO_HR_DEVICE,
-            days = recentDays,
-            sleeps = sleeps,
+            days = daily,
+            sleeps = nights + demoNap(startDay.plusDays((DAYS - 2).toLong()), zone),
             workouts = workouts,
             zone = zone,
+            untilEpochSec = nowSec,
         )
-        if (recentHr.isNotEmpty()) {
-            repo.upsertDevice(DEMO_HR_DEVICE, name = "WHOOP (demo HR)")
-            repo.insertHr(recentHr, clock = WriteClock.IMPORTED)
+        val restingByDay = daily.associate { it.day to (it.restingHr?.toDouble() ?: 54.0) }
+        // Every finished number below is the app's own function run on the seeded heart rate (same calls and options
+        // the app uses at save time and for a day), with the profile default's HRmax.
+        val hrMax = ProfileStore.inferHrMax(30).toDouble()
+        fun dayOf(ts: Long) = java.time.Instant.ofEpochSecond(ts).atZone(zone).toLocalDate().toString()
+        val hrByDay = recentHr.groupBy { dayOf(it.ts) }
+        val scoredWorkouts = workouts.map { w ->
+            val inWindow = recentHr.filter { it.ts in w.startTs..w.endTs }
+            val effort = StrainScorer.strain(
+                inWindow, maxHR = hrMax, restingHR = restingByDay[dayOf(w.startTs)] ?: 54.0,
+                lowIntensity = EffortScore.LowIntensity.Counted,
+            )
+            w.copy(strain = effort?.let(::round1))
         }
+        val scoredDaily = daily.map { d ->
+            val samples = hrByDay[d.day].orEmpty()
+            // As the core's dayEffort scores a day: a workout's minutes count inside the day, so the day never
+            // reads below a workout in it.
+            val spans = workouts.filter { dayOf(it.startTs) == d.day }.map { it.startTs..it.endTs }
+            d.copy(strain = StrainScorer.strain(
+                samples, maxHR = hrMax, restingHR = d.restingHr?.toDouble() ?: 54.0, day = d.day,
+                lowIntensity = EffortScore.LowIntensity.CountedIn(spans),
+            )?.let(::round1))
+        }
+        val todayKey = LocalDate.now().toString()
+        val profile = UserProfile()
+        val scoredApple = apple.map { a ->
+            val samples = hrByDay[a.day].orEmpty()
+            val sessionKcal = scoredWorkouts.filter { dayOf(it.startTs) == a.day }.sumOf { w ->
+                Calories.estimateBoutCalories(recentHr.filter { it.ts in w.startTs..w.endTs }, profile, hrMax, restingByDay[a.day]).first
+            }
+            // Today has had only the waking hours since 07:00 so far; earlier days are whole.
+            val dayStart = LocalDate.parse(a.day).atStartOfDay(zone).toEpochSecond()
+            val share = if (a.day == todayKey) ((nowSec - dayStart - 7 * 3600L) / (16 * 3600.0)).coerceIn(0.0, 1.0) else 1.0
+            val steps = ((a.steps ?: 0) * share).toInt()
+            a.copy(
+                steps = steps,
+                activeKcal = round1((steps * 0.045 + sessionKcal).coerceIn(0.0, 1400.0)),
+                avgHr = samples.takeIf { it.isNotEmpty() }?.let { it.sumOf { s -> s.bpm } / it.size },
+                maxHr = samples.maxOfOrNull { it.bpm },
+            )
+        }
+
+        repo.upsertDailyMetrics(scoredDaily.filter { it.day !in unsettledDays })
+        repo.upsertSleepSessions(sleeps)
+        repo.upsertMetricSeries(series.filterNot { it.day in unsettledDays && it.key.startsWith("sleep_") })
+        repo.upsertAppleDaily(scoredApple)
+        if (scoredWorkouts.isNotEmpty()) repo.upsertWorkouts(scoredWorkouts)
+        if (journal.isNotEmpty()) repo.upsertJournal(journal)
+        // The core no longer seeds a heart-rate trace of its own for the demo, so nothing needs clearing first.
+        if (recentHr.isNotEmpty()) repo.insertHr(recentHr, clock = WriteClock.IMPORTED)
+    }
+
+    /** The afternoon rest the core's demo marks with still gravity as a detected nap, yesterday 14:00–14:35: the only writer of its heart rate is this seeder. */
+    private fun demoNap(yesterday: LocalDate, zone: ZoneId): SleepSession {
+        val start = yesterday.atTime(14, 0).atZone(zone).toEpochSecond()
+        return SleepSession(deviceId = WHOOP, startTs = start, endTs = start + 35 * 60L)
     }
 
     /**
@@ -414,7 +441,8 @@ object DemoSeeder {
         sleeps: List<SleepSession>,
         workouts: List<WorkoutRow>,
         zone: ZoneId,
-        stepSeconds: Long = 300L,
+        stepSeconds: Long = 120L,
+        untilEpochSec: Long = Long.MAX_VALUE,
     ): List<HrSample> {
         if (days.isEmpty()) return emptyList()
         val out = ArrayList<HrSample>(days.size * (86_400 / stepSeconds.toInt()))
@@ -428,8 +456,15 @@ object DemoSeeder {
                 .filter { it.endTs >= dayStart && it.startTs <= dayEnd }
                 .map { it.startTs to it.endTs }
             val dayWorkouts = workouts.filter { it.endTs >= dayStart && it.startTs <= dayEnd }
-            var ts = dayStart
-            while (ts < dayEnd) {
+            // The regular grid, plus a minute grid inside each workout so the warm-up and cool-down show.
+            val stamps = sortedSetOf<Long>()
+            var g = dayStart
+            while (g < dayEnd) { stamps.add(g); g += step }
+            for (w in dayWorkouts) {
+                var t = maxOf(w.startTs, dayStart)
+                while (t <= minOf(w.endTs, dayEnd - 1)) { stamps.add(t); t += 60L }
+            }
+            for (ts in stamps.filter { it <= untilEpochSec }) {
                 val bpm = computeAlignedDemoBpm(
                     ts = ts,
                     dayStart = dayStart,
@@ -438,10 +473,30 @@ object DemoSeeder {
                     workouts = dayWorkouts,
                 )
                 out.add(HrSample(deviceId = deviceId, ts = ts, bpm = bpm.roundToInt()))
-                ts += step
             }
         }
         return out
+    }
+
+    /** A session counts only once it has finished (less a small guard); one that has not is dropped, never moved. */
+    internal fun hasHappened(startSec: Long, durationSec: Long, nowSec: Long, guardSec: Long = 300L): Boolean =
+        startSec + durationSec <= nowSec - guardSec
+
+    /** How one sport's heart rate moves: level, ceiling, warm-up/cool-down share of the session, a slow drift across the middle, and a repeating swing. */
+    internal data class SportShape(
+        val avg: Double, val peak: Double, val warm: Double, val cool: Double,
+        val drift: Double, val swingBpm: Double, val swingPeriodSec: Double,
+    )
+
+    internal fun demoSportShape(sport: String): SportShape = when (sport) {
+        "Running" -> SportShape(158.0, 178.0, 0.10, 0.06, 14.0, 3.0, 120.0)   // steady, creeping up
+        "Cycling" -> SportShape(148.0, 170.0, 0.12, 0.08, 8.0, 7.0, 400.0)    // rolling
+        "HIIT" -> SportShape(160.0, 182.0, 0.12, 0.06, 4.0, 14.0, 240.0)      // hard/easy rounds
+        "Rowing" -> SportShape(150.0, 172.0, 0.10, 0.06, 6.0, 5.0, 150.0)
+        "Swimming" -> SportShape(140.0, 162.0, 0.15, 0.08, 4.0, 8.0, 300.0)
+        "Strength" -> SportShape(118.0, 142.0, 0.15, 0.08, 0.0, 12.0, 180.0)  // sets
+        "Walking" -> SportShape(104.0, 118.0, 0.06, 0.04, 2.0, 3.0, 300.0)
+        else -> SportShape(92.0, 104.0, 0.12, 0.10, 0.0, 2.0, 360.0)          // yoga: low and flat
     }
 
     private fun computeAlignedDemoBpm(
@@ -457,38 +512,45 @@ object DemoSeeder {
         return when {
             workout != null -> {
                 val dur = (workout.endTs - workout.startTs).coerceAtLeast(60L).toDouble()
-                val u = ((ts - workout.startTs) / dur).coerceIn(0.0, 1.0)
-                val avg = (workout.avgHr ?: 138).toDouble()
-                val targetPeak = maxOf((workout.maxHr ?: 0).toDouble(), avg + 18.0)
-                val baseAmbient = (rhr + 22.0).coerceIn(70.0, 82.0)
+                val shape = demoSportShape(workout.sport)
+                val avg = workout.avgHr?.toDouble() ?: shape.avg
+                val peak = maxOf(workout.maxHr?.toDouble() ?: shape.peak, avg + 8.0)
+                val ambient = (rhr + 12.0).coerceIn(62.0, 72.0)
+                val t = (ts - workout.startTs).toDouble()
+                // Warm-up and cool-down follow the session's length: a share of it, never under 2 min or over 10.
+                val warmSec = (dur * shape.warm).coerceIn(120.0, 600.0)
+                val coolSec = (dur * shape.cool).coerceIn(120.0, 600.0)
+                val level = avg - 4.0
                 when {
-                    u < 0.14 -> {
-                        val ramp = u / 0.14
-                        baseAmbient + ramp * ((avg - 6.0) - baseAmbient)
-                    }
-                    u > 0.88 -> {
-                        val ramp = (1.0 - u) / 0.12
-                        baseAmbient + ramp * ((avg - 8.0) - baseAmbient)
-                    }
+                    t < warmSec -> ambient + (t / warmSec) * (level - ambient)
+                    t > dur - coolSec -> ambient + ((dur - t) / coolSec) * (level - ambient)
                     else -> {
-                        val crest = sin(((u - 0.14) / 0.74).coerceIn(0.0, 1.0) * PI)
-                        val plateauBase = avg - 4.0
-                        (plateauBase + (targetPeak - plateauBase) * crest * crest + 2.0 * sin(u * 4.0 * PI))
-                            .coerceIn(avg - 10.0, targetPeak + 2.0)
+                        val p = ((t - warmSec) / (dur - warmSec - coolSec).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                        (level + shape.drift * (p - 0.5) + shape.swingBpm * sin(t / shape.swingPeriodSec * 2.0 * PI))
+                            .coerceIn(avg - 18.0, peak)
                     }
                 }
             }
             sleep != null -> {
                 val dur = (sleep.second - sleep.first).coerceAtLeast(60L).toDouble()
                 val u = ((ts - sleep.first) / dur).coerceIn(0.0, 1.0)
-                // Calm nocturnal dip (~48–56 bpm) transitioning cleanly to daytime right at sleep.endTs
+                // Calm nocturnal dip (a little under the day's resting heart rate) transitioning cleanly to daytime right at sleep.endTs
                 val dip = -2.0 * sin(u * PI) + 1.5 * sin(tMin / 28.0)
-                (rhr - 0.5 + dip).coerceIn(46.0, 58.0)
+                (rhr - 0.5 + dip).coerceAtLeast(42.0)
             }
             else -> {
-                // Realistic daytime ambient HR (~70–82 bpm)
-                val daytimeBase = (rhr + 22.0).coerceIn(70.0, 78.0)
-                (daytimeBase + 4.0 * sin(tMin / 75.0) + 2.5 * cos(tMin / 23.0)).coerceIn(68.0, 84.0)
+                // Realistic daytime ambient HR (~64–76 bpm), plus a 22-minute morning brisk-walk
+                // pulse (08:22–08:44, strictly after the 08:15 latest wake guard) when no completed
+                // workout exists yet so daytime steps register non-zero Day Strain (~3.5–4.5) instead of 0.0.
+                val daytimeBase = (rhr + 12.0).coerceIn(62.0, 70.0)
+                val ambient = (daytimeBase + 3.0 * sin(tMin / 75.0) + 2.0 * cos(tMin / 23.0)).coerceIn(58.0, 76.0)
+                if (workouts.isEmpty() && tMin in 502.0..524.0) {
+                    val u = ((tMin - 502.0) / 22.0).coerceIn(0.0, 1.0)
+                    val targetPeak = (rhr + 0.62 * (190.0 - rhr)).coerceIn(134.0, 144.0)
+                    ambient + sin(u * PI) * (targetPeak - ambient)
+                } else {
+                    ambient
+                }
             }
         }
     }
@@ -514,22 +576,20 @@ object DemoSeeder {
         return m to maxOf(sqrt(v), 0.0001)
     }
 
-    /** A plausible light→deep→rem cycle as a stage-segments array (minutes) whose total equals deep+rem+light+awakeMin exactly. */
-    private fun stagesJson(deep: Double, rem: Double, light: Double, awakeMin: Double): String {
+    /** A plausible night as timed stage segments ({start,end,stage}, epoch seconds) that fill [onset, onset+inBedSec) and add up to the given minutes. */
+    private fun stagesJson(onset: Long, inBedSec: Long, deep: Double, rem: Double, light: Double, awakeMin: Double): String {
+        val plan = listOf(
+            "wake" to awakeMin * 0.3, "light" to light * 0.35, "deep" to deep * 0.6, "light" to light * 0.30,
+            "rem" to rem * 0.6, "wake" to awakeMin * 0.4, "deep" to deep * 0.4, "light" to light * 0.35,
+            "rem" to rem * 0.4, "wake" to awakeMin * 0.3,
+        )
         val arr = JSONArray()
-        fun seg(stage: String, min: Double) {
-            if (min > 0.0) arr.put(JSONObject().put("stage", stage).put("min", round1(min)))
+        var t = onset
+        plan.forEachIndexed { i, (stage, min) ->
+            val end = if (i == plan.lastIndex) onset + inBedSec else minOf(onset + inBedSec, t + (min * 60.0).roundToLong())
+            if (end > t) arr.put(JSONObject().put("start", t).put("end", end).put("stage", stage))
+            t = end
         }
-        val l1 = round1(light * 0.35)
-        val l2 = round1(light * 0.30)
-        val l3 = round1((light - l1 - l2).coerceAtLeast(0.0))
-        val d1 = round1(deep * 0.60)
-        val d2 = round1((deep - d1).coerceAtLeast(0.0))
-        val r1 = round1(rem * 0.60)
-        val r2 = round1((rem - r1).coerceAtLeast(0.0))
-        seg("light", l1); seg("deep", d1); seg("light", l2)
-        seg("rem", r1); seg("deep", d2); seg("light", l3)
-        seg("rem", r2); seg("awake", awakeMin)
         return arr.toString()
     }
 }

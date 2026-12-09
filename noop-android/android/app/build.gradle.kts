@@ -12,14 +12,8 @@ val requestedReleaseBuild = gradle.startParameter.taskNames.any {
     it.contains("Release", ignoreCase = true)
 }
 
-// Fork (DX23876): the version name is the Apple app's MARKETING_VERSION, read from project.yml so the two
-// cannot disagree; versionCode is Android's own counter (Android plan D11).
-val forkMarketingVersion: String = rootProject.file("../project.yml").readLines()
-    .firstNotNullOfOrNull { Regex("""^\s*MARKETING_VERSION:\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
-    ?: error("MARKETING_VERSION not found in project.yml")
-
 // Fork (DX23876): WHICH BUILD this is, not just which version. `versionName` is the release train and
-// `versionCode` is 1 on every build ever made, so two testing APKs a week apart are indistinguishable:
+// `versionCode` was 1 on every build ever made, so two testing APKs a week apart are indistinguishable:
 // a tester's strap log read "13.0.0 (full) build 1" whether or not it carried the fix the report was
 // about, and the only way to tell was to ask (#47). The stamp is an OPAQUE string the app never parses
 // — whoever builds decides what identifies the build, and CI passes the commit and the date.
@@ -60,11 +54,19 @@ android {
         applicationId = "io.github.creasybear.goose"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = forkMarketingVersion
+        // goose's own release train, apart from the Apple app's MARKETING_VERSION in project.yml; versionCode is
+        // Android's own counter (Android plan D11) and moves with every release.
+        versionCode = 2
+        versionName = "0.2.0"
         // Read through `BuildIdentity`, never directly: the strap log and the UI footer have to name the
         // same build, and two readouts of one fact that can be composed separately are how they stop doing so.
         buildConfigField("String", "BUILD_STAMP", "\"$forkBuildStamp\"")
+
+        // The Swift core is arm64-only; other ABIs' AAR libraries would be dead weight. R5-08 release packaging.
+        ndk { abiFilters += "arm64-v8a" }
+        // The 9 shipped app/core languages. AGP 8.5 has no `androidResources.localeFilters`; this is its equivalent.
+        // Portuguese ships as `values-pt-rPT`, which a bare "pt" filter drops.
+        resourceConfigurations += listOf("en", "de", "fr", "es", "pt", "pt-rPT", "pl", "it", "ru", "zh")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -129,6 +131,14 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        if (providers.gradleProperty("noop.composeReports").orNull == "true") {
+            val destination = layout.buildDirectory.dir("compose-reports").get().asFile.absolutePath
+            freeCompilerArgs += listOf(
+                "-P", "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=$destination",
+                "-P", "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=$destination",
+            )
+        }
+
         freeCompilerArgs += listOf(
             "-P",
             "plugin:androidx.compose.compiler.plugins.kotlin:strongSkipping=true",
@@ -138,6 +148,18 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions { unitTests.isIncludeAndroidResources = true }
+
+    lint {
+        baseline = file("lint-baseline.xml")
+        abortOnError = true
+        error += setOf(
+            "UnrememberedMutableState", "CoroutineCreationDuringComposition",
+            "StateFlowValueCalledInComposition", "FlowOperatorInvokedInComposition",
+            "ProduceStateDoesNotAssignValue", "RememberReturnType", "MutableCollectionMutableState",
+        )
     }
 
     composeOptions {
@@ -226,11 +248,27 @@ if (forkSwiftCore) {
     tasks.named("preBuild") { dependsOn(buildSwiftCore, buildCoreLocalization) }
 }
 
+// Include the budget history in the JVM test cache key: changing only the PR base can tighten a ceiling.
+val gooseBudgetRevisions = providers.exec {
+    workingDir(layout.projectDirectory)
+    val base = providers.environmentVariable("GITHUB_BASE_REF").orNull?.takeIf { it.isNotBlank() }
+    commandLine(listOf("git", "log", "--first-parent", "--no-renames", "--diff-filter=AM", "--format=%H", "HEAD") +
+        listOfNotNull(base?.let { "refs/remotes/origin/$it" }) + listOf("--", "src/test/resources/goose-ui-discipline.tsv"))
+}.standardOutput.asText
+
 // Fork (DX23876): unit tests run in English wherever they run. Several assert formatted text ("8.6",
 // "13 Jan") and passed only on runners whose locale happened to be English.
 tasks.withType<Test>().configureEach {
+    providers.environmentVariable("NOOP_DOSE_GOLDENS").orNull?.let { mode ->
+        environment("NOOP_DOSE_GOLDENS", mode)
+        outputs.upToDateWhen { false }
+    }
     systemProperty("user.language", "en")
     systemProperty("user.country", "US")
+    inputs.files(fileTree("src/main/java/com/noop/ui/goose") { include("**/*.kt") })
+        .withPropertyName("gooseUiSources").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("gooseBudgetRevisions", gooseBudgetRevisions)
+    doFirst { systemProperty("noop.gooseBudgetRevisions", gooseBudgetRevisions.get()) }
     systemProperty("noop.mainJavaRoot", layout.projectDirectory.dir("src/main/java").asFile.absolutePath)
     jvmArgs("-Duser.language=en", "-Duser.country=US")
 }
@@ -279,6 +317,14 @@ dependencyLocking {
     lockAllConfigurations()
 }
 
+configurations.configureEach {
+    withDependencies {
+        check(none { it.group == "androidx.navigation" && it.name == "navigation-compose" }) {
+            "GooseRoot owns navigation. Remove the navigation-compose dependency."
+        }
+    }
+}
+
 dependencies {
     // --- Pure-JVM modules of this build: no Android on their classpath, so their boundaries are the compiler's. ---
     implementation(project(":protocol-oura"))
@@ -298,6 +344,8 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -314,11 +362,12 @@ dependencies {
 
     // --- Activity / lifecycle / navigation ---
     implementation("androidx.core:core-ktx:1.13.1")
+    // Installs src/main/baseline-prof.txt (cold start, Today, Sleep, Strain, Doses, Goals, Healthspan) at sideload.
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.3") // collectAsStateWithLifecycle
-    implementation("androidx.navigation:navigation-compose:2.7.7")
 
     // --- Coroutines ---
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")

@@ -10,6 +10,8 @@ import com.noop.biohack.pk.PkDoseInput
 import com.noop.biohack.pk.PkProvenanceTier
 import com.noop.biohack.pk.PkSolver
 import com.noop.biohack.pk.Route
+import java.time.ZoneId
+import java.time.ZoneOffset
 import kotlin.math.pow
 
 /**
@@ -29,6 +31,23 @@ data class CompoundPkProfile(
     init {
         require(halfLifeHours > 0.0) { "halfLifeHours must be positive" }
         require(timeToPeakHours >= 0.0) { "timeToPeakHours must be >= 0" }
+    }
+}
+
+/** An amount entered in the wearer's own unit, retained independently of model inputs. */
+data class JournalQuantity(val amount: String, val unit: String) {
+    init {
+        require(isValid(amount, unit))
+    }
+
+    fun times(count: Int): JournalQuantity = if (count == 1) this else
+        copy(amount = amount.toBigDecimal().multiply(count.toBigDecimal()).toPlainString())
+
+    override fun toString(): String = "$amount $unit"
+
+    companion object {
+        fun isValid(amount: String, unit: String): Boolean = unit.isNotBlank() &&
+            amount.all { it in '0'..'9' || it == '.' } && amount.toBigDecimalOrNull()?.signum() == 1
     }
 }
 
@@ -56,8 +75,13 @@ data class DoseEvent(
     val sourceKind: DoseSourceKind = DoseSourceKind.MANUAL,
     val externalRefId: String? = null,
     val userModified: Boolean = false,
+    val journalQuantity: JournalQuantity? = null,
+    val utcOffsetSeconds: Int? = null,
+    val stack: DoseStack? = null,
 ) {
     init {
+        require(utcOffsetSeconds == null || utcOffsetSeconds in -64_800..64_800)
+        require(journalQuantity == null || (doseUnknown && doseMg == 0.0 && doseAmount == 0.0))
         require(doseMg >= 0.0) { "doseMg must be >= 0" }
         require(doseAmount >= 0.0) { "doseAmount must be >= 0" }
         require(halfLifeHours >= 0.0) { "halfLifeHours must be >= 0" }
@@ -67,6 +91,10 @@ data class DoseEvent(
             }
         }
     }
+
+    /** Returns the dose's recorded capture offset [ZoneId], falling back to [fallback] when unset. */
+    fun captureZoneOr(fallback: ZoneId): ZoneId =
+        utcOffsetSeconds?.let(ZoneOffset::ofTotalSeconds) ?: fallback
 
     /** Converts this persisted [DoseEvent] into a typed [PkDoseInput] for [PkEngine]. */
     fun toPkDoseInput(): PkDoseInput = PkDoseInput(
@@ -80,6 +108,7 @@ data class DoseEvent(
         doseUnknown = doseUnknown,
         overrideHalfLifeHours = overrideHalfLifeHours,
         scheduleId = scheduleId,
+        utcOffsetSeconds = utcOffsetSeconds,
     )
 }
 

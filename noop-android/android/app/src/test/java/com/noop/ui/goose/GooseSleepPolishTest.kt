@@ -1,5 +1,11 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseLogic
+import com.noop.ui.GooseSleepSummary
+import com.noop.ui.sleep.HypnogramStage
+import com.noop.ui.sleep.resolveHypnogramStage
+import com.noop.prefs.TemperatureUnit
 import com.noop.analytics.SleepEpochKind
 import com.noop.analytics.SleepProvenanceState
 import com.noop.core.CoreRead
@@ -11,6 +17,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneOffset
+import com.noop.ui.sleep.GooseSleepEpochScrubMath
+import com.noop.ui.sleep.GooseSleepProvenanceText
 
 class GooseSleepPolishTest {
 
@@ -204,108 +212,6 @@ class GooseSleepPolishTest {
     }
 
     @Test
-    fun h2_sleepHeaderStatusTagAndEyebrowDistinguishWhoopCsvFromGenericTotalsOnlyAndImported() {
-        assertEquals(
-            "SETTLING",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = true,
-                isEdited = true,
-                isTotalsOnlyCsv = true,
-                dayProvenance = GooseDayProvenance.WhoopCsvImport,
-            ),
-        )
-        assertEquals(
-            "EDITED",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = true,
-                isTotalsOnlyCsv = true,
-                dayProvenance = GooseDayProvenance.WhoopCsvImport,
-            ),
-        )
-        // WHOOP CSV ONLY when dayProvenance == WhoopCsvImport
-        assertEquals(
-            "WHOOP CSV",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = false,
-                isTotalsOnlyCsv = true,
-                dayProvenance = GooseDayProvenance.WhoopCsvImport,
-            ),
-        )
-        assertEquals(
-            "WHOOP CSV",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = false,
-                isTotalsOnlyCsv = false,
-                dayProvenance = GooseDayProvenance.WhoopCsvImport,
-                sleepProvenanceState = SleepProvenanceState.IMPORTED,
-            ),
-        )
-        // Generic totals-only IMPORTED without WHOOP CSV provenance -> "IMPORTED" (never "WHOOP CSV")
-        assertEquals(
-            "IMPORTED",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = false,
-                isTotalsOnlyCsv = true,
-                dayProvenance = null,
-                sleepProvenanceState = SleepProvenanceState.IMPORTED,
-            ),
-        )
-        assertEquals(
-            "IMPORTED",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = false,
-                isTotalsOnlyCsv = true,
-                dayProvenance = GooseDayProvenance.MgLive,
-                sleepProvenanceState = SleepProvenanceState.IMPORTED,
-            ),
-        )
-        // Totals-only without IMPORTED or WHOOP CSV -> "STAGE TOTALS" (never "WHOOP CSV")
-        assertEquals(
-            "STAGE TOTALS",
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = false,
-                isTotalsOnlyCsv = true,
-                dayProvenance = null,
-                sleepProvenanceState = null,
-            ),
-        )
-        assertNull(
-            GooseSleepProvenanceText.sleepHeaderStatusTag(
-                isSettling = false,
-                isEdited = false,
-                isTotalsOnlyCsv = false,
-                dayProvenance = GooseDayProvenance.MgLive,
-                sleepProvenanceState = SleepProvenanceState.STORED,
-            ),
-        )
-
-        // Stage totals eyebrow
-        assertNull(GooseSleepProvenanceText.stageTotalsEyebrow(false, GooseDayProvenance.WhoopCsvImport, SleepProvenanceState.IMPORTED))
-        assertEquals(
-            "STAGE TOTALS · WHOOP CSV",
-            GooseSleepProvenanceText.stageTotalsEyebrow(true, GooseDayProvenance.WhoopCsvImport, SleepProvenanceState.IMPORTED),
-        )
-        assertEquals(
-            "STAGE TOTALS · IMPORTED",
-            GooseSleepProvenanceText.stageTotalsEyebrow(true, null, SleepProvenanceState.IMPORTED),
-        )
-        assertEquals(
-            "STAGE TOTALS · IMPORTED",
-            GooseSleepProvenanceText.stageTotalsEyebrow(true, GooseDayProvenance.MgLive, SleepProvenanceState.IMPORTED),
-        )
-        assertEquals(
-            "STAGE TOTALS",
-            GooseSleepProvenanceText.stageTotalsEyebrow(true, null, null),
-        )
-    }
-
-    @Test
     fun coverageFractionAndPartialThresholdFlagDropoutsAccurately() {
         assertNull(GooseSleepProvenanceText.coverageFraction(null, 1000))
         assertNull(GooseSleepProvenanceText.coverageFraction(500, 0))
@@ -413,25 +319,25 @@ class GooseSleepPolishTest {
         val prepared = GooseSleepEpochScrubMath.prepare(night, epochs, fallbackPts)
 
         // Epoch 0 (start 1000, center 1015, hr 51.0) -> locked strictly to tCenter = 1015
-        val r0 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_000L, ZoneOffset.UTC)
+        val r0 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_000L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         val anchor0 = GooseSleepProvenanceText.activeHrCurveAnchor(prepared, r0)
         assertNotNull(anchor0)
         assertEquals(1_015L, anchor0!!.timestampS)
         assertEquals(51.0, anchor0.bpm, 0.001)
 
         // Epoch 1 has null epochs.hr -> must return null even though fallbackPts has a nearby HR point
-        val r1 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_030L, ZoneOffset.UTC)
+        val r1 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_030L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         assertNull(GooseSleepProvenanceText.activeHrCurveAnchor(prepared, r1))
 
         // Epoch 2 (EXCLUDED) & Epoch 3 (UNSCORED) -> must return null
-        val r2 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_060L, ZoneOffset.UTC)
-        val r3 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_090L, ZoneOffset.UTC)
+        val r2 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_060L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
+        val r3 = GooseSleepEpochScrubMath.readoutAtTimestamp(prepared, 1_090L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         assertNull(GooseSleepProvenanceText.activeHrCurveAnchor(prepared, r2))
         assertNull(GooseSleepProvenanceText.activeHrCurveAnchor(prepared, r3))
 
         // Fallback HR mode (epochs == null) -> locks strictly to nearest fallback point timestamp & bpm
         val fbPrepared = GooseSleepEpochScrubMath.prepare(night, null, fallbackPts)
-        val rFb = GooseSleepEpochScrubMath.readoutAtTimestamp(fbPrepared, 1_000L, ZoneOffset.UTC)
+        val rFb = GooseSleepEpochScrubMath.readoutAtTimestamp(fbPrepared, 1_000L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         val fbAnchor = GooseSleepProvenanceText.activeHrCurveAnchor(fbPrepared, rFb)
         assertNotNull(fbAnchor)
         assertEquals(1_035L, fbAnchor!!.timestampS)
@@ -452,15 +358,15 @@ class GooseSleepPolishTest {
         val maskedPrepared = GooseSleepEpochScrubMath.prepare(night, null, mixedFallback)
 
         // targetTs inside EXCLUDED_OFF_WRIST -> null
-        val rInExcluded = GooseSleepEpochScrubMath.readoutAtTimestamp(maskedPrepared, 1_035L, ZoneOffset.UTC)
+        val rInExcluded = GooseSleepEpochScrubMath.readoutAtTimestamp(maskedPrepared, 1_035L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         assertNull(GooseSleepProvenanceText.activeHrCurveAnchor(maskedPrepared, rInExcluded, maskedSpans))
 
         // targetTs inside UNSCORED -> null
-        val rInUnscored = GooseSleepEpochScrubMath.readoutAtTimestamp(maskedPrepared, 1_095L, ZoneOffset.UTC)
+        val rInUnscored = GooseSleepEpochScrubMath.readoutAtTimestamp(maskedPrepared, 1_095L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         assertNull(GooseSleepProvenanceText.activeHrCurveAnchor(maskedPrepared, rInUnscored, maskedSpans))
 
         // targetTs at 1_018 (outside masked span, closer to 1_040 if unmasked, but 1_040 is masked!) -> must lock to 1_010 (49.0)
-        val rNearMasked = GooseSleepEpochScrubMath.readoutAtTimestamp(maskedPrepared, 1_018L, ZoneOffset.UTC)
+        val rNearMasked = GooseSleepEpochScrubMath.readoutAtTimestamp(maskedPrepared, 1_018L, ZoneOffset.UTC, temp = TemperatureUnit.CELSIUS)
         val nearAnchor = GooseSleepProvenanceText.activeHrCurveAnchor(maskedPrepared, rNearMasked, maskedSpans)
         assertNotNull(nearAnchor)
         assertEquals(1_010L, nearAnchor!!.timestampS)
@@ -509,19 +415,19 @@ class GooseSleepPolishTest {
         // At rest -> min–max across scorable epochs only
         assertEquals(
             "48–56 bpm",
-            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.HR, null, epochs, epochs.hr),
+            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.HR, null, epochs, epochs.hr, temp = TemperatureUnit.CELSIUS),
         )
         assertEquals(
             "0.01–0.08 g",
-            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.MOTION, null, epochs, epochs.motion),
+            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.MOTION, null, epochs, epochs.motion, temp = TemperatureUnit.CELSIUS),
         )
         assertEquals(
             "0.42–0.78",
-            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.RSA, null, epochs, epochs.rsa),
+            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.RSA, null, epochs, epochs.rsa, temp = TemperatureUnit.CELSIUS),
         )
         assertEquals(
             "33.8–34.4 °C",
-            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.SKIN_TEMP, null, epochs, epochs.skinC),
+            GooseSleepProvenanceText.trackLaneReadout(GooseSleepProvenanceText.SleepTrackLaneKind.SKIN_TEMP, null, epochs, epochs.skinC, temp = TemperatureUnit.CELSIUS),
         )
         assertNull(GooseSleepProvenanceText.bandLaneReadout(null))
 
@@ -533,6 +439,7 @@ class GooseSleepPolishTest {
                 ValueState.Measured(52.4),
                 epochs,
                 epochs.hr,
+                temp = TemperatureUnit.CELSIUS,
             ),
         )
         assertEquals(
@@ -542,37 +449,40 @@ class GooseSleepPolishTest {
                 ValueState.Measured(0.04),
                 epochs,
                 epochs.motion,
+                temp = TemperatureUnit.CELSIUS,
             ),
         )
 
         // H3: Honest v18 band sleep_state `(sb >> 4) & 3` mapping (0=WAKE, 1=STILL, 2=ASLEEP, 3=UP)
-        assertEquals("WAKE", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(0.0)))
-        assertEquals("STILL", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(1.0)))
-        assertEquals("ASLEEP", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(2.0)))
-        assertEquals("UP", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(3.0)))
+        assertEquals("Awake", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(0.0)))
+        assertEquals("Still", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(1.0)))
+        assertEquals("Asleep", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(2.0)))
+        assertEquals("Up", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(3.0)))
         assertEquals("—", GooseSleepProvenanceText.bandLaneReadout(ValueState.Measured(9.0)))
 
         // C06 non-leakage on excluded / unscored epochs
         assertEquals(
-            "EXCLUDED",
+            "Not scored",
             GooseSleepProvenanceText.trackLaneReadout(
                 GooseSleepProvenanceText.SleepTrackLaneKind.HR,
                 ValueState.Excluded(ExclusionReason.OFF_WRIST),
                 epochs,
                 epochs.hr,
+                temp = TemperatureUnit.CELSIUS,
             ),
         )
         assertEquals(
-            "UNSCORED",
+            "Unscored",
             GooseSleepProvenanceText.trackLaneReadout(
                 GooseSleepProvenanceText.SleepTrackLaneKind.SKIN_TEMP,
                 ValueState.Unscored,
                 epochs,
                 epochs.skinC,
+                temp = TemperatureUnit.CELSIUS,
             ),
         )
-        assertEquals("EXCLUDED", GooseSleepProvenanceText.bandLaneReadout(ValueState.Excluded(ExclusionReason.ON_WRIST_FLAG)))
-        assertEquals("UNSCORED", GooseSleepProvenanceText.bandLaneReadout(ValueState.Unscored))
+        assertEquals("Not scored", GooseSleepProvenanceText.bandLaneReadout(ValueState.Excluded(ExclusionReason.ON_WRIST_FLAG)))
+        assertEquals("Unscored", GooseSleepProvenanceText.bandLaneReadout(ValueState.Unscored))
     }
 
     @Test

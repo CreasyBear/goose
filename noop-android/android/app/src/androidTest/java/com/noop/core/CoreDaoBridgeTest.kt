@@ -29,9 +29,9 @@ class CoreDaoBridgeTest {
         val dir = File(context.cacheDir, "core-dao-${UUID.randomUUID()}").apply { mkdirs() }
         val isolated = object : ContextWrapper(context) { override fun getFilesDir(): File = dir }
         try {
-            assertFalse("Use a fresh instrumentation process, without an Activity", CoreShadow.running)
-            CoreShadow.ensureStarted(isolated, "core-dao")
-            assertTrue(CoreShadow.running)
+            assertFalse("Use a fresh instrumentation process, without an Activity", CoreShadowHost.running)
+            CoreShadowHost.ensureStarted(isolated, "core-dao")
+            assertTrue(CoreShadowHost.running)
             val dao = WhoopDatabase.get(context).whoopDao()
             val day = "2099-01-02"
             val entry = JournalEntry("noop-journal", day, " Caffeine\n", true, "Original", 50.0)

@@ -190,6 +190,7 @@ object WidgetSnapshotStore {
         // Update only the providers that actually have a widget placed. The ids are already in hand, and
         // `updateAll` on a provider with none still crosses into GlanceAppWidgetManager to discover that
         // for itself. Someone running just the HR widget was paying for two of those on every push.
+        WidgetRevision.bump()
         if (standardIds.isNotEmpty()) runCatchingCancellable { NoopGlanceWidget().updateAll(app) }
         if (compactIds.isNotEmpty()) runCatchingCancellable { NoopCompactGlanceWidget().updateAll(app) }
         if (hrIds.isNotEmpty()) runCatchingCancellable { HrGlanceWidget().updateAll(app) }
@@ -289,7 +290,10 @@ object WidgetSnapshotStore {
         val ids = runCatchingCancellable {
             GlanceAppWidgetManager(app).getGlanceIds(StressGlanceWidget::class.java)
         }.getOrDefault(emptyList())
-        if (ids.isNotEmpty()) runCatchingCancellable { StressGlanceWidget().updateAll(app) }
+        if (ids.isNotEmpty()) {
+            WidgetRevision.bump()
+            runCatchingCancellable { StressGlanceWidget().updateAll(app) }
+        }
     }
 
     fun save(context: Context, snap: WidgetSnapshot) {

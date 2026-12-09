@@ -1035,7 +1035,7 @@ internal fun WhoopClientAssembly.currentMgGateContext(
             MgCommandGate.OPCODE_STOP_RAW_DATA,
             MgCommandGate.OPCODE_TOGGLE_IMU_MODE,
             -> capture.imuSession.canDispatchStart
-            MgCommandGate.OPCODE_SET_ALARM_TIME -> true
+            MgCommandGate.OPCODE_SET_ALARM_TIME -> MgCommandGate.strapAlarmConsent(context)
             else -> false
         }
         MgCommandGate.Intent.PERSISTENT_CONFIG_WRITE -> when (req.opcode) {
@@ -1129,6 +1129,8 @@ internal fun WhoopClientAssembly.setClockPayloadLegacy(now: Long = System.curren
  */
 internal fun WhoopClientAssembly.sendSetClockBothForms(withResponse: Boolean = false) {
     val nowMs = System.currentTimeMillis()
+    // Logged only: the clock is still sent unchanged. A phone clock set by hand can be hours off.
+    if (!BackgroundHealth.isAutoTimeOn(context)) log("Phone automatic time is off; the strap clock is set from the phone clock as it is")
     if (link.selectedModel == WhoopModel.WHOOP4) {
         val now = nowMs / 1000L
         send(CommandNumber.SET_CLOCK, setClockPayload(now), withResponse = withResponse)

@@ -11,7 +11,7 @@ final class CoreBackupTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let sourcePath = dir.appendingPathComponent("source.sqlite").path
         let source = try await WhoopStore(path: sourcePath)
-        let written = try await CoreDemo.seedIfEmpty(store: source, deviceId: "my-whoop")
+        let written = try await CoreDemo.seedIfEmpty(store: source, deviceId: "my-whoop", now: try XCTUnwrap(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())))
         XCTAssertEqual(written, CoreDemo.days)
 
         let backup = dir.appendingPathComponent("noop.noopbak").path

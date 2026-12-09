@@ -3393,6 +3393,7 @@ object SleepStager {
     /**
      * Mean RMSSD over 5-min tumbling windows across the session (ms), or null.
      * A window counts only with [HrvAnalyzer.MIN_BEATS] clean intervals (see [sessionHrvWindows]).
+     * Byte-parity twin of Swift `SleepStager.sessionAvgHRV`.
      */
     internal fun sessionAvgHRV(start: Long, end: Long, rr: List<RrInterval>): Double? {
         val vals = sessionHrvWindows(start, end, rr, emptyList()).mapNotNull { it.rmssd }

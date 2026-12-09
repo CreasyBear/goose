@@ -23,6 +23,9 @@ object BuildIdentity {
     /** What a screen footer shows: the version, and the stamp when there is one. */
     val uiVersion: String get() = uiVersion(BuildConfig.VERSION_NAME, stamp)
 
+    /** The release number alone, without the build-variant suffix ("-debug", "-demo", "-live-debug"); the variant stays in [logLine]. */
+    val displayVersion: String get() = BuildConfig.VERSION_NAME.substringBefore('-')
+
     /** The `App:` line every shared diagnostic starts with. */
     val logLine: String
         get() = logLine(

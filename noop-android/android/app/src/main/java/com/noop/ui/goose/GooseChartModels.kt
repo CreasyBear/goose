@@ -1,5 +1,7 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.TrendsRange
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -75,9 +77,9 @@ enum class ExclusionReason(val label: String) {
 }
 
 enum class GapReason(val tag: String) {
-    MISSING("NO DATA"),
-    INVALID("NO DATA"),
-    NO_NEARBY_SAMPLE("NO DATA"),
+    MISSING("No data"),
+    INVALID("No data"),
+    NO_NEARBY_SAMPLE("No data"),
     OFF_WRIST("OFF WRIST"),
     MASKED("WORKOUT · MASKED"),
     UNSCORED("UNSCORED"),
@@ -272,6 +274,7 @@ enum class GooseChartColorRole {
     PRIMARY,
     SECONDARY,
     RECOVERY,
+    RECOVERY_MID,
     STRAIN,
     SLEEP,
     LAB,
@@ -291,6 +294,10 @@ enum class ChartMarkStyle {
     STEP,
     DOTS,
     SIGNED_BAR,
+    /** Line with a faint fill down to the x axis (cumulative or load curves). */
+    AREA,
+    /** Floating bar from each point's [ChartPoint.min] to [ChartPoint.max] with a tick at its value. */
+    RANGE_BAR,
 }
 
 enum class PointQuality {
@@ -347,6 +354,34 @@ data class ChartBand(
     val isDashedOutline: Boolean = false,
 )
 
+/**
+ * One heart-rate zone drawn behind a trace (DESIGN-SPEC-R5 §6.2a): [low]..[high] in the series' own units, tinted
+ * with zone [zone]'s colour (1 to 5). Several sit one above the other; [baselineBand] stays the one usual range.
+ */
+data class ChartZoneBand(val low: Double, val high: Double, val zone: Int)
+
+/** How zone bands are drawn and where they land; pure, so the alphas and bounds are pinned without a render. */
+object ChartZoneBands {
+    /** Fill alpha on the `#030406` void, and on Pure OLED `#000000`, where 0.16 reads too faint. */
+    const val FILL_ALPHA = 0.16f
+    const val FILL_ALPHA_PURE_OLED = 0.20f
+    /** The 0.5 dp rule on each zone boundary. */
+    const val RULE_ALPHA = 0.35f
+
+    fun fillAlpha(pureOled: Boolean): Float = if (pureOled) FILL_ALPHA_PURE_OLED else FILL_ALPHA
+
+    /**
+     * Each band clipped to [domain], as (zone, top, bottom) fractions of the plot height measured from the top (0 is
+     * the top edge). A band wholly outside the domain, or with no height, is dropped.
+     */
+    fun spans(bands: List<ChartZoneBand>, domain: YAxisDomain): List<Triple<Int, Double, Double>> = bands.mapNotNull { b ->
+        if (!b.low.isFinite() || !b.high.isFinite()) return@mapNotNull null
+        val lo = maxOf(minOf(b.low, b.high), domain.low)
+        val hi = minOf(maxOf(b.low, b.high), domain.high)
+        if (hi <= lo) null else Triple(b.zone, 1.0 - (hi - domain.low) / domain.span, 1.0 - (lo - domain.low) / domain.span)
+    }
+}
+
 enum class ChartWindowKind {
     SLEEP,
     NAP,
@@ -375,6 +410,17 @@ data class ChartMarker(
     val secondaryValue: Double? = null,
     val detailText: String? = null,
     val isWarning: Boolean = false,
+)
+
+/**
+ * A tappable mark on the chart's own plot, at [fraction] of the plot width: one dot per entry in [entryIds]
+ * (compound ids, used for dot colour), identified to the tap handler by [tapKey].
+ */
+data class ChartEntryMark(
+    val fraction: Double,
+    val tapKey: String,
+    val description: String,
+    val entryIds: List<String>,
 )
 
 data class ScrubReadout(
@@ -440,6 +486,25 @@ data class LongitudinalExposureOverlay(
     val regimenSpans: List<RegimenPhaseSpan> = emptyList(),
     val colorRole: GooseChartColorRole = GooseChartColorRole.LAB,
     val legendLabel: String = "",
+) {
+    /** Nearest [LongitudinalDepotPoint] to [xFraction] within a tolerance of `0.08f`. */
+    fun nearestDepotPoint(xFraction: Float): LongitudinalDepotPoint? {
+        if (depotPoints.isEmpty() || !xFraction.isFinite()) return null
+        val nearest = depotPoints.minByOrNull { kotlin.math.abs(it.xFraction - xFraction) } ?: return null
+        return nearest.takeIf { kotlin.math.abs(it.xFraction - xFraction) <= 0.08f }
+    }
+}
+
+/**
+ * One extra line drawn on the SAME x/y axes as [GooseChartSeries.points] (all overlaid series share the primary y
+ * domain; none gets its own lane). Points use the primary series' x fractions. Not scrubbable: the readout stays on the primary.
+ */
+data class ChartOverlaySeries(
+    val id: String,
+    val label: String,
+    val colorRole: GooseChartColorRole,
+    val points: List<ChartPoint>,
+    val dashed: Boolean = false,
 )
 
 data class GooseChartSeries(
@@ -453,7 +518,10 @@ data class GooseChartSeries(
     val secondaryPoints: List<ChartPoint> = emptyList(),
     val secondaryLabel: String? = null,
     val secondaryUnit: String? = null,
+    val overlaySeries: List<ChartOverlaySeries> = emptyList(),
     val baselineBand: ChartBand? = null,
+    /** Zone tints behind the trace (workout heart rate); empty for every other chart. */
+    val zoneBands: List<ChartZoneBand> = emptyList(),
     val perPointBands: List<Pair<Double, Double>?> = emptyList(),
     val perPointBandsArePersonal: Boolean = false,
     val fallbackDashedBand: ChartBand? = null,
@@ -461,6 +529,7 @@ data class GooseChartSeries(
     val targetLineLabel: String? = null,
     val windows: List<ChartWindow> = emptyList(),
     val markers: List<ChartMarker> = emptyList(),
+    val entryMarks: List<ChartEntryMark> = emptyList(),
     val xTicks: List<PositionedXTick> = emptyList(),
     val longitudinalOverlay: LongitudinalExposureOverlay? = null,
     val domainPolicy: DomainPolicy = DomainPolicy(minPadding = 1.0, paddingFraction = 0.08),
@@ -477,4 +546,8 @@ data class GooseChartSeries(
     val supportsDayJump: Boolean = true,
     val supportsNudge: Boolean = false,
     val isBucketedAggregate: Boolean = false,
+    val plainMarkerLabels: Boolean = false,
+    val coverageUnit: String = "NIGHTS",
+    /** Draws each bar's value above it (short bar charts only); off for every existing caller. */
+    val showBarValues: Boolean = false,
 )

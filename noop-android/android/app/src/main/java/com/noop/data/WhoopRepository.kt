@@ -505,6 +505,9 @@ class WhoopRepository(
      */
     var coreReads: () -> Boolean = { false }
 
+    /** Where recorded routes live ([com.noop.location.RoutePointStore]); set by [from], null without a context. */
+    var routePointsDir: java.io.File? = null
+
     /** Worker dispatcher for blocking native/staging boundaries (W6.2 F03/P07 injectable seam). */
     @Volatile internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
@@ -523,6 +526,9 @@ class WhoopRepository(
 
     /** Revision-keyed single-flight read cache for merged daily windows (W6.2 F02/P08). */
     private val mergedRangeCache = com.noop.core.CoreReadCache(maxEntries = 32, maxApproxBytes = 4L * 1024L * 1024L)
+
+    /** Drops the merged-range cache under memory pressure ([com.noop.NoopApplication.onTrimMemory]); it refills on read. */
+    fun clearReadCache() = mergedRangeCache.clear()
 
     /** Transaction boundary injected so repository writes remain testable without a Room runtime. */
     interface Transactor {
@@ -749,6 +755,14 @@ class WhoopRepository(
         val fillFrom = fillTs.minOrNull()
         val fillTo = fillTs.maxOrNull()
         if (fillFrom != null && fillTo != null) dao.flagWhoop5RrFill(deviceId, fillFrom, fillTo)
+        // FIX-1: the 333 / 2,400 ms saturation sentinels, under the same rule and the same gate.
+        val sentinelTs = rrRows.filter {
+            it.rrMs in WHOOP5_RR_SENTINEL_VALUES && (it.srcChannel == RrSourceChannel.WHOOP5_HISTORICAL.code ||
+                it.srcChannel == RrSourceChannel.WHOOP5_STANDARD.code)
+        }.map { it.ts }
+        val sentinelFrom = sentinelTs.minOrNull()
+        val sentinelTo = sentinelTs.maxOrNull()
+        if (sentinelFrom != null && sentinelTo != null) dao.flagWhoop5RrSentinel(deviceId, sentinelFrom, sentinelTo)
         val evIds = if (streams.events.isEmpty()) emptyList() else
             dao.insertEvents(streams.events.map { EventRow(deviceId, it.ts, it.kind, it.payloadJSON) })
         val batIds = if (streams.battery.isEmpty()) emptyList() else
@@ -1052,7 +1066,7 @@ class WhoopRepository(
      *  SECOND row beside the edited one (different PK ⇒ no ON CONFLICT match), double-counting time in
      *  bed AND reverting the edit. Every other field (efficiency, restingHr, avgHrv, stagesJSON) is
      *  preserved via [SleepSession.copy]. */
-    suspend fun updateSleepSessionTimes(session: SleepSession, newStartTs: Long, newEndTs: Long) {
+    suspend fun updateSleepSessionTimes(session: SleepSession, newStartTs: Long, newEndTs: Long): Boolean {
         // #940 belt-and-braces: never persist a future-ending or inverted corrected window, whatever
         // the UI sent. The Sleep screen's own guards (cross-midnight bed auto-correct + the disjoint
         // confirm) should make this unreachable; it is the last line so no client misbehaviour can
@@ -1060,23 +1074,21 @@ class WhoopRepository(
         // Repository.editSleepTimes' SleepEditGuard.clampedEditWindow gate.
         val (safeStartTs, safeEndTs) = com.noop.analytics.SleepEditGuard.clampedEditWindow(
             newStartTs, newEndTs, System.currentTimeMillis() / 1000L,
-        ) ?: return
-        val strapId = session.deviceId.removeSuffix("-noop")
-        val restaged = com.noop.analytics.SleepStageHealer.restageFromRaw(
-            this, strapId, safeStartTs, safeEndTs, useExperimentalSleepV2 = true,
+        ) ?: return false
+        // Every edit is cut from the night as it was before its first edit, so setting the old times back restores it.
+        val base = com.noop.core.CoreSleepEditBase.baseOf(session)
+        val (startTs, endTs) = base.snap(safeStartTs, safeEndTs)
+        val atOriginalWindow = base.isOriginalWindow(startTs, endTs)
+        val restaged = if (atOriginalWindow) null else com.noop.analytics.SleepStageHealer.restageFromRaw(
+            this, session.deviceId.removeSuffix("-noop"), startTs, endTs, useExperimentalSleepV2 = true,
         )
-        val updatedStages = restaged ?: com.noop.analytics.SleepWindowReclip.reclipPreservingUnscored(
-            session.stagesJSON, session.effectiveStartTs, session.endTs, safeStartTs, safeEndTs,
+        val edited = if (atOriginalWindow) base.original(session) else session.copy(
+            startTsAdjusted = startTs, endTs = endTs, userEdited = true, stagesJSON = base.stagesFor(startTs, endTs, restaged),
         )
-        dao.upsertSleepSessions(
-            listOf(session.copy(
-                startTsAdjusted = safeStartTs,
-                endTs = safeEndTs,
-                userEdited = true,
-                stagesJSON = updatedStages ?: session.stagesJSON,
-            )),
-        )
+        com.noop.core.CoreSleepEditBase.keep(session, base)
+        dao.upsertSleepSessions(listOf(edited))
         mirror("sleepSession", listOf(sleepKey(session)))
+        return true
     }
 
     /** Apply a hand-corrected bed/wake window across a BRIDGED night — every fragment, not just one.
@@ -1094,27 +1106,47 @@ class WhoopRepository(
      *
      *  A one-fragment group reproduces [updateSleepSessionTimes] exactly (the lone fragment takes both
      *  drawn bounds), so an unfragmented night keeps its previous behaviour through the same code. */
-    suspend fun updateSleepGroupTimes(group: List<SleepSession>, newStartTs: Long, newEndTs: Long) {
+    suspend fun updateSleepGroupTimes(group: List<SleepSession>, newStartTs: Long, newEndTs: Long): String? {
+        val now = System.currentTimeMillis() / 1000L
+        com.noop.analytics.SleepEditWindow.refusal(newStartTs, newEndTs, now)?.let { return it }
         if (group.size == 1) {
-            updateSleepSessionTimes(group.single(), newStartTs, newEndTs)
-            return
+            return if (updateSleepSessionTimes(group.single(), newStartTs, newEndTs)) null else NOT_SAVED
         }
-        val (safeStartTs, safeEndTs) = com.noop.analytics.SleepEditGuard.clampedEditWindow(
-            newStartTs, newEndTs, System.currentTimeMillis() / 1000L,
-        ) ?: return
-        val plan = com.noop.analytics.SleepGroupEdit.plan(group, safeStartTs, safeEndTs)
-        if (plan.clipped.isEmpty()) return
+        val (safeStartTs, safeEndTs) = com.noop.analytics.SleepEditGuard.clampedEditWindow(newStartTs, newEndTs, now)
+            ?: return NOT_SAVED
+        val bases = group.associateWith { com.noop.core.CoreSleepEditBase.baseOf(it) }
+        val first = group.minBy { it.effectiveStartTs }
+        val last = group.maxBy { it.endTs }
+        val windowStart = bases.getValue(first).snap(safeStartTs, safeEndTs).first
+        val windowEnd = bases.getValue(last).snap(safeStartTs, safeEndTs).second
+        val plan = com.noop.analytics.SleepGroupEdit.plan(group.map { bases.getValue(it).original(it) }, windowStart, windowEnd)
+        if (plan.clipped.isEmpty()) return NOT_SAVED
+        // A fragment left outside the window would have to be deleted, and a deleted one cannot come back.
+        // Nothing is written, not even a kept original, when the edit is refused.
+        if (plan.dropped.isNotEmpty()) return "This night is stored in parts, and those times would leave one part out. Keep the window across all parts."
         val updates = plan.clipped.map { fragment ->
-            val restaged = com.noop.analytics.SleepStageHealer.restageFromRaw(
-                this, fragment.deviceId.removeSuffix("-noop"), fragment.effectiveStartTs, fragment.endTs,
-                useExperimentalSleepV2 = true,
-            )
-            if (restaged == null) fragment else fragment.copy(stagesJSON = restaged)
+            val row = group.first { it.deviceId == fragment.deviceId && it.startTs == fragment.startTs }
+            val base = bases.getValue(row)
+            val (startTs, endTs) = base.snap(fragment.effectiveStartTs, fragment.endTs)
+            if (base.isOriginalWindow(startTs, endTs)) base.original(row)
+            else {
+                val restaged = com.noop.analytics.SleepStageHealer.restageFromRaw(
+                    this, fragment.deviceId.removeSuffix("-noop"), startTs, endTs, useExperimentalSleepV2 = true,
+                )
+                fragment.copy(startTsAdjusted = startTs, endTs = endTs, stagesJSON = restaged ?: fragment.stagesJSON)
+            }
         }
+        group.forEach { com.noop.core.CoreSleepEditBase.keep(it, bases.getValue(it)) }
         dao.upsertSleepSessions(updates)
         mirror("sleepSession", updates.map(::sleepKey))
-        plan.dropped.forEach { deleteSleepSession(it) }
+        return null
     }
+
+    private val NOT_SAVED = "The new times were not saved."
+
+    /** The local wake days whose night the wearer edited, whichever source holds the edited row. */
+    suspend fun editedSleepDays(deviceId: String): Set<String> =
+        userEditedDays((importedSourceIds(deviceId) + computedSourceIds(deviceId)).flatMap { dao.editedSleepSessions(it) })
 
     /** Remove a sleep session entirely , the delete half of [updateSleepSessionTimes] with no
      *  re-insert. (deviceId, startTs) is the primary key, so it uniquely identifies the row, letting
@@ -1135,6 +1167,8 @@ class WhoopRepository(
      *  in place with its tombstone , the night still displays, a re-delete completes the pair, and the
      *  undo/"allow re-detection" paths already lift a tombstone by the same (deviceId, startTs) key. */
     suspend fun deleteSleepSession(session: SleepSession) {
+        // The kept original of a hand-edited night goes with the night.
+        com.noop.core.CoreSleepEditBase.clear(session)
         if (com.noop.analytics.DismissedSleepGuard.writesTombstoneOnDelete(session.userEdited)) {
             dao.insertDismissedSleep(listOf(DismissedSleep(session.deviceId, session.startTs, session.endTs)))
         }
@@ -1923,6 +1957,14 @@ class WhoopRepository(
      *  - an IMPORTED row is never passed here as `replacing` (duplicating one is a pure add).
      */
     suspend fun saveManualWorkout(row: WorkoutRow, replacing: WorkoutRow? = null) {
+        writeManualWorkout(row, replacing)
+        // D22: an edit's new start or sport is a new route key; the recorded route follows the row it belongs to.
+        if (replacing != null) routePointsDir?.let {
+            com.noop.location.RoutePointStore.moveIn(it, replacing.startTs, replacing.sport, row.startTs, row.sport)
+        }
+    }
+
+    private suspend fun writeManualWorkout(row: WorkoutRow, replacing: WorkoutRow?) {
         if (replacing != null && replacing.source.lowercase().endsWith("-noop")) {
             dao.upsertWorkouts(listOf(row))
             mirror("workout", listOf(workoutKey(row)))
@@ -3143,7 +3185,7 @@ class WhoopRepository(
          *  against its ~50 MB ceiling. Swift twin: `WhoopStore.v18AuxPruneEveryRows`. */
         const val V18_AUX_PRUNE_EVERY_ROWS = 10_000
 
-        /** Dashboard merge window cap (days): 10 years to retain multi-year imports. */
+        /** Dashboard merge window cap (days): 10 years so 900+ day histories are never clipped. */
         const val RECENT_DAYS_CAP = 3650
 
         /** Bounded keyset page sizes for complete multi-year reads (W6.2 F05/F12). */
@@ -3408,6 +3450,7 @@ class WhoopRepository(
                                 com.noop.core.CoreInputLanes(context.applicationContext, db)).also { repo ->
                     val app = context.applicationContext
                     repo.coreReads = { com.noop.core.CoreDailyRows.coreReads(app) }
+                    repo.routePointsDir = com.noop.location.RoutePointStore.dir(app)
                 }
             }
 

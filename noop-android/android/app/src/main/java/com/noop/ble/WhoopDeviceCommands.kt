@@ -567,11 +567,11 @@ internal fun WhoopClientAssembly.armStrapAlarm(epochSec: Long) {
         // 5/MG SET_ALARM_TIME is REVISION_4 (the strap arms its own RTC alarm + fires the wake
         // haptic itself). One full wake chain was captured on an MG (#864, 2026-08-25) and a second
         // wake reported on a 5.0 without a log (#2464); neither has been shown to repeat, so this
-        // stays gated behind Protocol probes and no one relies on it by default.
+        // stays off until the owner confirms it once in the sleep planner (#205), and no one relies on it by default.
         // The strap maintains its RTC from the connect handshake / history sync, so no SET_CLOCK
         // here. (PR #85, AlarmPayload)
-        if (!PuffinExperiment.from(context).isEnabled) {
-            log("Alarm: 5/MG firmware alarm needs Protocol probes (Test Centre) — not armed")
+        if (!MgCommandGate.strapAlarmConsent(context)) {
+            log("Alarm: 5/MG firmware alarm needs the owner's confirmation in the sleep planner — not armed")
             return
         }
         send(CommandNumber.SET_ALARM_TIME, AlarmPayload.build(epochSec * 1000L))

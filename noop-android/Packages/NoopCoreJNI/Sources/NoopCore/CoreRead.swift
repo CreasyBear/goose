@@ -77,7 +77,10 @@ public enum CoreRead {
     /// One value of a metric on one day.
     public struct Point: Codable, Equatable, Sendable {
         public var day: String, value: Double
-        public init(day: String, value: Double) { self.day = day; self.value = value }
+        public var stepSource: String?
+        public init(day: String, value: Double, stepSource: String? = nil) {
+            self.day = day; self.value = value; self.stepSource = stepSource
+        }
     }
 
     /// The mean heart rate of one five-minute stretch; `ts` is its start in unix seconds.
@@ -91,7 +94,7 @@ public enum CoreRead {
         case charge, effort, rest, hrv, restingHr, sleepMinutes, respRate
         /// The day rows' own SpO2, steps and skin-temperature deviation, as Today's detailed tiles draw them
         /// (`LiquidTodayView` `kSparks` "spo2", "steps", "skin_temp").
-        case spo2, steps, skinTemp
+        case spo2, steps, skinTemp, weight
     }
 
     public static func day(_ day: String, reader: StoreReader, now: Date = Date()) async -> Day? {
@@ -130,7 +133,8 @@ public enum CoreRead {
             SleepNight.main(daySessions, offsetSec: HostTimeZone.offsetSec(forEpoch: dayStart),
                             habitualMidsleepSec: nil, splitMergeSessionIds: ids)
         }
-        return Day(day: row.day, charge: row.recovery, effort: row.strain, rest: rest,
+        let effort = await effortAsShown(row, reader: reader, now: now)
+        return Day(day: row.day, charge: row.recovery, effort: effort, rest: rest,
                    sleepMinutes: mergedNight?.minutes.asleep ?? row.totalSleepMin, deepMinutes: mergedNight?.minutes.deep ?? row.deepMin,
                    remMinutes: mergedNight?.minutes.rem ?? row.remMin,
                    lightMinutes: mergedNight?.minutes.light ?? row.lightMin, efficiency: mergedNight.flatMap { $0.minutes.total > 0 ? $0.minutes.asleep / $0.minutes.total : nil } ?? row.efficiency, restingHr: row.restingHr,
@@ -596,14 +600,22 @@ public enum CoreRead {
         }.sorted { $0.startTs < $1.startTs }
     }
 
-    public static func series(_ metric: Metric, from: String, to: String, reader: StoreReader) async -> [Point] {
+    public static func series(_ metric: Metric, from: String, to: String, reader: StoreReader,
+                              now: Date = Date()) async -> [Point] {
         if metric == .rest { return await restSeries(from: from, to: to, reader: reader) }
         if metric == .steps {
             // The one steps resolver, from the source the wearer chose (`StepsSource`), as the iPhone's tile reads.
             return await MetricResolver.resolvedSteps(store: reader.store, actualWhoopSource: reader.activeDeviceId,
-                                                      from: from, to: to).points.map { Point(day: $0.day, value: $0.value) }
+                                                      from: from, to: to).points.map { point in
+                let phone = point.source == MetricResolver.healthConnectSource || point.source == MetricResolver.appleHealthSource
+                let source = point.sourceKey == "steps_est" ? "Estimate" : (phone ? "Phone" : "Strap")
+                return Point(day: point.day, value: point.value, stepSource: source)
+            }
         }
-        let own = await strapSeries(metric, from: from, to: to, reader: reader)
+        if metric == .weight {
+            return await WeightSeries.series(reader: reader, from: from, to: to).map { Point(day: $0.day, value: $0.value) }
+        }
+        let own = await strapSeries(metric, from: from, to: to, reader: reader, now: now)
         guard metric == .spo2 else { return own }
         // SpO2 a day's row lacks comes from the phone's health store: Apple Health first, then Health Connect.
         var byDay = Dictionary(own.map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
@@ -616,11 +628,18 @@ public enum CoreRead {
         return byDay.values.sorted { $0.day < $1.day }
     }
 
-    private static func strapSeries(_ metric: Metric, from: String, to: String, reader: StoreReader) async -> [Point] {
-        await merged(from: from, to: to, reader: reader).compactMap { row in
+    private static func strapSeries(_ metric: Metric, from: String, to: String, reader: StoreReader,
+                                    now: Date) async -> [Point] {
+        let rows = await merged(from: from, to: to, reader: reader)
+        let today = LogicalDay.key(now)
+        var todayEffort: Double?
+        if metric == .effort, let row = rows.first(where: { $0.day == today }) {
+            todayEffort = await effortAsShown(row, reader: reader, now: now)
+        }
+        return rows.compactMap { row in
             let value: Double? = switch metric {
             case .charge: row.recovery
-            case .effort: row.strain
+            case .effort: row.day == today ? todayEffort : row.strain
             case .hrv: row.avgHrv
             case .restingHr: row.restingHr.map(Double.init)
             case .sleepMinutes: row.totalSleepMin
@@ -628,7 +647,7 @@ public enum CoreRead {
             case .spo2: row.spo2Pct
             case .steps: row.steps.map(Double.init)
             case .skinTemp: row.skinTempDevC
-            case .rest: nil
+            case .rest, .weight: nil
             }
             return value.map { Point(day: row.day, value: $0) }
         }.sorted { $0.day < $1.day }
@@ -687,11 +706,53 @@ public enum CoreRead {
         // which on this platform nothing writes: a wearer whose measured maximum sits above the age
         // formula had today scored against the formula while the stored row was scored against the
         // measurement, and `effectiveEffort` takes the larger of the two.
-        let maxHR = await CoreAnalysis.passHRmax(overrideBpm: hrMaxOverride, age: age).bpm
+        let maxHR = CoreAnalysis.passHRmax(
+            overrideBpm: hrMaxOverride, age: age,
+            storedLevel: reader.store.coreHostStateString(forKey: MaxHeartRate.measuredLevelKey)).bpm
         let hr = await reader.hrSamples(from: from, to: to, limit: LiveEffortScore.hrLimit)
         let rows = await reader.rawWorkoutRows(from: workout.from, to: workout.to, dismissedDetectedSpans: [])
         let live = LiveEffortScore.score(hr: hr, workoutRows: rows, maxHR: maxHR, restingHr: restingHr)
         return StrainScorer.effectiveEffort(live: live, stored: storedEffort)
+    }
+
+    /// The Effort a screen prints for a daily row: today's is the live score floored at the stored row
+    /// (`liveEffort`), every other day's is the stored row. "Today" is the logical day (`LogicalDay`, rolling at
+    /// 04:00), the same day `LiveEffortScore.window` scores and Today shows; one `now` is threaded through
+    /// both `day(_:)` and `series(.effort)`, which both return this, so Today, Strain day, Trends, history and
+    /// the sibling rows read one number.
+    ///
+    /// The yardstick (age and HRmax setting) is the profile the last pass persisted, so the live score is
+    /// taken against the same one as the stored row. Held 30 s (below).
+    private static func effortAsShown(_ row: DailyMetric, reader: StoreReader, now: Date) async -> Double? {
+        guard row.day == LogicalDay.key(now) else { return row.strain }
+        let key = "\(ObjectIdentifier(reader.store).hashValue)|\(row.day)|\(row.restingHr ?? -1)|\(row.strain ?? -1)"
+        if let hit = shownEffortCache.value(key, now: now) { return hit.effort }
+        let profile = CoreAnalysis.loadLastProfile(from: reader.store)
+        let shown = await liveEffort(reader: reader, hrMaxOverride: profile.hrMaxOverride, age: profile.age,
+                                     restingHr: row.restingHr, storedEffort: row.strain, now: now)
+        shownEffortCache.set(key, shown, now: now)
+        return shown
+    }
+
+    /// The last value computed for today, held 30 s so `day(_:)` and `series(.effort)` (and every other screen
+    /// that reads today's row) share one heart-rate scan. Shorter than the host's 60 s read caches, so it adds
+    /// no visible lag on top of them.
+    private static let shownEffortCache = ShownEffortCache()
+
+    private final class ShownEffortCache: @unchecked Sendable {
+        struct Hit { let effort: Double? }
+        private let lock = NSLock()
+        private var entries: [String: (value: Double?, at: Date)] = [:]
+        func value(_ key: String, now: Date) -> Hit? {
+            lock.lock(); defer { lock.unlock() }
+            guard let e = entries[key], abs(now.timeIntervalSince(e.at)) < 30 else { return nil }
+            return Hit(effort: e.value)
+        }
+        func set(_ key: String, _ value: Double?, now: Date) {
+            lock.lock(); defer { lock.unlock() }
+            if entries.count > 16 { entries.removeAll() }
+            entries[key] = (value, now)
+        }
     }
 
     /// Read-only workout Effort summary: provenance-rich EffortResult, spike-suppressed peak,
@@ -1068,12 +1129,24 @@ public enum CoreRead {
 
     /// Rest has no daily column: the imported series wins a day, the computed one fills it, the active strap
     /// wins within each layer (`Repository.exploreSeries`' order).
+    ///
+    /// A day whose night the wearer edited reads the computed score only: the imported one was measured on the
+    /// night as it was, so beside the edited window it is stale. With no computed score the day has no Rest.
     private static func restSeries(from: String, to: String, reader: StoreReader) async -> [Point] {
-        var byDay: [String: Double] = [:]
-        for id in reader.computedReadIds.reversed() + reader.importedReadIds.reversed() {
+        var imported: [String: Double] = [:], computed: [String: Double] = [:]
+        for id in reader.importedReadIds.reversed() {
             for p in (try? await reader.store.metricSeries(deviceId: id, key: "sleep_performance", from: from,
-                                                           to: to)) ?? [] { byDay[p.day] = p.value }
+                                                           to: to)) ?? [] { imported[p.day] = p.value }
         }
+        for id in reader.computedReadIds.reversed() {
+            for p in (try? await reader.store.metricSeries(deviceId: id, key: "sleep_performance", from: from,
+                                                           to: to)) ?? [] { computed[p.day] = p.value }
+        }
+        let lo = (HostTimeZone.startOfDayEpoch(forDayKey: from) ?? 0) - 86_400
+        let hi = (HostTimeZone.startOfDayEpoch(forDayKey: to) ?? Int(Date().timeIntervalSince1970)) + 2 * 86_400
+        let edited = StoreReader.userEditedDays(await reader.allSleepSessions(from: lo, to: hi))
+        var byDay = computed.merging(imported) { _, i in i }
+        for day in edited { byDay[day] = computed[day] }
         return byDay.sorted { $0.key < $1.key }.map { Point(day: $0.key, value: $0.value) }
     }
 

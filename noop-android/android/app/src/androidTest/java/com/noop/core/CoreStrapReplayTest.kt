@@ -30,30 +30,30 @@ class CoreStrapReplayTest {
         val files = File(context.cacheDir, "core-replay-${UUID.randomUUID()}").apply { mkdirs() }
         testFiles = files
         val isolated = object : ContextWrapper(context) { override fun getFilesDir(): File = files }
-        assertTrue("the test APK must include the shared core", SwiftCore.available)
-        CoreShadow.ensureStarted(isolated, "protocol-replay")
-        assertTrue("the packaged core must open its store", CoreShadow.running)
-        CoreShadow.family(whoop5 = false)
+        assertTrue("the test APK must include the shared core", CoreRuntime.available)
+        CoreShadowHost.ensureStarted(isolated, "protocol-replay")
+        assertTrue("the packaged core must open its store", CoreShadowHost.running)
+        StrapNativeSession.family(whoop5 = false)
         // The first notification after a confirmed bond exercises the schema loader that crashed on Pixel.
-        CoreShadow.liveFrame(frame(type = PacketType.EVENT.rawValue, cmd = 23, data = byteArrayOf()))
         val liveTime = System.currentTimeMillis() / 1000 - 120
-        CoreShadow.liveFrame(realtime(liveTime, 72))
+        StrapNativeSession.liveFrame(frame(type = PacketType.EVENT.rawValue, cmd = 23, data = byteArrayOf()), liveTime - 1)
+        StrapNativeSession.liveFrame(realtime(liveTime, 72), liveTime)
         val rejected = realtime(liveTime + 60, 198).apply {
             this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte()
         }
-        CoreShadow.liveFrame(rejected)
-        CoreShadow.flush()
-        CoreShadow.offloadBegin(continuedAfterRows = false)
-        records.forEach { CoreShadow.offloadFrame(hex(it)) }
+        StrapNativeSession.liveFrame(rejected, liveTime + 60)
+        StrapNativeSession.flush()
+        StrapNativeSession.offloadBegin(continuedAfterRows = false)
+        records.forEach { StrapNativeSession.offloadFrame(hex(it)) }
         val payload = le32(1_700_000_000) + byteArrayOf(0, 0) + le32(0) + le32(70_476)
         val end = frame(type = PacketType.METADATA.rawValue, cmd = 2, data = payload)
-        CoreShadow.offloadFrame(end)
+        StrapNativeSession.offloadFrame(end)
         // Match Backfiller.endData: the exact eight bytes the Kotlin ack gate receives, not all metadata.
         val endData = end.copyOfRange(17, 25)
         assertTrue("the replayed history must be persisted before it can be acknowledged",
-            CoreShadow.awaitBanked(endData, 5_000))
+            CoreRuntime.awaitBanked(endData, 5_000))
         assertTrue("the real records must leave motion in the core store",
-            Regex("gravity=[1-9][0-9]*").containsMatchIn(CoreShadow.tally().orEmpty()))
+            Regex("gravity=[1-9][0-9]*").containsMatchIn(CoreRuntime.tally().orEmpty()))
         val trace = CoreRead.heartRate(liveTime - 300, liveTime + 300)
         assertTrue("the live notification must be decoded and persisted", trace.isNotEmpty())
         assertTrue("the corrupt notification must not enter the live trace", trace.all { it.bpm == 72.0 })

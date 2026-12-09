@@ -41,10 +41,10 @@ final class ImportCoordinatorTests: XCTestCase {
 
     func testWhoopExportFromZipWithNestedFolder() throws {
         let zip = try makeZip(named: "my_whoop.zip", entries: [
-            ("synthetic_whoop_export/physiological_cycles.csv", "physiological_cycles.csv"),
-            ("synthetic_whoop_export/sleeps.csv", "sleeps.csv"),
-            ("synthetic_whoop_export/workouts.csv", "workouts.csv"),
-            ("synthetic_whoop_export/journal_entries.csv", "journal_entries.csv"),
+            ("my_whoop_data_2024_01_05/physiological_cycles.csv", "physiological_cycles.csv"),
+            ("my_whoop_data_2024_01_05/sleeps.csv", "sleeps.csv"),
+            ("my_whoop_data_2024_01_05/workouts.csv", "workouts.csv"),
+            ("my_whoop_data_2024_01_05/journal_entries.csv", "journal_entries.csv"),
         ])
 
         let result = try ImportCoordinator().importWhoopExport(from: zip)

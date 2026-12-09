@@ -117,6 +117,26 @@ class WorkoutReplacementDataSafetyTest {
         assertEquals(listOf("upsertWorkouts"), calls.map { it.name })
     }
 
+    /** D22: the shared save carries a recorded route to the edited row's new key, and only once the write succeeded. */
+    @Test fun anEditMovesItsRecordedRouteOnlyAfterTheWriteSucceeds() = runBlocking<Unit> {
+        val dir = java.nio.file.Files.createTempDirectory("route-points").toFile()
+        val original = row("whoop-active", "Running", "manual")
+        val moved = original.copy(startTs = original.startTs + 60L, endTs = original.endTs + 60L, sport = "Trail Run")
+        val csv = "1000,51.5,-0.12,\n6000,51.501,-0.121,12.0\n"
+        java.io.File(dir, com.noop.location.RoutePointStore.fileName(original.startTs, original.sport)).writeText(csv)
+
+        val failing = WhoopRepository(dao(mutableListOf(), failUpsert = true)).apply { routePointsDir = dir }
+        runCatching { failing.saveManualWorkout(moved, replacing = original) }
+        assertTrue("a failed edit leaves the route on the row that still exists",
+            java.io.File(dir, com.noop.location.RoutePointStore.fileName(original.startTs, original.sport)).isFile)
+
+        val repo = WhoopRepository(dao(mutableListOf())).apply { routePointsDir = dir }
+        repo.saveManualWorkout(moved, replacing = original)
+        assertEquals(csv, java.io.File(dir, com.noop.location.RoutePointStore.fileName(moved.startTs, moved.sport)).readText())
+        assertTrue(!java.io.File(dir, com.noop.location.RoutePointStore.fileName(original.startTs, original.sport)).exists())
+        dir.deleteRecursively()
+    }
+
     private fun dao(
         calls: MutableList<Call>,
         onDeleteBySport: () -> Unit = {},

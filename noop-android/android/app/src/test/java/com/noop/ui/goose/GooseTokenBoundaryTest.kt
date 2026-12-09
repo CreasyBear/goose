@@ -8,6 +8,93 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
+internal fun locateGooseDir(): File {
+    val candidateDirs = listOf(
+        File("src/main/java/com/noop/ui/goose"),
+        File("app/src/main/java/com/noop/ui/goose"),
+        File("android/app/src/main/java/com/noop/ui/goose"),
+        File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
+    )
+    val gooseDir = candidateDirs.firstOrNull { it.isDirectory }
+    assertNotNull("Unable to locate com/noop/ui/goose directory", gooseDir)
+    return gooseDir!!
+}
+
+/** Replaces comments and string literals with spaces while preserving newlines/line numbers. */
+internal fun stripCommentsAndStringsPreservingLines(source: String): String {
+    val out = StringBuilder(source.length)
+    var i = 0
+    val n = source.length
+    while (i < n) {
+        val c = source[i]
+        val next = if (i + 1 < n) source[i + 1] else '\u0000'
+        when {
+            c == '/' && next == '/' -> {
+                out.append("  ")
+                i += 2
+                while (i < n && source[i] != '\n') {
+                    out.append(' ')
+                    i++
+                }
+            }
+            c == '/' && next == '*' -> {
+                out.append("  ")
+                i += 2
+                var depth = 1
+                while (i < n && depth > 0) {
+                    if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+                        depth++
+                        out.append("  ")
+                        i += 2
+                    } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+                        depth--
+                        out.append("  ")
+                        i += 2
+                    } else {
+                        out.append(if (source[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+            }
+            c == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
+                out.append("   ")
+                i += 3
+                while (i < n) {
+                    if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+                        out.append("   ")
+                        i += 3
+                        break
+                    }
+                    out.append(if (source[i] == '\n') '\n' else ' ')
+                    i++
+                }
+            }
+            c == '"' -> {
+                out.append(' ')
+                i++
+                while (i < n && source[i] != '"') {
+                    if (source[i] == '\\' && i + 1 < n) {
+                        out.append("  ")
+                        i += 2
+                    } else {
+                        out.append(if (source[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                if (i < n) {
+                    out.append(' ')
+                    i++
+                }
+            }
+            else -> {
+                out.append(c)
+                i++
+            }
+        }
+    }
+    return out.toString()
+}
+
 /**
  * Strengthened token boundary guard (`C14` + Round 8 UI hygiene):
  * - Recursively scans every Kotlin file under `com/noop/ui/goose` using a lexical scanner that
@@ -24,9 +111,9 @@ class GooseTokenBoundaryTest {
     companion object {
         /**
          * Monotonic ceiling of raw `fontSize = ...sp` overrides across Kotlin files under
-         * `com/noop/ui/goose` outside `object GooseType` in `GooseTheme.kt` (Round 8 baseline: 327).
+         * `com/noop/ui/goose` outside `object GooseType` in `GooseTheme.kt` (R5 spine ceiling: 160).
          */
-        const val RAW_FONT_SIZE_SP_CEILING = 327
+        const val RAW_FONT_SIZE_SP_CEILING = 160
     }
 
     private val rawColorRegex = Regex("""(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.]*\.)?Color\s*\(\s*0[xX][0-9A-Fa-f_]+\s*\)""")
@@ -35,93 +122,6 @@ class GooseTokenBoundaryTest {
     )
     private val rawFontSizeSpRegex = Regex("""\bfontSize\s*=\s*[^\n,]*\.sp\b""")
     private val legacyLivePillRegex = Regex("""\b(GooseClaspLivePill|GooseCaptureLivePill)\b""")
-
-    private fun locateGooseDir(): File {
-        val candidateDirs = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
-        )
-        val gooseDir = candidateDirs.firstOrNull { it.isDirectory }
-        assertNotNull("Unable to locate com/noop/ui/goose directory", gooseDir)
-        return gooseDir!!
-    }
-
-    /** Replaces comments and string literals with spaces while preserving newlines/line numbers. */
-    private fun stripCommentsAndStringsPreservingLines(source: String): String {
-        val out = StringBuilder(source.length)
-        var i = 0
-        val n = source.length
-        while (i < n) {
-            val c = source[i]
-            val next = if (i + 1 < n) source[i + 1] else '\u0000'
-            when {
-                c == '/' && next == '/' -> {
-                    out.append("  ")
-                    i += 2
-                    while (i < n && source[i] != '\n') {
-                        out.append(' ')
-                        i++
-                    }
-                }
-                c == '/' && next == '*' -> {
-                    out.append("  ")
-                    i += 2
-                    var depth = 1
-                    while (i < n && depth > 0) {
-                        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
-                            depth++
-                            out.append("  ")
-                            i += 2
-                        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
-                            depth--
-                            out.append("  ")
-                            i += 2
-                        } else {
-                            out.append(if (source[i] == '\n') '\n' else ' ')
-                            i++
-                        }
-                    }
-                }
-                c == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
-                    out.append("   ")
-                    i += 3
-                    while (i < n) {
-                        if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
-                            out.append("   ")
-                            i += 3
-                            break
-                        }
-                        out.append(if (source[i] == '\n') '\n' else ' ')
-                        i++
-                    }
-                }
-                c == '"' -> {
-                    out.append(' ')
-                    i++
-                    while (i < n && source[i] != '"') {
-                        if (source[i] == '\\' && i + 1 < n) {
-                            out.append("  ")
-                            i += 2
-                        } else {
-                            out.append(if (source[i] == '\n') '\n' else ' ')
-                            i++
-                        }
-                    }
-                    if (i < n) {
-                        out.append(' ')
-                        i++
-                    }
-                }
-                else -> {
-                    out.append(c)
-                    i++
-                }
-            }
-        }
-        return out.toString()
-    }
 
     /** Finds the exact character range `[openBrace, closeBrace]` of an object declaration body. */
     private fun findObjectBodyRange(stripped: String, headerRegex: Regex): IntRange? {
@@ -306,6 +306,8 @@ class GooseTokenBoundaryTest {
             .toList()
         assertTrue("Expected Goose Kotlin files under ${gooseDir.path}", ktFiles.isNotEmpty())
 
+        val pinned = currentGooseBudget()
+        val fileViolations = mutableListOf<String>()
         var totalOverrides = 0
         val breakdown = mutableListOf<String>()
         for (file in ktFiles) {
@@ -313,6 +315,9 @@ class GooseTokenBoundaryTest {
                 source = file.readText(Charsets.UTF_8),
                 allowInsideGooseType = (file.name == "GooseTheme.kt"),
             )
+            val path = file.relativeTo(gooseDir).invariantSeparatorsPath
+            val cap = pinned[path]?.getValue("rawFont") ?: 0
+            if (count != cap) fileViolations += "$path: $count raw font overrides, recorded $cap"
             if (count > 0) {
                 totalOverrides += count
                 breakdown += "${file.name}=$count"
@@ -325,6 +330,8 @@ class GooseTokenBoundaryTest {
                 "Per-file counts: ${breakdown.joinToString(", ")}",
             totalOverrides <= RAW_FONT_SIZE_SP_CEILING,
         )
+
+        assertTrue(fileViolations.joinToString("\n"), fileViolations.isEmpty())
 
         // In-memory fixture verification: GooseType allowed, leaks & conditionals counted, comments/strings ignored.
         val themeFixture = """
@@ -364,13 +371,17 @@ class GooseTokenBoundaryTest {
 
         val componentsSrc = File(gooseDir, "GooseComponents.kt").readText(Charsets.UTF_8)
         assertTrue("GooseComponents.kt must declare canonical GooseLiveStatusPill", componentsSrc.contains("fun GooseLiveStatusPill("))
-        assertTrue("GooseLiveStatusPill must use GooseShapes.Pill", componentsSrc.contains("GooseShapes.Pill"))
+        val liveStatusBody = componentsSrc.substringAfter("fun GooseLiveStatusPill(").substringBefore("internal fun formatUsualRangeBound")
+        assertFalse("GooseLiveStatusPill is a plain choice now: no capsule shape", liveStatusBody.contains("GooseShapes.Pill"))
 
-        val ecgSrc = File(gooseDir, "GooseEcgCaptureSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseEcgCaptureSheet.kt must call GooseLiveStatusPill", ecgSrc.contains("GooseLiveStatusPill("))
+        val deviceDir = File(gooseDir.parentFile, "device")
+        val ecgSrc = File(deviceDir, "EcgCaptureSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("EcgCaptureSheet.kt must call GooseStatusStrip", ecgSrc.contains("GooseStatusStrip("))
+        assertTrue(scanFileForLegacyLivePills("EcgCaptureSheet.kt", ecgSrc).isEmpty())
 
-        val imuSrc = File(gooseDir, "GooseImuSessionScreen.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseImuSessionScreen.kt must call GooseLiveStatusPill", imuSrc.contains("GooseLiveStatusPill("))
+        val imuSrc = File(deviceDir, "ImuSessionScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("ImuSessionScreen.kt must call GooseStatusStrip", imuSrc.contains("GooseStatusStrip("))
+        assertTrue(scanFileForLegacyLivePills("ImuSessionScreen.kt", imuSrc).isEmpty())
 
         // Verify all 7 GooseShapes semantic tokens exist and are distinct.
         val shapes = listOf(

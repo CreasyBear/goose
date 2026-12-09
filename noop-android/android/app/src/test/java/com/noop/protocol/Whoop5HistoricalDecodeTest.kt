@@ -255,7 +255,7 @@ class Whoop5HistoricalDecodeTest {
         assertEquals(1.0, sqrt(gx * gx + gy * gy + gz * gz), 0.05)
     }
 
-    // A SECOND device (Android device capture, 2026-06-11). Each HR was cross-checked against the
+    // A SECOND device (Galaxy S24 Ultra capture, 2026-06-11). Each HR was cross-checked against the
     // SAME device's own live REALTIME_DATA at the identical unix second (57 & 63 bpm matched exactly,
     // 53/53 over the overlap) — ground truth, not self-referential. Pins that v18 GENERALISES.
     private val secondDeviceHR57 =

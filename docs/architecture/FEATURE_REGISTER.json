@@ -75,7 +75,7 @@
       "id": "D4",
       "name": "Biohacking Lab, Sailing Telemetry & Biomarkers",
       "ux_promise": "High-craft N-of-1 supplement/nutrition experimentation, dedicated sailing physiology, and bloodwork vault isolated cleanly off the Today rings.",
-      "dx_boundary": ":biohack-core (com.noop.biohack engines) + :app com.noop.biohack.BiohackStore + com.noop.ui.goose/(GooseLabScreen|GooseSailingBiomarkersScreen)",
+      "dx_boundary": ":biohack-core (com.noop.biohack engines) + :app com.noop.biohack.BiohackStore + com.noop.ui.goose/GooseLabScreen + com.noop.ui.strain/SailingScreen",
       "ax_invariant": "Pre-registered E-ID/H-ID/T-ID protocol state machine; prior-30d detrended block-bootstrap CIs; negative results preserved."
     },
     {
@@ -272,7 +272,7 @@
         "BackupRestored",
         "MacWarehouseSynced"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseUi.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseWhoopBridgeTest.kt"
       ],
@@ -414,23 +414,30 @@
       "kind": "EXPLICIT",
       "priority": "P2_MAINTAIN",
       "states": [
-        "Tab(Today|Sleep|Trends|More)",
+        "Dock(Today|Doses|Food|Trends|More)",
+        "Tab(Today|Trends|More)",
         "SubSegment(Trends|HealthMonitor, CheckIn|Impact, Sailing|Biomarkers)",
         "QuickActionSheet(+)",
         "NativeCore6Routes(Recovery|Sleep|Strain|WorkoutDetail|LiveWorkout|Timeline|Stress|Breathe|Journal|StrapHub|Backup)",
+        "PushedSpineRoutes(SleepNight|SleepPlanner|Goals|Healthspan|WristAlerts|Diagnostics|Profile|About|BiohackLab)",
+        "MoreGroups(PlanAndProgress|LabAndRecords|StrapAndData|You)",
+        "DeepLink(goose://open/<route>|goose://shortcut/dose-due/<compound>|goose://shortcut/<shortcut>)",
         "QuarantinedUtilityBridge(GooseLegacyBridge)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseRoot.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseRoot.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseUiLogicTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseTokenBoundaryTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseNoForgeBounceGuardTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseForgeSurfaceInventoryTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseForgeSurfaceInventoryTest.kt",
+        "noop-android/android/app/src/test/java/com/noop/ui/R5SpineNavigationTest.kt"
       ],
       "invariants": [
         "Zero raw hex literals outside GooseTheme.kt (GooseTokenBoundaryTest).",
         "Zero Core-6 Forge/Classic bounces inside com.noop.ui.goose (GooseNoForgeBounceGuardTest).",
-        "Monotonic N -> 0 Forge/Classic escape-hatch burn-down against docs/architecture/forge_escape_allowlist.json (currently 8 UtilityRoute surfaces; GooseForgeSurfaceInventoryTest)."
+        "Monotonic N -> 0 Forge/Classic escape-hatch burn-down against docs/architecture/forge_escape_allowlist.json (currently 8 UtilityRoute surfaces; GooseForgeSurfaceInventoryTest).",
+        "R5-07: Sleep is a pushed SleepNight page from Today's Sleep row (Last night \u203a / Bed by \u203a from 18:00); dead doors HardwareLab, StrengthProgression and FoodDay decode to nothing (GooseRouteRoundTripTest, GooseSleepPlannerTest).",
+        "R5-07: every goose://open/ route round-trips through encodeRoute/decodeRoute and a forged or malformed link opens Today only (R5SpineNavigationTest)."
       ]
     },
     {
@@ -468,7 +475,7 @@
         "Unworn",
         "Scored(hypnogram|tracks|totalsOnlyCsv)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseCore6StateMachines.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseUiLogicTest.kt"
@@ -492,7 +499,7 @@
         "Unscored(MISSING_SLEEP|LOW_COVERAGE)",
         "Scored(score,tier,confidence,feverFlagged)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseCore6StateMachines.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/IllnessSignalEngineTest.kt",
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/JournalImpactEngineTest.kt",
@@ -515,7 +522,7 @@
         "Empty",
         "Scored(sleepAnchored|fallback, 1hz|30sBanked, maskedActivity)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseCore6StateMachines.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt"
       ],
@@ -537,7 +544,7 @@
         "RangeAll(MonthlyOrQuarterlyMax48)",
         "HealthMonitor(directionalVitals, spo2Honesty5State, illnessSignal)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTrendsAggregator.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/trends/TrendsAggregator.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseTrendsAggregatorTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt"
@@ -558,7 +565,7 @@
         "ImpactBuilding(1..9 silent 10-tick)",
         "ImpactRanked(>=10 diverging CI bar)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseCore6StateMachines.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/JournalIsolationTest.kt",
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/JournalImpactEngineTest.kt",
@@ -864,8 +871,8 @@
         "noop-android/android/app/src/main/java/com/noop/ble/ledger/RrUnitVerifier.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/ledger/LinkLedger.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/WhoopBleClient.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseUi.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt"
       ],
       "tests": [
         "noop-android/Packages/WhoopStore/Tests/WhoopStoreTests/TimestampSourceTests.swift",
@@ -937,7 +944,7 @@
       ],
       "code": [
         "noop-android/android/app/src/main/java/com/noop/protocol/DataRangeReply.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseBacklogText.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/today/GooseBacklogText.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/protocol/DataRangeReplyTest.kt",
@@ -965,8 +972,8 @@
         "noop-android/android/app/src/main/java/com/noop/data/BatteryProvenance.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/BatteryModeSlope.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/BatteryEstimator.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseUi.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/data/BatteryProvenanceTest.kt",
@@ -996,8 +1003,8 @@
         "noop-android/android/app/src/main/java/com/noop/ble/WhoopBleClient.kt",
         "noop-android/android/app/src/main/java/com/noop/NoopApplication.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/AppViewModel.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseUi.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ble/companion/CompanionPresenceControllerTest.kt",
@@ -1072,7 +1079,7 @@
     {
       "id": "F-D1-04",
       "domain": "D1",
-      "name": "WHOOP CSV/ZIP History Import",
+      "name": "900+ Day WHOOP CSV/ZIP History Bridge",
       "status": "ACTIVE",
       "ux_tier": "UTILITY_AND_SAFETY",
       "dx_plane": "DUAL_TWIN",
@@ -1082,8 +1089,8 @@
       ],
       "code": [
         "noop-android/Packages/StrandImport/Sources/StrandImport/WhoopExportImporter.swift",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseLocalBackupScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/BackupExportScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseWhoopBridgeTest.kt"
@@ -1105,7 +1112,7 @@
       "code": [
         "noop-android/android/app/src/main/java/com/noop/core/CoreBackup.kt",
         "noop-android/android/app/src/main/java/com/noop/data/BackupSettings.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseLocalBackupScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/BackupExportScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt"
@@ -1125,7 +1132,7 @@
       ],
       "code": [
         "noop-android/android/app/src/main/java/com/noop/ui/WhoopMergeRunner.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/WhoopMergeRunnerTest.kt"
@@ -1149,10 +1156,10 @@
         "noop-android/android/app/src/main/java/com/noop/data/mg/ClaspEcgArchive.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/ClaspEcgRawJournal.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/MgWaveIndexStore.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseBunkModePanel.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseEcgCaptureSheet.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseEcgViewerScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseMgCapabilityLadder.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/BunkMotion.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/EcgCaptureSheet.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/EcgViewerScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/MgCapabilityLadder.kt",
         "noop-android/android/mg-core/src/main/kotlin/com/noop/mgcore/BunkModeMotionProxy.kt",
         "noop-android/android/mg-core/src/main/kotlin/com/noop/mgcore/ClaspEcgSessionReducer.kt",
         "noop-android/android/mg-core/src/main/kotlin/com/noop/mgcore/EcgAgreement.kt",
@@ -1191,8 +1198,7 @@
         "noop-android/android/app/src/main/java/com/noop/ble/ImuSessionController.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/ImuArchive.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/HighRateChunkArchive.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseImuSessionScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseImuExportActions.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/ImuSessionScreen.kt",
         "tools/mac_bridge/goose_bridge.py",
         "tools/mac_bridge/imu_replay.py"
       ],
@@ -1247,9 +1253,9 @@
         "noop-android/android/app/src/main/java/com/noop/analytics/ChargeProvenanceCsv.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreChargeDrivers.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreChargeProvenance.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChargeProvenanceText.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseCore6StateMachines.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseRecoveryDetailScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/RecoveryProvenanceText.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/RecoveryScreen.kt",
         "tools/calibration/charge_replay.py"
       ],
       "tests": [
@@ -1280,8 +1286,10 @@
         "noop-android/android/app/src/main/java/com/noop/analytics/EffortScore.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/WorkoutTrim.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreWorkoutEffort.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseWorkouts.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrainDetailScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutDetailScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/LiveWorkoutScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/ManualWorkoutSheet.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/StrainDayScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
@@ -1313,8 +1321,8 @@
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepStagedCsv.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepAccuracyStatement.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreSleepProvenance.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSleepProvenanceText.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSleepScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/sleep/GooseSleepProvenanceText.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/sleep/SleepNightScreen.kt",
         "tools/calibration/sleep_bench.py"
       ],
       "tests": [
@@ -1345,7 +1353,7 @@
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepProvenance.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepWindowReclip.kt",
         "noop-android/android/app/src/main/java/com/noop/data/WhoopRepository.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSleepScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/sleep/SleepNightScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/SleepEditGuardTest.kt",
@@ -1368,8 +1376,8 @@
         "SM-18"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseDayTimelineScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTodayScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/today/DayClockScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/today/TodayScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt"
@@ -1417,12 +1425,11 @@
         "SM-19"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTrendsHealthScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTrendsAggregator.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/trends/TrendsExplorerScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/trends/TrendsAggregator.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/HealthVitalsLogic.kt"
       ],
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/ui/VitalRangeGatingTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/HealthVitalsLogicTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseTrendsAggregatorTest.kt"
       ],
@@ -1441,7 +1448,7 @@
       ],
       "code": [
         "noop-android/android/app/src/main/java/com/noop/vitals/MgEcgPipeline.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseEcgViewerScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/EcgViewerScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/vitals/MgEcgPipelineTest.kt"
@@ -1464,7 +1471,8 @@
         "noop-android/android/app/src/main/java/com/noop/analytics/DaytimeStress.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/StressIndex.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreStress.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStressBreathe.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/BreatheScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/DaytimeStressTest.kt",
@@ -1527,7 +1535,10 @@
       "code": [
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/Nof1ProtocolEngine.kt",
         "noop-android/android/app/src/main/java/com/noop/biohack/BiohackStore.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseLabScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/ExperimentsScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/ExperimentsModels.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/ExperimentsProtocol.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/ExperimentsDayStack.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/biohack/Nof1ProtocolEngineTest.kt"
@@ -1552,7 +1563,7 @@
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/JournalImpactEngine.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreJournal.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/JournalLog.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseActionFlows.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/today/JournalScreen.kt"
       ],
       "tests": [
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/BlockBootstrapStatsTest.kt",
@@ -1594,7 +1605,7 @@
       ],
       "code": [
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/SailingTelemetryEngine.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSailingBiomarkersScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/SailingScreen.kt"
       ],
       "tests": [
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/SailingTelemetryEngineTest.kt"
@@ -1614,7 +1625,7 @@
       ],
       "code": [
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/BiomarkerVault.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSailingBiomarkersScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/SailingScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/biohack/BiomarkerVaultTest.kt"
@@ -1638,16 +1649,16 @@
         "SM-20"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseRoot.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTodayScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseRoot.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/today/TodayScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseComponents.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTheme.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseCore6StateMachines.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseWorkouts.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStressBreathe.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseDevicesScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseDataSourcesScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseHardwareLabScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutDetailScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/DevicesScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/DataSourcesScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/DiagnosticsScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseUiLogicTest.kt",
@@ -1836,8 +1847,8 @@
         "noop-android/android/app/src/main/java/com/noop/stability/SystemHealthEvaluator.kt",
         "noop-android/android/app/src/main/java/com/noop/CrashCapture.kt",
         "noop-android/android/app/src/main/java/com/noop/biohack/BiohackStore.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseLocalBackupScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/BackupExportScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/stability/GooseMaintenanceEngineTest.kt",
@@ -1902,8 +1913,8 @@
         "noop-android/android/app/src/main/java/com/noop/ble/offload/ExternalTrimDetector.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/Backfiller.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/WhoopBleClient.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapHistory.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseStrapMoreSettings.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/StrapHistory.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ble/offload/CommittedChunkTest.kt",
@@ -1960,7 +1971,7 @@
         "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
         "noop-android/android/app/src/main/java/com/noop/data/WhoopRepository.kt",
         "noop-android/android/app/src/main/java/com/noop/data/raw/RawBundleExport.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseLocalBackupScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/device/BackupExportScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/data/export/AcquisitionExportTest.kt",
@@ -1989,21 +2000,22 @@
       "code": [
         "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartModels.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartScrubMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseMetricCatalog.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSleepEpochScrubMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseWorkoutHrMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseDayChartMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseVitalRangeMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseDrilldownRouter.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseMetricSeriesLoader.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/trends/MetricCatalog.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/sleep/GooseSleepEpochScrubMath.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutHrMath.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/today/DayClockMath.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/VitalRangeMath.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/GooseDrilldownRouter.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/trends/MetricSeriesLoader.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartPrimitives.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartHud.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseRecoveryTrendPanels.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseSleepScrubber.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseDayStressHrChart.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseWorkoutHrChart.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseMetricDrilldownScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseJournalImpactDetailScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/RecoveryHistory.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/sleep/SleepNightPlot.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressDaySeries.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutHrSeries.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/trends/MetricHistoryScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/JournalImpactDetailScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/JournalImpactModels.kt",
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/JournalImpactEngine.kt"
       ],
       "tests": [
@@ -2112,7 +2124,7 @@
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GoosePondWorldModels.kt",
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GoosePondWorldEngine.kt",
         "noop-android/android/app/src/main/java/com/noop/biohack/BiohackStore.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/twin/GoosePondWorldOverlay.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/twin/GoosePondWorldOverlay.kt"
       ],
       "tests": [
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/twin/GooseTwinStateMachineTest.kt",
@@ -2123,7 +2135,7 @@
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/twin/GoosePondAtlasLutTest.kt",
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/twin/GoosePondWorldEngineTest.kt",
         "noop-android/android/app/src/test/java/com/noop/biohack/GooseTwinStorePersistenceTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ui/goose/twin/GoosePondWorldContractTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/ui/twin/GoosePondWorldContractTest.kt"
       ],
       "notes": "RC-H12 Wave 1 Lane 1B: Pure-JVM :biohack-core Digital Twin engine (SM-25 P0..P8 Schmitt hysteresis state machine, 0 ms C16-clean TARS quip compiler, multi-factor optical/GPS/Hevy workout provenance verifier, activity-gated gear ledger with Red-Day RestMode parity and Karl Popper 2x Null-Verdict bonus) + idempotent additive goose_twin_state table in goose_biohack.sqlite preserving DB_VERSION=3 with off-Main Dispatchers.IO helpers and .noopbak portability."
     }

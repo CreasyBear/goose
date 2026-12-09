@@ -1,5 +1,12 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.biohack.createDoseEventForSpec
+import com.noop.ui.biohack.formatOvernightPkSummaryAtEpoch
+import com.noop.ui.recovery.stressReadout
+import com.noop.ui.today.GooseDayChartMath
+import com.noop.ui.today.GooseUnifiedDayProfileMath
+import com.noop.ui.today.UnifiedDayLens
 import com.noop.analytics.DaytimeStress
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.PkNocturnalSleepRaw
@@ -25,6 +32,11 @@ import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import com.noop.ui.today.UNIFIED_LEFT_GUTTER_DP
+import com.noop.ui.today.UNIFIED_LOWER_HEIGHT_DP
+import com.noop.ui.today.UNIFIED_RIGHT_GUTTER_DP
+import com.noop.ui.today.UNIFIED_SEAM_HEIGHT_DP
+import com.noop.ui.today.UNIFIED_UPPER_HEIGHT_DP
 
 class GooseUnifiedDayProfileChartTest {
 
@@ -133,7 +145,7 @@ class GooseUnifiedDayProfileChartTest {
         val withDepot = GooseUnifiedDayProfileMath.prepare(dayChart = dayChart, pkSnapshot = snap, zone = zone)
         assertTrue(withDepot.hasLowerRail)
         assertNotNull(withDepot.weeklyDepot)
-        assertEquals("TIRZEPATIDE · D2 PEAK", withDepot.weeklyDepot!!.label)
+        assertEquals("Tirzepatide · D2 peak", withDepot.weeklyDepot!!.label)
         assertTrue(withDepot.weeklyDepot!!.isPeakWindow)
         assertNull(withDepot.pkStrip)
     }
@@ -245,11 +257,11 @@ class GooseUnifiedDayProfileChartTest {
         assertTrue(burnReadout.formattedSummaryLine.contains("2.4 kcal/min"))
 
 
-        // Early morning 03:00 gap with no HR, no stress, no PK, no burn, no meal -> honest NO DATA (never dayMeanStress!)
+        // Early morning 03:00 gap with no HR, no stress, no PK, no burn, no meal -> honest No data (never dayMeanStress!)
         val gapReadout = GooseUnifiedDayProfileMath.readoutAtOffset(prepared, 3.0 * 3600.0, UnifiedDayLens.STRESS)
         assertTrue(gapReadout.isGapOnly)
         assertEquals("—", gapReadout.hudValueText)
-        assertEquals("NO DATA", gapReadout.hudDeltaTag)
+        assertEquals("No data", gapReadout.hudDeltaTag)
         assertFalse(gapReadout.formattedSummaryLine.contains("1.9"))
     }
 
@@ -277,26 +289,26 @@ class GooseUnifiedDayProfileChartTest {
 
         // Subtractive architecture guards: deleted legacy charts & zero vertical gradients
         val gooseDir = locateGooseDir()
+        val uiDir = requireNotNull(gooseDir.parentFile)
         assertFalse("GoosePkTimelineChart.kt must be deleted", File(gooseDir, "GoosePkTimelineChart.kt").exists())
 
-        val unifiedSrc = File(gooseDir, "GooseUnifiedDayProfileChart.kt").readText(Charsets.UTF_8)
+        val unifiedSrc = File(uiDir, "today/DayClockChart.kt").readText(Charsets.UTF_8)
         assertFalse("Zero vertical gradients on unified chart", unifiedSrc.contains("verticalGradient"))
         assertFalse("Zero Canvas allocation on unified chart", unifiedSrc.contains("Canvas("))
-        assertTrue("Unified chart must use drawWithCache", unifiedSrc.contains(".drawWithCache {"))
-        assertTrue("Unified chart must use drawBehind", unifiedSrc.contains(".drawBehind {"))
-        assertTrue("Unified chart must keep unkeyed scrub holder", unifiedSrc.contains("val scrubHolder = remember { UnifiedDayProfileScrubHolder() }"))
+        assertTrue("Day clock chart must delegate to GooseScrubbableChart", unifiedSrc.contains("GooseScrubbableChart("))
+        assertTrue("Day clock chart must use shared scrub holder", unifiedSrc.contains("rememberGooseScrubState(datasetKey)"))
 
-        val panelSrc = File(gooseDir, "GoosePkSurfaceContextPanels.kt").readText(Charsets.UTF_8)
+        val panelSrc = waveDSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
         assertFalse("Standalone GooseSleepPkOvernightPanel card must be deleted", panelSrc.contains("fun GooseSleepPkOvernightPanel("))
-        assertTrue("Card-free GooseSleepDockedPkDetails expected", panelSrc.contains("fun GooseSleepDockedPkDetails("))
+        assertTrue("Card-free SleepOvernightSummary expected", panelSrc.contains("fun SleepOvernightSummary("))
 
-        val timingSrc = File(gooseDir, "GooseTimingComponents.kt").readText(Charsets.UTF_8)
+        val timingSrc = File(gooseDir.parentFile, "biohack/GooseTimingComponents.kt").readText(Charsets.UTF_8)
         assertFalse("GoosePharmacokineticEveningRibbon must be deleted", timingSrc.contains("GoosePharmacokineticEveningRibbon"))
         assertFalse("CaffeineDecaySparkline must be deleted", timingSrc.contains("CaffeineDecaySparkline"))
         assertFalse("Zero vertical gradients in GooseTimingComponents", timingSrc.contains("verticalGradient"))
 
         assertFalse(File(gooseDir, "GoosePkRibbonChart.kt").exists())
-        assertTrue(unifiedSrc.contains("drawPkLuminanceStrip("))
+        assertTrue(waveDSource(gooseDir, "GoosePkLuminanceStrip.kt").contains("drawPkLuminanceStrip("))
         assertFalse(unifiedSrc.contains("PK_OVER_HR"))
     }
 }

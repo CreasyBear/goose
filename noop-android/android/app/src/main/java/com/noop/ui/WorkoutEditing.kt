@@ -386,6 +386,12 @@ object WorkoutEditing {
      */
     const val MIN_MANUAL_SPAN_SECONDS: Long = 60L
 
+    /** Shown when an ended live session is under [MIN_MANUAL_SPAN_SECONDS] and is not kept. */
+    const val TOO_SHORT_NOTICE: String = "That session was under a minute, so it was not saved."
+
+    /** An ended live session is kept when it ran at least the minimum span; heart rate or a route is not required. */
+    fun keepsEndedSession(elapsedSeconds: Long): Boolean = elapsedSeconds >= MIN_MANUAL_SPAN_SECONDS
+
     /**
      * The end a given duration implies. The sheet uses this when the user types a duration, so a typed
      * duration and a picked end produce byte-identical rows.

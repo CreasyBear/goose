@@ -71,4 +71,35 @@ final class CoreLiveEffortTests: XCTestCase {
                                                 restingHr: 55, storedEffort: scored + 10)
         XCTAssertEqual(floored, scored + 10, "the stored row is a floor, never lowered by a live refinement")
     }
+
+    /// One number for today's Effort: the day row, the Effort series and the live read agree, and a past
+    /// day keeps its stored row. The row's stored value is below what the heart rate earns.
+    func testDayAndSeriesReturnTheSameEffortForToday() async throws {
+        let store = try await WhoopStore.inMemory()
+        let now = Date()
+        let (from, to) = LiveEffortScore.window(now: now)
+        guard to - from > 3_600 else {
+            throw XCTSkip("run before 01:00 local: the logical day is too short to lay down an hour of heart rate")
+        }
+        try await store.insert(Streams(hr: (0..<3_600).map { HRSample(ts: from + $0, bpm: 150) }), deviceId: "my-whoop")
+        let today = LogicalDay.key(now)
+        let past = LogicalDay.key(now.addingTimeInterval(-3 * 86_400))
+        _ = try await store.upsertDailyMetrics([
+            effortRow(today, 1.0),
+            effortRow(past, 33.0)], deviceId: "my-whoop-noop")
+        let r = reader(store)
+        let live = try XCTUnwrap(await CoreRead.liveEffort(reader: r, hrMaxOverride: 0, age: StrainScorer.defaultAge,
+                                                           restingHr: 55, storedEffort: 1.0, now: now))
+        XCTAssertGreaterThan(live, 1.0)
+        let day = await CoreRead.day(today, reader: r, now: now)
+        let series = await CoreRead.series(.effort, from: past, to: today, reader: r, now: now)
+        XCTAssertEqual(day?.effort, live)
+        XCTAssertEqual(series.last?.value, live)
+        XCTAssertEqual(series.first?.value, 33.0, "a past day is its stored row")
+    }
+
+    private func effortRow(_ day: String, _ strain: Double) -> DailyMetric {
+        DailyMetric(day: day, totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil,
+            disturbances: nil, restingHr: 55, avgHrv: nil, recovery: nil, strain: strain, exerciseCount: nil)
+    }
 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.noop.ble.WhoopModel
 import com.noop.ui.BackgroundFillMode
-import com.noop.ui.CardAppearance
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -109,6 +108,8 @@ object NoopPrefs {
     const val KEY_DEBUG_LOGGING = "noop.debugLogging"
     const val KEY_HISTORY_ACK = "noop.historyAckEnabled"
     const val KEY_STRAP_SETTING_WRITES = "noop.strapSettingWritesEnabled"
+    /** #205: the owner confirmed, once, that the 5/MG strap alarm may be written (66) and cleared (69). Default OFF. */
+    const val KEY_MG_STRAP_ALARM_CONFIRMED = "noop.mgStrapAlarmConfirmed"
 
     /** "Broadcast heart rate", when on, NOOP acts as a standard BLE Heart Rate peripheral (0x180D /
      *  0x2A37) and re-broadcasts the live strap HR so a gym treadmill / Zwift / Peloton can read it.
@@ -439,6 +440,14 @@ object NoopPrefs {
     fun setHistoryAckEnabled(context: Context, enabled: Boolean) = synchronized(historyAckLock) {
         if (!enabled) historyAckRevocations += 1
         of(context).edit().putBoolean(KEY_HISTORY_ACK, enabled).apply()
+    }
+
+    /** #205: whether the 5/MG strap alarm (66) may be written. Only the planner's owner confirm sets it; Protocol Probes never does. */
+    fun mgStrapAlarmConfirmed(context: Context): Boolean =
+        of(context).getBoolean(KEY_MG_STRAP_ALARM_CONFIRMED, false)
+
+    fun setMgStrapAlarmConfirmed(context: Context, confirmed: Boolean) {
+        of(context).edit().putBoolean(KEY_MG_STRAP_ALARM_CONFIRMED, confirmed).apply()
     }
 
     fun setDebugLogging(context: Context, enabled: Boolean) {
@@ -1081,13 +1090,14 @@ object NoopPrefs {
         of(context).edit().putBoolean(KEY_BATTERY_ALERTS, enabled).apply()
     }
 
-    /** Bucket 2 collapse: predictive battery alerts follow the unified Health & Strap Alerts switch. */
+    /** The predictive ~24 h runtime warning, under the Health & Strap Alerts switch. Default on, as it was when collapsed. */
     const val KEY_BATTERY_PREDICTIVE_ALERTS = "noop.batteryPredictiveAlerts"
 
-    fun predictiveBatteryAlerts(context: Context): Boolean = batteryAlerts(context)
+    fun predictiveBatteryAlerts(context: Context): Boolean =
+        batteryAlerts(context) && of(context).getBoolean(KEY_BATTERY_PREDICTIVE_ALERTS, true)
 
-    fun setPredictiveBatteryAlerts(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
-        // Bucket 2 collapse: unified with batteryAlerts / Health & Strap Alerts.
+    fun setPredictiveBatteryAlerts(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_BATTERY_PREDICTIVE_ALERTS, enabled).apply()
     }
 
     /** Persisted once-per-crossing flags behind BatteryAlertPolicy, they survive process death so a
@@ -1443,15 +1453,8 @@ object NoopPrefs {
         of(context).edit().apply { if (suppressed) putBoolean(key, true) else remove(key) }.apply()
     }
 
-    /** Opt-in Structured Experiments (N-of-1 Lab) tucked under Settings → Advanced. Default OFF. */
+    /** The retired Structured Experiments gate (the N-of-1 Lab is always on More now); kept so old backups restore. */
     const val KEY_STRUCTURED_EXPERIMENTS = "goose.structuredExperimentsEnabled"
-
-    fun structuredExperimentsEnabled(context: Context): Boolean =
-        of(context).getBoolean(KEY_STRUCTURED_EXPERIMENTS, false)
-
-    fun setStructuredExperimentsEnabled(context: Context, enabled: Boolean) {
-        of(context).edit().putBoolean(KEY_STRUCTURED_EXPERIMENTS, enabled).apply()
-    }
 
     /**
      * Opt-in front-door Multimodal Concierge Composer on Today (Voice · Photo · Text).
@@ -1470,9 +1473,8 @@ object NoopPrefs {
         booleanPrefFlow(context, KEY_CONCIERGE_COMPOSER, default = false)
 
     /**
-     * Opt-in Silly Goose Digital Twin dial aperture on Today (`RC-H12`).
-     * Strictly default OFF (`false`) so fresh installs render production `GooseEditorialDial`
-     * verbatim with `0.0 dp` layout shift when toggled ON.
+     * Silly Goose Digital Twin dial aperture on Today (`RC-H12`).
+     * Default ON (`true`): the goose is in the Charge dial from first launch; Settings keeps one off switch.
      */
     const val KEY_GOOSE_TWIN_ENABLED = "noop.gooseTwinEnabled"
 
@@ -1489,14 +1491,14 @@ object NoopPrefs {
     const val KEY_GOOSE_TWIN_MONO_1BIT = "noop.gooseTwinMono1Bit"
 
     fun gooseTwinEnabled(context: Context): Boolean =
-        of(context).getBoolean(KEY_GOOSE_TWIN_ENABLED, false)
+        of(context).getBoolean(KEY_GOOSE_TWIN_ENABLED, true)
 
     fun setGooseTwinEnabled(context: Context, enabled: Boolean) {
         of(context).edit().putBoolean(KEY_GOOSE_TWIN_ENABLED, enabled).apply()
     }
 
     fun gooseTwinEnabledFlow(context: Context): Flow<Boolean> =
-        booleanPrefFlow(context, KEY_GOOSE_TWIN_ENABLED, default = false)
+        booleanPrefFlow(context, KEY_GOOSE_TWIN_ENABLED, default = true)
 
     fun gooseTwinSoundEnabled(context: Context): Boolean =
         of(context).getBoolean(KEY_GOOSE_TWIN_SOUND_ENABLED, true)
@@ -1517,6 +1519,45 @@ object NoopPrefs {
 
     fun gooseTwinMono1BitFlow(context: Context): Flow<Boolean> =
         booleanPrefFlow(context, KEY_GOOSE_TWIN_MONO_1BIT, default = false)
+
+    /** Pure OLED void canvas override (`0xFF030406` flat canvas without ambient field glow). Default OFF. */
+    const val KEY_PURE_OLED = "goose.pureOled"
+
+    fun pureOled(context: Context): Boolean =
+        of(context).getBoolean(KEY_PURE_OLED, false)
+
+    fun setPureOled(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_PURE_OLED, enabled).apply()
+    }
+
+    fun pureOledFlow(context: Context): Flow<Boolean> =
+        booleanPrefFlow(context, KEY_PURE_OLED, default = false)
+
+    /** High-contrast legibility override (stronger graticules, stroke weights, and muted labels). Default OFF. */
+    const val KEY_HIGH_CONTRAST = "goose.highContrast"
+
+    fun highContrast(context: Context): Boolean =
+        of(context).getBoolean(KEY_HIGH_CONTRAST, false)
+
+    fun setHighContrast(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_HIGH_CONTRAST, enabled).apply()
+    }
+
+    fun highContrastFlow(context: Context): Flow<Boolean> =
+        booleanPrefFlow(context, KEY_HIGH_CONTRAST, default = false)
+
+    /** Opt-in raw telemetry export bundle for community research. Strictly default OFF. */
+    const val KEY_RAW_DATA_DONATION_ENABLED = "goose.rawDataDonationEnabled"
+
+    fun rawDataDonationEnabled(context: Context): Boolean =
+        of(context).getBoolean(KEY_RAW_DATA_DONATION_ENABLED, false)
+
+    fun setRawDataDonationEnabled(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_RAW_DATA_DONATION_ENABLED, enabled).apply()
+    }
+
+    fun rawDataDonationEnabledFlow(context: Context): Flow<Boolean> =
+        booleanPrefFlow(context, KEY_RAW_DATA_DONATION_ENABLED, default = false)
 
     private fun booleanPrefFlow(context: Context, prefKey: String, default: Boolean): Flow<Boolean> = callbackFlow {
         val prefs = of(context.applicationContext)

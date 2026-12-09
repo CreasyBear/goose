@@ -1,5 +1,8 @@
 package com.noop.ui.goose
 
+
+import com.noop.ui.GooseSnapshotKeyInputs
+import com.noop.ui.GooseSnapshotKeys
 import com.noop.ui.logicalDay
 import java.time.ZonedDateTime
 import org.junit.Assert.*
@@ -17,6 +20,21 @@ class GooseSnapshotKeysTest {
             GooseSnapshotKeys.trends(inputs, date, today, "Charge", "D7", true),
             GooseSnapshotKeys.trends(background, date, today, "Charge", "D7", true),
         )
+    }
+
+    // F3: a dose log moves coreRevision and the biohack generation, never storeRevision.
+    @Test fun aDoseLogKeepsTrendsAndHealthWarmButRefreshesSleepAndToday() {
+        val afterDose = inputs.copy(coreRevision = inputs.coreRevision + 1, biohackGeneration = inputs.biohackGeneration + 1)
+        assertEquals(GooseSnapshotKeys.trends(inputs, date, date, "Charge", "D7", true),
+            GooseSnapshotKeys.trends(afterDose, date, date, "Charge", "D7", true))
+        assertEquals(GooseSnapshotKeys.health(inputs, date, date, "core"), GooseSnapshotKeys.health(afterDose, date, date, "core"))
+        assertNotEquals(GooseSnapshotKeys.sleep(inputs, date, date, false), GooseSnapshotKeys.sleep(afterDose, date, date, false))
+        assertNotEquals(GooseSnapshotKeys.today(inputs, date, date, ""), GooseSnapshotKeys.today(afterDose, date, date, ""))
+        // Any other store write moves both revisions, so Trends and Health reload.
+        val afterSync = inputs.copy(coreRevision = inputs.coreRevision + 1, storeRevision = inputs.storeRevision + 1)
+        assertNotEquals(GooseSnapshotKeys.trends(inputs, date, date, "Charge", "D7", true),
+            GooseSnapshotKeys.trends(afterSync, date, date, "Charge", "D7", true))
+        assertNotEquals(GooseSnapshotKeys.health(inputs, date, date, "core"), GooseSnapshotKeys.health(afterSync, date, date, "core"))
     }
 
     @Test fun todayKeyChangesOnBiohackGenerationFoodRevisionAndLocalEpoch() {

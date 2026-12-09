@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Goals, Healthspan and the Momentum message (R5-03). Every word ui/goals and ui/healthspan show lives here. -->
+<resources>
+    <!-- Goals: major -->
+    <string name="goals_tab_all">All</string>
+    <string name="goals_tab_today">Today</string>
+    <string name="goals_tab_week">Week</string>
+    <string name="goals_tab_month">Month</string>
+    <string name="goals_tab_long_term">Long-term</string>
+    <string name="goals_kicker_all">On course · all</string>
+    <string name="goals_kicker_today">On course · today</string>
+    <string name="goals_kicker_week">On course · this week</string>
+    <string name="goals_kicker_month">On course · this month</string>
+    <string name="goals_kicker_long_term">On course · long-term</string>
+    <string name="goals_of_on_course">of %1$d on course</string>
+    <string name="goals_not_started_yet">Not started yet</string>
+    <string name="goals_no_active">No active goals</string>
+    <string name="goals_no_goals_yet">No goals yet</string>
+    <string name="goals_reading">Reading goals…</string>
+    <string name="goals_unavailable_context">Goals couldn’t load on this phone</string>
+    <string name="goals_unavailable_readout">Goals unavailable right now</string>
+    <string name="goals_retry">Retry</string>
+    <string name="goals_all_on_course">All on course</string>
+    <string name="goals_n_behind">%1$d\u00A0behind</string>
+    <string name="goals_n_to_do">%1$d\u00A0to do</string>
+    <string name="goals_n_not_started">%1$d\u00A0not started</string>
+    <string name="goals_named_behind">%1$s behind</string>
+    <string name="goals_readout_all">Tap a horizon to see its goals</string>
+    <string name="goals_readout_tab">Tap a goal to see its pace</string>
+    <string name="goals_readout_empty">Pick a goal from the catalog or answer a few questions</string>
+    <string name="goals_choose_goal">Choose a goal ›</string>
+    <string name="goals_open">Open ›</string>
+    <string name="goals_more_below">+%1$d\u00A0more below</string>
+    <string name="goals_value_of">%1$s\u00A0of\u00A0%2$s</string>
+    <string name="goals_per_day">%1$s a day</string>
+    <string name="goals_source_plain">Counted on this phone</string>
+    <string name="goals_source_all">Counted on this phone · up to %1$d weekly and monthly goals</string>
+    <string name="goals_source_tick">Counted on this phone · tick = where you should be by now</string>
+    <string name="goals_row_summary">%1$d\u00A0of\u00A0%2$d on course</string>
+    <string name="goals_new_a11y">New goal</string>
+
+    <!-- Goals: state words, each derived from the same pace the tick draws -->
+    <string name="goals_w_on_track">on track</string>
+    <string name="goals_w_ahead">ahead</string>
+    <string name="goals_w_behind">behind</string>
+    <string name="goals_w_done">done</string>
+    <string name="goals_w_paused">paused</string>
+    <string name="goals_w_not_started">not started</string>
+    <string name="goals_w_to_do">to do</string>
+
+    <!-- Goals: minors -->
+    <string name="goals_active">Active · %1$d</string>
+    <string name="goals_show_all">Show all %1$d goals</string>
+    <string name="goals_records">Records</string>
+    <string name="goals_badges_streaks">Badges &amp; streaks</string>
+    <string name="goals_badges_switch">Badges, streaks and records</string>
+    <string name="goals_no_goals_line">Or set one up from a few questions about your week.</string>
+    <string name="goals_set_up_questions">Set up with questions</string>
+    <string name="goals_edit">Edit</string>
+    <string name="goals_best_step_week">Best step week %1$s</string>
+    <string name="goals_longest_streak">longest streak %1$d\u00A0days</string>
+    <string name="goals_badges_earned">%1$d\u00A0earned</string>
+
+    <!-- Goals: the + sheet and editors -->
+    <string name="goals_guided_title">Set up with a few questions</string>
+    <string name="goals_guided_subtitle">A guided goal of your own</string>
+    <string name="goals_catalog_title">From the catalog</string>
+    <string name="goals_catalog_subtitle">A long-term goal with a suggested pace</string>
+    <string name="goals_week_subtitle">Counted Monday to Sunday</string>
+    <string name="goals_month_subtitle">Counted over the calendar month</string>
+    <string name="goals_field_goal">Goal</string>
+    <string name="goals_field_from">From</string>
+    <string name="goals_field_to">To</string>
+    <string name="goals_why_pace">Why this pace?</string>
+    <string name="goals_next">Next</string>
+    <string name="goals_back">Back</string>
+    <string name="goals_lt_limit">You have reached the limit of long-term goals. Set one aside first.</string>
+    <string name="goals_replace_title">Replace your existing goal?</string>
+    <string name="goals_replace">Replace it</string>
+    <string name="goals_keep_both">Keep both</string>
+    <string name="goals_already_track">You already track this with “%1$s”.</string>
+    <string name="goals_replace_consequence">Replace closes your current goal and keeps it, with its history, in Past goals. The new goal starts counting today.</string>
+    <string name="goals_selected">Selected</string>
+
+    <!-- Momentum message -->
+    <string name="momentum_not_today">Not today</string>
+
+    <!-- Healthspan: page and major -->
+    <string name="healthspan_title">Healthspan</string>
+    <string name="healthspan_week_ending">Week ending %1$s</string>
+    <string name="healthspan_selected_week">Selected · week ending %1$s</string>
+    <string name="healthspan_latest_week">Latest · week ending %1$s</string>
+    <string name="healthspan_kicker">Healthspan age</string>
+    <string name="healthspan_modelled">Modelled</string>
+    <string name="healthspan_provisional">Provisional</string>
+    <string name="healthspan_years_unit">y</string>
+    <string name="healthspan_years_value">%1$s\u00A0y</string>
+    <string name="healthspan_actual">actual\u00A0%1$s</string>
+    <string name="healthspan_younger">%1$s\u00A0y younger than your age</string>
+    <string name="healthspan_older">%1$s\u00A0y older than your age</string>
+    <string name="healthspan_even">Even with your age</string>
+    <string name="healthspan_tab_12">12 weeks</string>
+    <string name="healthspan_tab_26">26 weeks</string>
+    <string name="healthspan_tab_all">All</string>
+    <string name="healthspan_latest">Latest</string>
+    <string name="healthspan_line_legend">Line healthspan age · dashed actual age</string>
+    <string name="healthspan_source">Modelled on this phone</string>
+    <string name="healthspan_source_full">Modelled on this phone from %1$d\u00A0measures · %2$d\u00A0of\u00A0%3$d\u00A0nights</string>
+    <string name="healthspan_source_provisional">Provisional · %1$d\u00A0of\u00A0%2$d\u00A0nights · modelled on this phone</string>
+    <string name="healthspan_reading">Reading your weeks…</string>
+    <string name="healthspan_building">Building</string>
+    <string name="healthspan_building_count">Building · %1$d\u00A0of\u00A0%2$d\u00A0nights</string>
+    <string name="healthspan_needs">Needs %1$s</string>
+    <string name="healthspan_gap_week">Not enough data to model this week</string>
+    <string name="healthspan_declined">Not enough steady data for an age</string>
+    <string name="healthspan_no_age_line">No age line yet</string>
+    <string name="healthspan_could_not_load">Couldn’t load</string>
+    <string name="healthspan_age_line_starts">Age line starts after your first full week</string>
+    <string name="healthspan_unavailable_context">Healthspan couldn’t load on this phone</string>
+    <string name="healthspan_unavailable_readout">Healthspan unavailable right now</string>
+    <string name="healthspan_retry">Retry</string>
+    <string name="healthspan_provisional_tag">provisional</string>
+
+    <!-- Healthspan: pace of aging -->
+    <string name="healthspan_pace_title">Pace of aging</string>
+    <string name="healthspan_pace_trailing">%1$s · %2$s</string>
+    <string name="healthspan_pace_value">%1$s×</string>
+    <string name="healthspan_pace_low_end">0.5×</string>
+    <string name="healthspan_pace_mid">1.0×</string>
+    <string name="healthspan_pace_high_end">1.5×</string>
+    <string name="healthspan_pace_legend">Left slower than the calendar · right faster · shaded band: steady, %1$s–%2$s×</string>
+    <string name="healthspan_pace_window">Pace window · last %1$d\u00A0days</string>
+    <string name="healthspan_pace_building">Pace</string>
+    <string name="healthspan_pace_needs">— · needs %1$d\u00A0of\u00A0%2$d\u00A0nights</string>
+    <string name="healthspan_pace_last_week">Week ending %1$s</string>
+    <string name="healthspan_six_months">In six months at this pace</string>
+    <string name="healthspan_class_reversing">Reversing</string>
+    <string name="healthspan_class_slowing">Slowing</string>
+    <string name="healthspan_class_steady">Steady</string>
+    <string name="healthspan_class_accelerating">Accelerating</string>
+
+    <!-- Healthspan: drivers -->
+    <string name="healthspan_drivers_title">Drivers · %1$d measures</string>
+    <string name="healthspan_drivers_all">All %1$d\u00A0›</string>
+    <string name="healthspan_drivers_fewer">Fewer</string>
+    <string name="healthspan_not_measured">not measured yet</string>
+    <string name="healthspan_lever">If %1$s → %2$s</string>
+    <string name="healthspan_target">target %1$s</string>
+    <string name="healthspan_rising">Rising</string>
+    <string name="healthspan_falling">Falling</string>
+    <string name="healthspan_better">better</string>
+    <string name="healthspan_worse">worse</string>
+
+    <!-- Healthspan: daily rhythm -->
+    <string name="healthspan_rhythm_title">Daily rhythm</string>
+    <string name="healthspan_rhythm_reading">Reading your days…</string>
+    <string name="healthspan_rhythm_unavailable">Not available on this phone right now.</string>
+    <string name="healthspan_rhythm_none">No movement reading from your strap yet.</string>
+    <string name="healthspan_rhythm_collecting">Collecting</string>
+    <string name="healthspan_rhythm_collecting_value">%1$s\u00A0of\u00A0%2$d\u00A0hours</string>
+    <string name="healthspan_rhythm_kicker">Daily rhythm</string>
+    <string name="healthspan_rhythm_series">Movement</string>
+    <string name="healthspan_rhythm_unit">mg</string>
+    <string name="healthspan_rhythm_value">%1$s\u00A0mg</string>
+    <string name="healthspan_rhythm_typical">typical %1$s\u00A0mg</string>
+    <string name="healthspan_rhythm_typical_label">Typical</string>
+    <string name="healthspan_rhythm_legend">Line movement · dashed typical day</string>
+    <string name="healthspan_busiest">Busiest</string>
+    <string name="healthspan_quietest">Quietest</string>
+    <string name="healthspan_rhythm_advance">Rhythm advance</string>
+    <string name="healthspan_hour_span">%1$s–%2$s</string>
+    <string name="healthspan_past_readings">Past readings</string>
+    <string name="healthspan_past_days">%1$d\u00A0days</string>
+    <string name="healthspan_advance_older">+%1$s\u00A0y</string>
+    <string name="healthspan_advance_younger">−%1$s\u00A0y</string>
+    <string name="healthspan_advance_even">Even</string>
+
+    <!-- Healthspan: measure names and units -->
+    <string name="healthspan_c_sleep_duration">Sleep duration</string>
+    <string name="healthspan_c_sleep_consistency">Sleep consistency</string>
+    <string name="healthspan_c_daily_steps">Daily steps</string>
+    <string name="healthspan_c_zone13">Moderate minutes</string>
+    <string name="healthspan_c_zone45">Vigorous minutes</string>
+    <string name="healthspan_c_strength">Strength minutes</string>
+    <string name="healthspan_c_vo2max">VO₂max</string>
+    <string name="healthspan_c_resting_hr">Resting heart rate</string>
+    <string name="healthspan_c_lean_mass">Lean mass</string>
+    <string name="healthspan_u_hours">%1$s\u00A0h</string>
+    <string name="healthspan_u_percent">%1$s%%</string>
+    <string name="healthspan_u_steps">%1$s\u00A0steps</string>
+    <string name="healthspan_u_min_week">%1$s\u00A0min/wk</string>
+    <string name="healthspan_u_vo2">%1$s\u00A0ml/kg/min</string>
+    <string name="healthspan_u_bpm">%1$s\u00A0bpm</string>
+</resources>

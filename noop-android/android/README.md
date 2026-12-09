@@ -72,7 +72,7 @@ on a phone with Bluetooth **and** an actual strap — say what you tested on har
 Create `local.properties` in this `android/` directory (it is git-ignored):
 
 ```properties
-sdk.dir=/absolute/path/to/Android/sdk
+sdk.dir=/Users/<you>/Library/Android/sdk
 ```
 
 Android Studio writes this for you automatically when you open the project.

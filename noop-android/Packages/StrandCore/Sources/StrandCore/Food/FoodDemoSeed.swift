@@ -41,7 +41,7 @@ public enum FoodDemoSeed {
 
     @discardableResult
     public static func seedIfEmpty(store: WhoopStore, catalog: FoodCatalog = .shared, days: Int = 7, english: Bool = true,
-                                   now: Date = Date(), calendar: Calendar = .current) async -> Int {
+                                   now: Date = Date(), calendar: Calendar = HostTimeZone.calendar) async -> Int {
         let today = StoreReader.localDayKey(now)
         guard let start = calendar.date(byAdding: .day, value: -(days - 1), to: calendar.startOfDay(for: now)),
               ((try? await store.foodLogEntries(from: StoreReader.localDayKey(start), to: today)) ?? []).isEmpty,

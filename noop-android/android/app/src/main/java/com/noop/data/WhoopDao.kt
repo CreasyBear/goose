@@ -240,6 +240,20 @@ internal const val WHOOP5_RR_FILL_FLAG_SQL = "UPDATE rrInterval SET tsSuspect = 
  */
 internal const val WHOOP5_RR_FILL_MIGRATION_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE rrMs = 500 AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
 
+/**
+ * FIX-1: marks the WHOOP 5/MG R-R saturation sentinels (exact 333 and 2,400 ms) in one device's ts window, under
+ * the same channel and same-second heart-rate condition as [WHOOP5_RR_FILL_FLAG_SQL]. On real MG history they
+ * were the table's min and max, piled far above their neighbours, with a same-second heart rate median of
+ * 70-71 bpm. Marked `tsSuspect = 1`, never deleted. Swift twin: `WhoopStore.whoop5RrSentinelFlagSQL`.
+ */
+internal const val WHOOP5_RR_SENTINEL_FLAG_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE deviceId = :deviceId AND ts >= :fromTs AND ts <= :toTs AND rrMs IN (333, 2400) AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
+
+/** The whole-table form of [WHOOP5_RR_SENTINEL_FLAG_SQL], run once by GRDB `v94-rr-whoop5-sentinel`. */
+internal const val WHOOP5_RR_SENTINEL_MIGRATION_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE rrMs IN (333, 2400) AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
+
+/** The R-R values [WHOOP5_RR_SENTINEL_FLAG_SQL] marks. */
+internal val WHOOP5_RR_SENTINEL_VALUES = setOf(333, 2400)
+
 internal const val PROMOTE_WHOOP4_HISTORY_SQL =
     "UPDATE rrInterval SET srcChannel = 8, ord = :ord " +
     "WHERE deviceId = :deviceId AND ts = :ts AND rrMs = :rrMs AND seq = :seq AND srcChannel IS NULL"
@@ -799,6 +813,10 @@ interface WhoopDao : DeviceRegistryDao {
     /** #2371: mark the WHOOP 5 500 ms fill beats in one device's window ([WHOOP5_RR_FILL_FLAG_SQL]). */
     @Query(WHOOP5_RR_FILL_FLAG_SQL)
     suspend fun flagWhoop5RrFill(deviceId: String, fromTs: Long, toTs: Long)
+
+    /** FIX-1: mark the WHOOP 5 333 / 2,400 ms saturation sentinels in one device's window ([WHOOP5_RR_SENTINEL_FLAG_SQL]). */
+    @Query(WHOOP5_RR_SENTINEL_FLAG_SQL)
+    suspend fun flagWhoop5RrSentinel(deviceId: String, fromTs: Long, toTs: Long)
 
     @Query(
         "SELECT * FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +

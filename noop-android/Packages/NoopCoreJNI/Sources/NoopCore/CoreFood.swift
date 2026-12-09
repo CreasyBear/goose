@@ -84,7 +84,9 @@ enum CoreFood {
             guard let found = await FoodLibrary.item(store: store, barcode: string("code")) else { return "null" }
             return CoreRead.json(found)
         case "food.day":
-            let summary = await FoodLog.day(store: store, string("day"))
+            let day = string("day")
+            guard let stored = try? await store.foodLogEntries(from: day, to: day) else { return #"{"error":"unavailable"}"# }
+            let summary = await FoodLog.daySummary(day, entries: stored)
             let other = await FoodLog.otherIntake(store: store, string("day"))
             let groups = await groups(summary.entries, store: store)
             return CoreRead.json(DayWire(day: summary.day, meals: summary.meals.map {
@@ -165,8 +167,47 @@ enum CoreFood {
             guard let old = try? await store.foodLogEntry(id: string("id")) else { return #"{"error":"notFound"}"# }
             let next = FoodLog.edited(old, grams: double("grams"), at: args["at"] != nil ? date("at") : nil,
                                       meal: args["meal"] != nil ? .some(meal("meal")) : nil)
-            guard await FoodLog.save(store: store, [next]) else { return #"{"error":"invalid"}"# }
-            return CoreRead.json(["entry": EntryWire(next), "previous": EntryWire(old)])
+            do {
+                guard let edit = try await store.editFoodVersion(old, with: next) else { return #"{"error":"conflict"}"# }
+                struct EditWire: Encodable {
+                    let entry, previous: EntryWire
+                    let updatedVersion, previousVersion: String
+                }
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                return CoreRead.json(EditWire(entry: EntryWire(edit.updated.entry), previous: EntryWire(edit.previous.entry),
+                                              updatedVersion: try encoder.encode(edit.updated).base64EncodedString(),
+                                              previousVersion: try encoder.encode(edit.previous).base64EncodedString()))
+            } catch { return #"{"error":"unavailable"}"# }
+        case "food.revertEdit":
+            do {
+                struct Result: Encodable { let changed: Bool; let restored, replaced: EntryWire }
+                guard let newData = Data(base64Encoded: string("expected")),
+                      let oldData = Data(base64Encoded: string("previous")) else { return #"{"error":"invalid"}"# }
+                let decoder = PropertyListDecoder()
+                var expected = try decoder.decode(WhoopStore.FoodRowVersion.self, from: newData)
+                let previous = try decoder.decode(WhoopStore.FoodRowVersion.self, from: oldData)
+                if args.keys.contains("mirroredHealthId") { expected.entry.healthId = args["mirroredHealthId"] as? String }
+                guard let changed = try await store.reverseFoodVersion(expected, to: previous,
+                                                                        recovering: args["recovering"] as? Bool ?? false)
+                else { return #"{"error":"conflict"}"# }
+                return CoreRead.json(Result(changed: changed, restored: EntryWire(previous.entry), replaced: EntryWire(expected.entry)))
+            } catch { return #"{"error":"unavailable"}"# }
+        case "food.snapshot":
+            guard let ids = args["ids"] as? [String],
+                  let stored = try? await store.foodLogEntries(ids: ids) else { return #"{"error":"unavailable"}"# }
+            return CoreRead.json(["entries": stored])
+        case "food.restore":
+            guard let rows = args["entries"] as? [[String: Any]],
+                  let data = try? JSONSerialization.data(withJSONObject: rows),
+                  let stored = try? JSONDecoder().decode([FoodLogEntry].self, from: data) else {
+                return #"{"error":"invalid"}"#
+            }
+            do {
+                struct RestoreResult: Encodable { var inserted: Int; var entries: [EntryWire] }
+                guard let inserted = try await store.restoreFoodLogEntries(stored) else { return #"{"error":"conflict"}"# }
+                return CoreRead.json(RestoreResult(inserted: inserted, entries: stored.map(EntryWire.init)))
+            } catch { return #"{"error":"unavailable"}"# }
         case "food.delete":
             return CoreRead.json(["removed": await FoodLog.delete(store: store, ids: args["ids"] as? [String] ?? [])
                 .map(EntryWire.init)])
@@ -176,8 +217,10 @@ enum CoreFood {
             guard !copies.isEmpty, await FoodLog.save(store: store, copies) else { return #"{"error":"invalid"}"# }
             return entries(copies)
         case "food.setHealthId":
-            try? await store.setFoodLogHealthId(entryId: string("id"), healthId: args["healthId"] as? String)
-            return #"{"ok":true}"#
+            do {
+                try await store.setFoodLogHealthId(entryId: string("id"), healthId: args["healthId"] as? String)
+                return #"{"ok":true}"#
+            } catch { return #"{"error":"unavailable"}"# }
         case "food.own":
             return CoreRead.json(["items": ((try? await store.customFoods()) ?? []).map(FoodLibrary.item(for:))])
         case "food.saveOwn":
@@ -191,8 +234,10 @@ enum CoreFood {
         case "food.recipes":
             return CoreRead.json(["items": ((try? await store.foodRecipes()) ?? []).compactMap(FoodLog.item(for:))])
         case "food.makeRecipe":
-            let chosen = (try? await store.foodLogEntries(ids: args["ids"] as? [String] ?? [])) ?? []
-            guard let recipe = FoodLog.recipe(name: string("name"), from: chosen, servings: double("servings") ?? 1),
+            let ids = args["ids"] as? [String] ?? []
+            guard let chosen = try? await store.foodLogEntries(ids: ids), Set(chosen.map(\.id)) == Set(ids),
+                  let recipe = FoodLog.recipe(name: string("name"), from: chosen, servings: double("servings") ?? 1,
+                                              id: args["recipeId"] as? String ?? UUID().uuidString),
                   (try? await store.saveFoodRecipe(recipe)) == true, let made = FoodLog.item(for: recipe)
             else { return #"{"error":"invalid"}"# }
             return CoreRead.json(made)

@@ -1,6 +1,7 @@
 package com.noop.analytics
 
 import com.noop.data.HrSample
+import kotlin.math.roundToInt
 
 /**
  * Re-score a manual workout's HR-derived metrics (avg/peak HR, strain, calories) from the HR samples
@@ -50,9 +51,8 @@ object ManualWorkoutRescore {
     ): Scored? {
         if (windowSamples.size < 2) return null
         val bpms = windowSamples.map { it.bpm }
-        // Integer mean, matching AppViewModel.endWorkout (Android truncates; iOS rounds — each mirrors
-        // its own platform's save-time formula).
-        val avg = bpms.sum() / bpms.size
+        // Rounded mean, matching AppViewModel.endWorkout and the detail tile.
+        val avg = bpms.average().roundToInt()
         val peak = bpms.maxOrNull() ?: 0
         val strain = StrainScorer.strain(
             windowSamples, maxHR = hrMax,
