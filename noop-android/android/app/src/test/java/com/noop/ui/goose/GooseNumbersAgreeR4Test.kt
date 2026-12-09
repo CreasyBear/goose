@@ -287,7 +287,7 @@ class GooseNumbersAgreeR4Test {
         for (z in 0 until 5) assertTrue("zone $z: day ${viaDay[z].minutes} < workout ${viaWorkout[z].minutes}", viaDay[z].minutes + 1e-9 >= viaWorkout[z].minutes)
     }
 
-    @Test fun zoneModelForUsesProfileMaxUnlessExplicitOverride() {
+    @Test fun zoneModelForUsesTheCoreResolvedMax() {
         val gellishEffort = EffortScore.EffortResult(
             recipeId = "r", value = 10.0, refusal = null, load = null,
             hrMax = 186.0, hrMaxSource = "gellish",
@@ -299,8 +299,12 @@ class GooseNumbersAgreeR4Test {
             uncreditedGapMinutes = 0.0, coverage = 1.0, lowCoverage = false,
             zoneScheme = EffortScore.ZoneScheme.HRR50.raw, zoneSeconds = null, zoneMinutes = null,
         )
-        assertEquals(187.0, GooseWorkoutHrMath.zoneModelFor(gellishEffort, fallbackMaxHr = 187, fallbackRestingHr = 52.0).maxHr, 0.0)
+        assertEquals(186.0, GooseWorkoutHrMath.zoneModelFor(gellishEffort, fallbackMaxHr = 187, fallbackRestingHr = 52.0).maxHr, 0.0)
         assertEquals(200.0, GooseWorkoutHrMath.zoneModelFor(gellishEffort.copy(hrMax = 200.0, hrMaxSource = "override"), fallbackMaxHr = 187, fallbackRestingHr = 52.0).maxHr, 0.0)
+        for (invalid in listOf(0.0, Double.NaN)) {
+            assertEquals(187.0, GooseWorkoutHrMath.zoneModelFor(gellishEffort.copy(hrMax = invalid), fallbackMaxHr = 187, fallbackRestingHr = 52.0).maxHr, 0.0)
+        }
+        assertEquals(187.0, GooseWorkoutHrMath.zoneModelFor(null, fallbackMaxHr = 187, fallbackRestingHr = 52.0).maxHr, 0.0)
     }
 
     @Test fun trendsRowSummaryHidesLatestWhenAnchorDayHasNoWearAndPreservesSpark() {

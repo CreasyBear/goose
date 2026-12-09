@@ -238,16 +238,15 @@ class ProfileStore(private val prefs: SharedPreferences) {
     val hrMax: Int get() = if (hrMaxOverride > 0) hrMaxOverride else hrMaxAuto
 
     /**
-     * HR-max override value to forward to SwiftCore / Kotlin analytics (`0` = let engine use Tanaka).
-     * Forwards explicit [hrMaxOverride] when set, otherwise forwards [hrMaxAuto] whenever strap
-     * history observed a sustained peak HR above Tanaka so strain & HR zones self-calibrate.
+     * HR-max override value to forward to SwiftCore / Kotlin analytics (`0` = let the core resolve it).
+     * Only the wearer's own [hrMaxOverride]: the core takes this value as a manual setting, and it already
+     * self-calibrates from workout peaks (`MaxHeartRate`: two days in 90, artefact bound, age decay). An
+     * all-time [hrMaxAuto] forwarded here pinned a stale peak and scored ordinary days at Effort 0 (R5-11).
      */
-    val effectiveHrMaxForCore: Int
-        get() = when {
-            hrMaxOverride > 0 -> hrMaxOverride
-            observedPeakHrBpm > Zones.hrMaxTanaka(age) -> hrMaxAuto
-            else -> 0
-        }
+    val effectiveHrMaxForCore: Int get() = hrMaxOverride
+
+    /** True until the wearer sets a max-HR override, or restores a backup holding one, even if later cleared to 0. */
+    val hrMaxNeverManual: Boolean get() = !prefs.contains(KEY_HRMAX)
 
     /**
      * Five personalized inclusive zone starts in BPM, or null for the conventional %HRmax zones.

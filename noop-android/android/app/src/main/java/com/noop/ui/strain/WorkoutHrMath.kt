@@ -87,14 +87,8 @@ object GooseWorkoutHrMath {
     ): ZoneModel {
         val safeFallbackMax = fallbackMaxHr.coerceIn(130, 220).toDouble()
         if (effort != null) {
-            val isExplicitOverride = effort.hrMaxSource.equals("override", ignoreCase = true) ||
-                effort.hrMaxSource.equals("manual", ignoreCase = true) ||
-                effort.hrMaxSource.equals("caller", ignoreCase = true)
-            val hrMax = if (isExplicitOverride) {
-                effort.hrMax.takeIf { it.isFinite() && it > 0.0 } ?: safeFallbackMax
-            } else {
-                safeFallbackMax
-            }
+            // The core's resolved HRmax, the yardstick its zone minutes were counted against (R5-11).
+            val hrMax = effort.hrMax.takeIf { it.isFinite() && it > 0.0 } ?: safeFallbackMax
             val rhr = effort.restingHR.takeIf { it.isFinite() && it > 0.0 && it < hrMax }
             val scheme = EffortScore.ZoneScheme.entries.firstOrNull {
                 it.raw.equals(effort.zoneScheme, ignoreCase = true)

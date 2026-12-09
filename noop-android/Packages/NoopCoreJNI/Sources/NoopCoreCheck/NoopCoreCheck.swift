@@ -7200,6 +7200,7 @@ struct NoopCoreCheckMain {
             ("Today's Effort: timing of effortAsShown over a full day of 1 Hz heart rate", testTodayEffortTiming),
             ("BIO-2: diagnostic nightly HRV helper & rc-h16 Malik-mean sessionAvgHRV parity", testNightlyHrvSub20JitterGateAndMean),
             ("BIO-3: -8 h westward timezone jump preserves 21-day historical night keys", testDailyAnalysisWestwardTzJump21DayPersistence),
+            ("R5-11: a forwarded workout peak in hrmax_effective heals on upgrade, once, and only when never manual", testR511HrmaxJournalHeal),
         ]
 
         var passed = 0
@@ -7219,6 +7220,79 @@ struct NoopCoreCheckMain {
             exit(1)
         }
     }
+}
+
+/// Three days of brisk walking (140 bpm bursts between 70 bpm) under a max-HR journal a v0.2.0 install wrote from a
+/// forwarded 205 bpm workout peak, then the upgrade pass. Synthetic streams only.
+@MainActor
+private func testR511HrmaxJournalHeal() async throws {
+    let nowTs = Int(Date().timeIntervalSince1970)
+    let offset = noonAnchoredFixedOffsetSec(for: nowTs)
+    HostTimeZone.configure(tzId: nil, tzOffsetSec: offset, transitions: nil)
+    defer { HostTimeZone.reset() }
+    let midnight = nowTs - ((nowTs + offset) % 86_400 + 86_400) % 86_400
+    let days = (0...2).map { HostTimeZone.dayKey(forEpoch: midnight - $0 * 86_400) }   // D-0, D-1, D-2
+    let deviceId = "my-whoop", computedId = "my-whoop-noop"
+    let key = DailyAnalysis.hrmaxEffectiveKey
+
+    func seeded() async throws -> WhoopStore {
+        let store = try await WhoopStore.inMemory()
+        var hr: [HRSample] = []
+        for k in 0...2 {
+            let walk = midnight - k * 86_400 + 8 * 3600
+            hr += (0..<7200).map { HRSample(ts: walk + $0, bpm: ($0 / 240) % 2 == 0 ? 140 : 70) }
+        }
+        _ = try await store.insert(Streams(hr: hr), deviceId: deviceId, clock: .strapClockRaw)
+        // v0.2.0: the app forwarded the peak as the setting, so the core journaled and scored with it.
+        let poisoned = CoreAnalysis.Profile(age: 31, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 205)
+        _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: poisoned, settings: .standard, days: 3)
+        return store
+    }
+    func effort(_ store: WhoopStore, _ day: String) async throws -> Double? {
+        try await store.dailyMetrics(deviceId: computedId, from: day, to: day).first?.strain
+    }
+    func journal(_ store: WhoopStore) async throws -> [Int] {
+        try await store.metricSeries(deviceId: computedId, key: key, from: "0000-01-01", to: "9999-12-31")
+            .map { Int($0.value.rounded()) }
+    }
+    let upgraded = CoreAnalysis.Profile(age: 31, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 0)
+
+    // 1. The poisoned install: every day scores 0.0 and the journal holds the peak.
+    let store = try await seeded()
+    for day in days { try expectEqual(try await effort(store, day), 0.0, "R5-11 poisoned \(day) scores Effort 0.0") }
+    let poisonedJournal = try await journal(store)
+    try expect(poisonedJournal.contains(205), "R5-11 poisoned journal holds the forwarded peak")
+
+    // 2. Upgrade: a backstop tick with an unchanged raw watermark still runs the heal and re-scores every day.
+    var backstop = CoreAnalysis.Settings.standard
+    backstop.backstop = true
+    backstop.hrMaxNeverManual = true
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: upgraded, settings: backstop, days: 3)
+    for day in days {
+        let value = try await effort(store, day) ?? 0
+        try expect(value > 0, "R5-11 healed \(day) scores Effort > 0")
+    }
+    let healed = try await journal(store)
+    try expect(!healed.isEmpty && healed.allSatisfy { $0 == 0 }, "R5-11 every journal entry is healed to 0: \(healed)")
+
+    // 3. The next backstop tick has nothing to heal and nothing new: no loop, no re-score.
+    let fingerprints = try await store.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+    let rows = try await store.dailyMetrics(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: upgraded, settings: backstop, days: 3)
+    try expectEqual(try await store.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31"),
+                    fingerprints, "R5-11 second backstop re-scores no day")
+    try expectEqual(try await store.dailyMetrics(deviceId: computedId, from: "0000-01-01", to: "9999-12-31"), rows,
+                    "R5-11 second backstop leaves every row")
+    try expectEqual(try await journal(store), healed, "R5-11 second backstop writes no journal entry")
+
+    // 4. Control: a wearer who once set a max HR keeps their journal; the past day stays scored with it.
+    let control = try await seeded()
+    var manual = CoreAnalysis.Settings.standard
+    manual.hrMaxNeverManual = false
+    _ = await CoreAnalysis.run(store: control, deviceId: deviceId, profile: upgraded, settings: manual, days: 3)
+    try expectEqual(try await effort(control, days[2]), 0.0, "R5-11 control D-2 stays scored with its setting")
+    let controlJournal = try await journal(control)
+    try expect(controlJournal.contains(205), "R5-11 control journal keeps the 205 entry")
 }
 
 /// Noon today: after every demo night has ended, so a check seeds the same days at any hour.

@@ -1106,13 +1106,14 @@ public final class DailyAnalysis {
 
     /// Every day with raw heart rate scored again where its signature moved, the rest reused: for a choice that
     /// changes only some days, such as the strength share of Effort (#2438). Paced like any pass.
-    public func reanalyzeHistoryReusingUnchangedDays(allowDayReuse: Bool = true) async {
+    public func reanalyzeHistoryReusingUnchangedDays(allowDayReuse: Bool = true,
+                                                     triggerLabel: String = "strength-effort") async {
         guard let store = await repo.storeHandle() else { return }
         let earliestRawDay = ((try? await store.earliestHeartRateSampleTs()) ?? nil)
             .map { StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval($0))) }
         let days = AnalysisRecipe.rebuildDays(earliestRawDay: earliestRawDay, today: StoreReader.localDayKey(Date()))
         await analyzeRecent(maxDays: days, force: true, allowDayReuse: allowDayReuse, reason: .semanticChange,
-                            triggerLabel: "strength-effort")
+                            triggerLabel: triggerLabel)
     }
 
     private func runRebuildStep(_ step: AnalysisRecipe.RebuildStep, store: WhoopStore, from: Int) async throws {
@@ -2192,10 +2193,21 @@ public final class DailyAnalysis {
         // however long the install has run), because resolving the window's OLDEST day needs the entry in
         // force before it, which by definition predates the window.
         let profileHrmax = profile.hrMaxOverride
+        // R5-11: on an install whose wearer never set a max HR, a positive entry is a workout peak the app
+        // forwarded (v0.2.0), not a setting. Those days score as unset, so their signatures move and they re-derive;
+        // the zeros are stored only when the pass completes (below), every entry included, a future-dated one too.
+        let healHrmaxJournal = settings.hrMaxNeverManual && profileHrmax == 0
         var hrmaxJournal = ((try? await store.metricSeries(deviceId: computedId,
                                                            key: Self.hrmaxEffectiveKey,
-                                                           from: "0000-01-01", to: newestScanDay)) ?? [])
+                                                           from: "0000-01-01",
+                                                           to: healHrmaxJournal ? "9999-12-31" : newestScanDay)) ?? [])
             .map { (day: $0.day, value: Int($0.value.rounded())) }
+        var healedHrmaxToWrite: [MetricPoint] = []
+        if healHrmaxJournal {
+            healedHrmaxToWrite = hrmaxJournal.filter { $0.value > 0 }
+                .map { MetricPoint(day: $0.day, key: Self.hrmaxEffectiveKey, value: 0) }
+            hrmaxJournal = hrmaxJournal.filter { $0.day <= newestScanDay }.map { (day: $0.day, value: 0) }
+        }
         // Seed once, at the OLDEST day this pass walks, with the value the install already has. Every day
         // then resolves to it, the signature stays byte-identical to the pass-global form it replaces, and
         // the changeover costs no re-derivation — unlike the weight fix, which had to pay for one.
@@ -5134,6 +5146,9 @@ public final class DailyAnalysis {
         // early guard-return), so an interrupted/failed run can't advance the watermark past unscored data.
         if !wmKey.isEmpty, scanFingerprints.count == scanned.count {
             host.store(wmKey, forKey: Self.analyzeWatermarkKey)
+        }
+        if !healedHrmaxToWrite.isEmpty, scanFingerprints.count == scanned.count {
+            _ = try? await store.upsertMetricSeries(healedHrmaxToWrite, deviceId: computedId)
         }
         markPostLoopPhase("tail")
         host.diagnostic(AnalysisPhaseTally.logLine(scope: "postLoop", postLoopPhases), domain: nil)

@@ -1381,7 +1381,7 @@ ebb79d760b567865c5883ecbb4be8b52236731b0  Packages/NoopCoreJNI/Sources/NoopCore/
 dc94704045fc1a9023c281e53df0411e149ef282  Packages/NoopCoreJNI/Sources/NoopCore/CombineShim.swift
 be39215faf80617949440deedf4de752ee29f41c  Packages/NoopCoreJNI/Sources/NoopCore/CoreActivity.swift
 445beaa3979a197d7410b762ea6c0075edc394ca  Packages/NoopCoreJNI/Sources/NoopCore/CoreAgeLess.swift
-71a7c1a55336b88a89e3e1dc82a187a1f23ab039  Packages/NoopCoreJNI/Sources/NoopCore/CoreAnalysis.swift
+e127d44cbed709acec811ec016906d9d1cde78bb  Packages/NoopCoreJNI/Sources/NoopCore/CoreAnalysis.swift
 c73c07f0dcc341bc008182e69b4c3368ea2565e9  Packages/NoopCoreJNI/Sources/NoopCore/CoreBackup.swift
 7c38eed8c9673f7fee04ac6004fde7953b03a0bb  Packages/NoopCoreJNI/Sources/NoopCore/CoreBody.swift
 a8019537191a958b5fa8055c29057b3c903f0cf1  Packages/NoopCoreJNI/Sources/NoopCore/CoreCall.swift
@@ -2268,7 +2268,7 @@ b68d6f899c3d796dbae286b1ae2e80111fc24c39  Packages/StrandAnalytics/Tests/StrandA
 d679b47da0d30eaa4557ee10878073e416758fd8  Packages/StrandCore/Package.swift
 219a924fccc4ee107d3fcf7703c9048350a48b57  Packages/StrandCore/Sources/StrandCore/ActivitySuggestions.swift
 a7f7f7bfa1a92f3092a987047299935ba37164b3  Packages/StrandCore/Sources/StrandCore/AnalysisDataServices.swift
-51a8a9ffb696c37015db446391382b9d929b28da  Packages/StrandCore/Sources/StrandCore/AnalysisHost.swift
+9b4c7c034cc703a491223a15cb4067f848e03654  Packages/StrandCore/Sources/StrandCore/AnalysisHost.swift
 4dc67a776775234c977b4bb2c8ffecf1041932b8  Packages/StrandCore/Sources/StrandCore/AnalysisProgress.swift
 83a07b22fd66e018c8cb8227bd626b31349120eb  Packages/StrandCore/Sources/StrandCore/AnalysisRecipe.swift
 1d7726fc9473ddc58c6825b12cf793b21f8e9bfe  Packages/StrandCore/Sources/StrandCore/Backfiller.swift
@@ -2281,7 +2281,7 @@ ac20dcad30c7952a92ffaa326a572f25678585f7  Packages/StrandCore/Sources/StrandCore
 5d9b954db4bbce84c068c0c1342c4e3e02369311  Packages/StrandCore/Sources/StrandCore/DailyAnalysis+Healthspan.swift
 ac73ff657daf3dd1d5e4fa8ac7269fe293ed5f0e  Packages/StrandCore/Sources/StrandCore/DailyAnalysis+MaxHRPeak.swift
 564e64d254307b51df5abfc179cd0ac2bd0ad8cc  Packages/StrandCore/Sources/StrandCore/DailyAnalysis+RhythmAge.swift
-0516cc32c52b1de90680cdb3a394e54d16da403e  Packages/StrandCore/Sources/StrandCore/DailyAnalysis.swift
+fd8a0b45aa9ee0296b75068f2c831ee288c23020  Packages/StrandCore/Sources/StrandCore/DailyAnalysis.swift
 f1f2417a5e803e88a7ee34940cf06b2c5524f4c0  Packages/StrandCore/Sources/StrandCore/DayCycleIntelligenceIntegration.swift
 fa076cb61d1a313fc05db4fde09781f730eec30e  Packages/StrandCore/Sources/StrandCore/EditedSleepHeal.swift
 f19141b6f260bdec8de95d9eb4839fcc6a692273  Packages/StrandCore/Sources/StrandCore/EnergyCorrections.swift
@@ -3180,7 +3180,7 @@ d5cec0c4649e53aeb54558fa995d94815ee11d91  StrandTests/LongTermGoalReaderTests.sw
 33d519d9da945ab391484f909548fb3fd041ed27  StrandTests/PeriodGoalTests.swift
 30341aa1b78066ce97ef7145683a4de793e6d304  android/.gitignore
 207db5537c9f8845c092b829a7ae0bae82b18743  android/README.md
-64bafac0f7e6d57ce5f069a12fbb3c326306532a  android/app/build.gradle.kts
+6ff4ae08563467c1008b91690ec6a06ca10e5c3f  android/app/build.gradle.kts
 66eb972e32d6bceba204dcb697adbff05762ef1d  android/app/gradle.lockfile
 451d72a12331c40e7cd9e73846f6ed95f15c8083  android/app/proguard-rules.pro
 f0185aa914612ec667cd8e82b8f42e3a2c55cef4  android/app/src/androidTest/java/com/noop/core/CoreDaoBridgeTest.kt
@@ -3598,7 +3598,7 @@ ac7fbf84ba61f1782c84adfdc1adcf63a9e67eff  android/app/src/main/java/com/noop/tes
 af13625688eb4c73728fbb83a823984d8a7de96b  android/app/src/main/java/com/noop/ui/ActiveDayCycle.kt
 8916e504ccfeb436b4749761aac44726a0464fa4  android/app/src/main/java/com/noop/ui/ActiveWorkoutClock.kt
 aed0f883569f7a8b4aeb61dce8ecfde1ee5beab9  android/app/src/main/java/com/noop/ui/ActiveWorkoutStore.kt
-57b3ede4eb215225aa63cd149be225723f11b511  android/app/src/main/java/com/noop/ui/AppChangelog.kt
+f9fc18f3a55529c0229fe0c2bdbb9373dbb1dd93  android/app/src/main/java/com/noop/ui/AppChangelog.kt
 9d90ca1796c2ae992b165db828e88490c5b8d500  android/app/src/main/java/com/noop/ui/AppLanguage.kt
 5613370c261def39bdecb2e32154fc9805080982  android/app/src/main/java/com/noop/ui/AppRoot.kt
 04221879d284c55b1432a7d786470ddc3b36ac93  android/app/src/main/java/com/noop/ui/AppViewModel.kt

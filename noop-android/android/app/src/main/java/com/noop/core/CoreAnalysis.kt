@@ -53,6 +53,7 @@ object CoreAnalysis {
         put("historyRescore", historyRescore)
         put("afterOffload", afterOffload)
         put("backstop", backstop)
+        put("hrMaxNeverManual", profile.hrMaxNeverManual)
         if (rawMutation) put("analysisCause", "rawMutation")
         put("hrvBaselineEpoch", NoopPrefs.of(context).getLong(Baselines.hrvBaselineEpochKey, 0L).toDouble())
         put("recoveryBaselineEpoch", NoopPrefs.of(context).getLong(Baselines.recoveryBaselineEpochKey, 0L).toDouble())

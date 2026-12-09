@@ -73,6 +73,8 @@ public enum CoreAnalysis {
         public var spo2CandidateDisplay = false
         /// Lab: rated strength sessions add to Effort (`StrengthEffort`); the extras key `effortStrengthBonus`.
         public var effortStrengthBonus = false
+        /// The wearer never set a max-HR override (`ProfileStore.hrMaxNeverManual`); the extras key `hrMaxNeverManual`.
+        public var hrMaxNeverManual = false
         /// One pass over every day with raw heart rate, unchanged days reused, as Apple runs when the strength
         /// switch flips (`reanalyzeHistoryReusingUnchangedDays`); the extras key `historyRescore`.
         public var historyRescore = false
@@ -121,7 +123,7 @@ public enum CoreAnalysis {
                              rhythmAge: rhythmAge, healthspan: healthspan,
                              hrvBaselineEpoch: hrvBaselineEpoch, recoveryBaselineEpoch: recoveryBaselineEpoch,
                              traces: [], effortStrengthBonus: effortStrengthBonus,
-                             sleepStagerMethod: sleepStagerMethod)
+                             sleepStagerMethod: sleepStagerMethod, hrMaxNeverManual: hrMaxNeverManual)
         }
     }
 
@@ -162,6 +164,7 @@ public enum CoreAnalysis {
         }
         if let v = bool("spo2CandidateDisplay") { settings.spo2CandidateDisplay = v }
         if let v = bool("effortStrengthBonus") { settings.effortStrengthBonus = v }
+        if let v = bool("hrMaxNeverManual") { settings.hrMaxNeverManual = v }
         if let v = bool("historyRescore") { settings.historyRescore = v }
         if let v = bool("afterOffload") { settings.afterOffload = v }
         if let v = bool("backstop") { settings.backstop = v }
@@ -272,6 +275,7 @@ public enum CoreAnalysis {
         let dismissedWorkoutSpans: [String]
         let hrvBaselineEpoch: Double
         let recoveryBaselineEpoch: Double
+        let hrMaxNeverManual: Bool
 
         init(store: WhoopStore, deviceId: String, registeredWhoopIds: [String],
              profile: Profile, settings: Settings) {
@@ -297,6 +301,7 @@ public enum CoreAnalysis {
             self.dismissedWorkoutSpans = settings.dismissedWorkoutSpans
             self.hrvBaselineEpoch = settings.hrvBaselineEpoch
             self.recoveryBaselineEpoch = settings.recoveryBaselineEpoch
+            self.hrMaxNeverManual = settings.hrMaxNeverManual
         }
     }
 
@@ -440,7 +445,19 @@ public enum CoreAnalysis {
             entry.inUse = false
             Background.passRunning(false)
         }
-        if effectiveSettings.historyRescore {
+        // R5-11: v0.2.0 journaled a forwarded workout peak as this install's max-HR setting. While any entry still
+        // holds one, every pass (a backstop or unchanged-watermark offload included) is the history pass that
+        // re-scores those days; the pass zeroes the entries only once it completes, so a killed heal retries.
+        var needsHrMaxJournalHeal = false
+        if effectiveSettings.hrMaxNeverManual && profile.hrMaxOverride == 0 {
+            let journal = (try? await store.metricSeries(deviceId: deviceId + "-noop", key: DailyAnalysis.hrmaxEffectiveKey,
+                                                         from: "0000-01-01", to: "9999-12-31")) ?? []
+            needsHrMaxJournalHeal = journal.contains { Int($0.value.rounded()) > 0 }
+        }
+        if needsHrMaxJournalHeal {
+            await engine.reanalyzeHistoryReusingUnchangedDays(allowDayReuse: effectiveSettings.permitsReuse,
+                                                              triggerLabel: "hrmax-journal-heal")
+        } else if effectiveSettings.historyRescore {
             await engine.reanalyzeHistoryReusingUnchangedDays(allowDayReuse: effectiveSettings.permitsReuse)
         } else if effectiveSettings.afterOffload {
             // Apple's post-offload pass, argument for argument: deriving all 21 days again after every sync

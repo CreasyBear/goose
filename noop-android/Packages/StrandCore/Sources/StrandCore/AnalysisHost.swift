@@ -34,12 +34,15 @@ public struct AnalysisSettings: Equatable, Sendable {
     public var traces: Set<TestDomain>
     /// Lab: rated strength sessions add to Effort beyond their heart rate (`StrengthEffort`, #2438).
     public var effortStrengthBonus: Bool
+    /// The wearer never set a max-HR override, so every positive `hrmax_effective` entry was forwarded by the app
+    /// rather than chosen, and the pass scores those days as unset (R5-11). Apple never sets it.
+    public var hrMaxNeverManual: Bool
 
     public init(spo2CandidateDisplay: Bool, sleepStagerV2: Bool,
                 motionAwareWake: Bool, deepHrvWindow: Bool, dayCycleMode: DayCycleMode, rhythmAge: Bool,
                 healthspan: Bool, hrvBaselineEpoch: Double, recoveryBaselineEpoch: Double,
                 traces: Set<TestDomain>, effortStrengthBonus: Bool = false,
-                sleepStagerMethod: SleepStager.Method? = nil) {
+                sleepStagerMethod: SleepStager.Method? = nil, hrMaxNeverManual: Bool = false) {
         self.spo2CandidateDisplay = spo2CandidateDisplay
         self.sleepStagerMethod = sleepStagerMethod ?? (sleepStagerV2 ? .v2 : .v1)
         self.motionAwareWake = motionAwareWake
@@ -51,6 +54,7 @@ public struct AnalysisSettings: Equatable, Sendable {
         self.recoveryBaselineEpoch = recoveryBaselineEpoch
         self.traces = traces
         self.effortStrengthBonus = effortStrengthBonus
+        self.hrMaxNeverManual = hrMaxNeverManual
     }
 
     /// Whether the pass builds the trace lines of `domain`.

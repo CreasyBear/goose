@@ -445,7 +445,7 @@ class GooseZeroConfigSettingsTest {
         val profile = ProfileStore.from(c)
         profile.setAge(35) // Tanaka = 184
 
-        // Fresh install: no override, no observed peak above Tanaka -> effectiveHrMaxForCore == 0
+        // Fresh install: no override -> effectiveHrMaxForCore == 0
         assertEquals(0, profile.effectiveHrMaxForCore)
 
         // Short spike (<60s) must be ignored; sustained workout (>=60s) elevates observedPeakHrBpm & Core HRmax
@@ -457,14 +457,15 @@ class GooseZeroConfigSettingsTest {
         assertEquals(197, profile.recordObservedPeakHrFromWorkouts(workouts))
         assertEquals(197, profile.hrMaxAuto)
         assertEquals(197, profile.hrMax)
-        assertEquals(197, profile.effectiveHrMaxForCore)
+        // The core resolves its own measured level; only a manual setting is forwarded (R5-11).
+        assertEquals(0, profile.effectiveHrMaxForCore)
 
         // Explicit legacy/restored user override still takes precedence over auto-inferred peak
         profile.hrMaxOverride = 190
         assertEquals(190, profile.hrMax)
         assertEquals(190, profile.effectiveHrMaxForCore)
         profile.hrMaxOverride = 0
-        assertEquals(197, profile.effectiveHrMaxForCore)
+        assertEquals(0, profile.effectiveHrMaxForCore)
 
         // Habitual midsleep inference requires >= 7 valid nights; wraps cleanly across midnight
         val utc = ZoneOffset.UTC
@@ -511,6 +512,41 @@ class GooseZeroConfigSettingsTest {
             assertTrue("$rel must pass effectiveHrMaxForCore", src.contains("effectiveHrMaxForCore"))
         }
     }
+
+    @Test
+    fun r511_workoutPeakIsNotForwardedToTheCoreAsAManualHrMax() {
+        val profile = ProfileStore.from(ctx())
+        profile.setAge(31) // Gellish 185, the core's own yardstick without a setting
+        // One old imported workout with a 205 bpm peak (synthetic), the kind a restored history carries.
+        profile.recordObservedPeakHrFromWorkouts(listOf(
+            WorkoutRow(deviceId = "d", startTs = 0L, endTs = 3600L, sport = "run", source = "whoop", durationS = 3600.0, maxHr = 205),
+        ))
+        // Only the wearer's own setting goes to the core; the core resolves a measured level itself.
+        assertEquals(0, profile.effectiveHrMaxForCore)
+        assertTrue(profile.hrMaxNeverManual)
+        assertEquals(true, org.json.JSONObject(extras(profile)).getBoolean("hrMaxNeverManual"))
+        profile.hrMaxOverride = 200
+        assertEquals(200, profile.effectiveHrMaxForCore)
+        assertFalse(profile.hrMaxNeverManual)
+        assertEquals(false, org.json.JSONObject(extras(profile)).getBoolean("hrMaxNeverManual"))
+        // Cleared back to automatic: the journal may hold the wearer's own past values, so it stays.
+        profile.hrMaxOverride = 0
+        assertFalse(profile.hrMaxNeverManual)
+    }
+
+    @Test
+    fun r511_hrMaxNeverManualFollowsTheRestoredBackup() {
+        val c = ctx()
+        val profile = ProfileStore.from(c)
+        profile.applyBackup(mapOf("profile.age" to 31))
+        assertTrue(profile.hrMaxNeverManual)
+        profile.applyBackup(mapOf("profile.hrMax" to 0))
+        assertFalse(profile.hrMaxNeverManual)
+    }
+
+    private fun extras(profile: ProfileStore): String = com.noop.core.CoreAnalysis.extras(
+        ctx(), profile, dismissedSleep = emptyList(), dismissedWorkouts = emptyList(), spo2CandidateDisplay = false,
+    )
 
     @Test
     fun l1ToL3_hcWeightNotLockedOutWritebackSyncedAndStrapHubObservesNoopPrefs() {

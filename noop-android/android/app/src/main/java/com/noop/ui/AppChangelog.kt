@@ -22,7 +22,7 @@ object AppChangelog {
      * Bump this when you add a release below. The "What's New" sheet shows automatically when the
      * stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
      */
-    const val CURRENT_VERSION = "0.2.0"
+    const val CURRENT_VERSION = "0.2.1"
 
     data class Release(
         val version: String,
@@ -33,6 +33,16 @@ object AppChangelog {
 
     /** Newest first. */
     val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.1",
+            title = "goose 0.2.1",
+            date = "December 2026",
+            items = listOf(
+                "Daily Strain fixed on ordinary days. Stopped forwarding all-time workout peak heart rate as a manual max-HR override so the core engine's 50% HRR floor stays calibrated.",
+                "Automatic repair on upgrade or backup restore. Installs that never set a manual max HR heal any prior 0.0 Strain days in one pass on first launch while preserving explicit manual overrides.",
+                "Zone bands match the core. Strain and workout HR zone bands now use the same max HR the core engine resolved.",
+            ),
+        ),
         Release(
             version = "0.2.0",
             title = "goose 0.2.0",
