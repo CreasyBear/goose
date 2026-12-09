@@ -9,8 +9,9 @@ import WhoopProtocol
 
 extension StrainScorer {
 
-    /// Canonical recipe identifier for the #2438 continuous Effort curve.
-    public static let effortRecipeId = "effort.curve2438.v1"
+    /// Canonical recipe identifier for the #2438 continuous Effort curve. v2: v1's curve unchanged, plus readings
+    /// below 50 %HRR outside workouts at `effortOutsideWorkoutSubFloorWeight` on a day (v1 dropped them).
+    public static let effortRecipeId = "effort.curve2438.v2"
 
     /// Maximum adjacent timestamp gap (seconds) for a credited interval (120 s = 2 min).
     public static let maxSampleGapSeconds: Int = 120
@@ -99,6 +100,8 @@ extension StrainScorer {
         public let excludedUnknown: Int
         public let ungatedSamples: Int
         public let rejected: [String: Int]
+        /// Readings below 50 %HRR outside every workout span of a day. Since v2 they count at
+        /// `effortOutsideWorkoutSubFloorWeight` rather than not at all; the name stays for the wire.
         public let uncountedLowIntensity: Int
         public let creditedSeconds: Int
         public let coveredSeconds: Int
@@ -276,19 +279,6 @@ extension StrainScorer {
         }
 
         // 2. Sort deterministically by (ts, bpm) and group same-second duplicates.
-        let sorted = clipped.sorted { lhs, rhs in
-            lhs.ts == rhs.ts ? lhs.bpm < rhs.bpm : lhs.ts < rhs.ts
-        }
-
-        struct Candidate {
-            let ts: Int
-            let bpm: Int
-            let passes: Bool
-        }
-
-        var candidates: [Candidate] = []
-        candidates.reserveCapacity(sorted.count)
-
         var nonPositiveCount = 0
         var outOfRangeCount = 0
         var duplicateTsCount = 0
@@ -300,21 +290,10 @@ extension StrainScorer {
         var excludedUnknown = 0
         var ungatedSamples = 0
 
-        var idx = 0
-        while idx < sorted.count {
-            let ts = sorted[idx].ts
-            var end = idx + 1
-            var conflict = false
-            let firstBpm = sorted[idx].bpm
-            while end < sorted.count && sorted[end].ts == ts {
-                if sorted[end].bpm != firstBpm { conflict = true }
-                end += 1
-            }
-            let groupSize = end - idx
+        let candidates = effortCandidates(clipped, validity: validity, validityEvidence: validityEvidence) { v, groupSize in
             if groupSize > 1 {
                 duplicateTsCount += (groupSize - 1)
             }
-            let v = evaluateSampleValidity(bpm: firstBpm, evidence: validityEvidence?[ts], hasConflict: conflict)
             if v.nonPositive { nonPositiveCount += 1 }
             if v.outOfRange { outOfRangeCount += 1 }
             if v.qualityClear { qualityClearCount += 1 }
@@ -327,9 +306,6 @@ extension StrainScorer {
             } else if v.isUnknown {
                 excludedUnknown += 1
             }
-            let passes = (validity == .report) ? true : (!v.knownReject && !v.isUnknown)
-            candidates.append(Candidate(ts: ts, bpm: firstBpm, passes: passes))
-            idx = end
         }
 
         let rejectedMap: [String: Int] = [
@@ -505,15 +481,11 @@ extension StrainScorer {
         var uncountedLowIntensity = 0
         for i in 0..<m where candidates[i].passes {
             let x = pctHRR(Double(candidates[i].bpm), restingHR: restingHR, hrReserve: hrReserve)
-            if x < effortOutsideWorkoutFloor {
-                if let spans = activeSpans, !spans.contains(where: { $0.contains(candidates[i].ts) }) {
-                    uncountedLowIntensity += 1
-                    continue
-                }
-            }
+            let (weight, subFloor) = effortLoadWeight(pctHRR: x, ts: candidates[i].ts, spans: activeSpans)
+            if subFloor { uncountedLowIntensity += 1 }
             let durMin = Double(perSampleCreditedSec[i]) / 60.0
             if durMin > 0 {
-                load += effortWeight(pctHRR: x) * durMin
+                load += weight * durMin
             }
         }
         let safeStrength = strengthLoad.isFinite ? max(0.0, strengthLoad) : 0.0
@@ -551,5 +523,118 @@ extension StrainScorer {
             zoneSeconds: zoneSec,
             zoneMinutes: zoneMin
         )
+    }
+
+    /// One distinct second of a series as `score` reads it: its lowest bpm, and whether it passes `validity`.
+    struct EffortCandidate {
+        let ts: Int
+        let bpm: Int
+        let passes: Bool
+    }
+
+    /// `hr` sorted by (ts, bpm), one candidate per second; `observe` sees each second's validity and group size.
+    static func effortCandidates(
+        _ hr: [HRSample],
+        validity: Validity,
+        validityEvidence: [Int: HrValidityEvidence]?,
+        observe: (_ validity: (knownReject: Bool, isUnknown: Bool, isUngated: Bool,
+                               nonPositive: Bool, outOfRange: Bool, qualityClear: Bool,
+                               opticalOff: Bool, unknownWristCode: Bool, corruptEvidence: Bool),
+                  _ groupSize: Int) -> Void = { _, _ in }
+    ) -> [EffortCandidate] {
+        let sorted = hr.sorted { lhs, rhs in
+            lhs.ts == rhs.ts ? lhs.bpm < rhs.bpm : lhs.ts < rhs.ts
+        }
+        var candidates: [EffortCandidate] = []
+        candidates.reserveCapacity(sorted.count)
+        var idx = 0
+        while idx < sorted.count {
+            let ts = sorted[idx].ts
+            var end = idx + 1
+            var conflict = false
+            let firstBpm = sorted[idx].bpm
+            while end < sorted.count && sorted[end].ts == ts {
+                if sorted[end].bpm != firstBpm { conflict = true }
+                end += 1
+            }
+            let v = evaluateSampleValidity(bpm: firstBpm, evidence: validityEvidence?[ts], hasConflict: conflict)
+            observe(v, end - idx)
+            let passes = (validity == .report) ? true : (!v.knownReject && !v.isUnknown)
+            candidates.append(EffortCandidate(ts: ts, bpm: firstBpm, passes: passes))
+            idx = end
+        }
+        return candidates
+    }
+
+    /// `score(hr, window: start..<t, …).value ?? 0` for each `t` of `cuts` (ascending, each after `start`), in one
+    /// forward pass instead of one score per cut (D31).
+    ///
+    /// A prefix `[start, t)` holds the day's first `m` distinct seconds. Each of its readings but the last is credited
+    /// the gap to its successor, exactly as in the whole day, so their load is a running sum in `score`'s own order.
+    /// Only the last reading differs: the prefix credits it its preceding valid gap (else 1 s) clipped at `t`, where
+    /// the whole day credits the gap to a successor at or past `t`. Each cut adds that tail in O(1), so every point
+    /// equals the independent prefix score bit for bit (NoopCoreCheck `R5-14c` property).
+    public static func effortCurve(
+        _ hr: [HRSample],
+        start: Int,
+        cuts: [Int],
+        maxHR: Double? = nil,
+        restingHR: Double = defaultRestingHR,
+        lowIntensity: LowIntensity = .countedIn([]),
+        strengthLoad: Double = 0,
+        validity: Validity = .report,
+        validityEvidence: [Int: HrValidityEvidence]? = nil
+    ) -> [Double] {
+        let effMax = maxHR ?? Double(defaultMaxHR())
+        let validReserve = effMax.isFinite && restingHR.isFinite && effMax > 0 && restingHR > 0 && effMax > restingHR
+        guard validReserve, let last = cuts.last else { return cuts.map { _ in 0 } }
+        let hrReserve = effMax - restingHR
+        let spans: [Range<Int>]?
+        switch lowIntensity {
+        case .counted: spans = nil
+        case .countedIn(let all): spans = all.filter { $0.lowerBound < $0.upperBound }
+        }
+        let c = effortCandidates(hr.filter { $0.ts >= start && $0.ts < last },
+                                 validity: validity, validityEvidence: validityEvidence)
+        let safeStrength = strengthLoad.isFinite ? max(0.0, strengthLoad) : 0.0
+        func weight(_ i: Int) -> Double {
+            effortLoadWeight(pctHRR: pctHRR(Double(c[i].bpm), restingHR: restingHR, hrReserve: hrReserve),
+                             ts: c[i].ts, spans: spans).weight
+        }
+
+        // Over `c[0..<m-1]`: their load and credited seconds as `score` sums them.
+        var m = 0, load = 0.0, credited = 0, used = 0
+        var firstValid: Int? = nil, lastValid = 0
+        return cuts.map { t in
+            while m < c.count && c[m].ts < t {
+                if m > 0 {
+                    let i = m - 1, delta = c[m].ts - c[i].ts
+                    if c[i].passes && c[m].passes && delta > 0 && delta <= maxSampleGapSeconds {
+                        credited += delta
+                        load += weight(i) * (Double(delta) / 60.0)
+                    }
+                }
+                if c[m].passes {
+                    used += 1
+                    if firstValid == nil { firstValid = c[m].ts }
+                    lastValid = c[m].ts
+                }
+                m += 1
+            }
+            guard m > 0 else { return 0 }
+            let i = m - 1
+            var nominalTail = 1
+            if m >= 2 && c[i - 1].passes {
+                let prevGap = c[i].ts - c[i - 1].ts
+                if prevGap > 0 && prevGap <= maxSampleGapSeconds { nominalTail = prevGap }
+            }
+            let tail = c[i].passes ? max(0, min(t, c[i].ts + nominalTail) - c[i].ts) : 0
+            let span = firstValid.map { lastValid - $0 } ?? 0
+            let enough = used >= minReadings || (used >= minSparseReadings && span >= minSpanSeconds)
+            guard enough, credited + tail > 0 else { return 0 }
+            var total = load
+            if tail > 0 { total += weight(i) * (Double(tail) / 60.0) }
+            return effortValue(load: total + safeStrength)
+        }
     }
 }

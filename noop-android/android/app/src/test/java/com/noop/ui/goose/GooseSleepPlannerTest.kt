@@ -194,7 +194,7 @@ class GooseSleepPlannerTest {
         assertEquals(64.5, profile.weightKg, 1e-6)
         assertEquals(192, profile.hrMax)
         profile.hrMaxOverride = 0
-        assertEquals(profile.hrMaxAuto, profile.hrMax)
+        assertEquals(com.noop.core.CoreMath.hrMax(0, profile.age).bpm, profile.hrMax)
 
         NoopPrefs.setUnitSystem(context, UnitSystem.IMPERIAL)
         NoopPrefs.setDistanceUnitSystem(context, UnitSystem.METRIC)

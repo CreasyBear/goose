@@ -13,7 +13,7 @@ import org.json.JSONObject
 /** The stored profile passed to Swift for goal-energy reads; the core resolves formulas and energy. */
 internal fun JSONObject.withGoalProfile(profile: ProfileStore): JSONObject = put("energyProfile", JSONObject()
     .put("weightKg", profile.weightKg).put("heightCm", profile.heightCm)
-    .put("age", profile.age).put("maxHR", profile.hrMax))
+    .put("age", profile.age).put("maxHR", profile.refreshHrMax().bpm))
 
 /** The wearer's opt-ins and energy choices the goal reader needs, as `GoalTrackingStore.goalHostState` reads them on Apple. */
 internal fun JSONObject.withGoalHostSettings(context: Context): JSONObject =

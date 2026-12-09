@@ -1350,8 +1350,8 @@ class CoreParityTest {
     fun effortWrapperRetainsSpanAndInvalidReserveSemantics() {
         val samples = (0L until 600L).map { HrSample("synthetic", it, 108) }
         val spans = EffortScore.LowIntensity.CountedIn(listOf(120L until 300L))
-        assertEquals(2.6, StrainScorer.strain(samples, 180.0, 60.0, lowIntensity = spans)!!, 0.0)
-        assertEquals(2.6, StrainScorer.strain(samples, 180.0, 60.0, diag = {}, lowIntensity = spans)!!, 0.0)
+        assertEquals(4.27, StrainScorer.strain(samples, 180.0, 60.0, lowIntensity = spans)!!, 0.0)
+        assertEquals(4.27, StrainScorer.strain(samples, 180.0, 60.0, diag = {}, lowIntensity = spans)!!, 0.0)
         assertEquals(null, StrainScorer.strain(samples, Double.NaN, 60.0, strengthLoad = 10.0))
         assertEquals(null, StrainScorer.strain(samples, 180.0, Double.POSITIVE_INFINITY, strengthLoad = 10.0))
     }

@@ -454,9 +454,24 @@ public enum CoreAnalysis {
                                                          from: "0000-01-01", to: "9999-12-31")) ?? []
             needsHrMaxJournalHeal = journal.contains { Int($0.value.rounded()) > 0 }
         }
+        // R5-14c: an install whose computed days were scored under an older Effort recipe re-scores every day with raw
+        // heart rate once (each day's signature names its recipe, so a day already on it is reused). Imported rows are
+        // never written. A store with no older day (a fresh install) is only marked.
+        let recipeMarked = store.coreHostStateString(forKey: DailyAnalysis.strainRecipeKey) == StrainScorer.effortRecipeId
+        var recipeChecked = false, needsRecipeRescore = false
+        if !recipeMarked, let prints = try? await store.dayScanFingerprints(deviceId: deviceId + "-noop",
+                                                                            from: "0000-01-01", to: "9999-12-31") {
+            recipeChecked = true
+            needsRecipeRescore = prints.values.contains {
+                $0.semanticSignature?.contains("effortMethod=\(StrainScorer.effortRecipeId)|") != true
+            }
+        }
         if needsHrMaxJournalHeal {
             await engine.reanalyzeHistoryReusingUnchangedDays(allowDayReuse: effectiveSettings.permitsReuse,
                                                               triggerLabel: "hrmax-journal-heal")
+        } else if needsRecipeRescore {
+            await engine.reanalyzeHistoryReusingUnchangedDays(allowDayReuse: effectiveSettings.permitsReuse,
+                                                              triggerLabel: "strain-recipe")
         } else if effectiveSettings.historyRescore {
             await engine.reanalyzeHistoryReusingUnchangedDays(allowDayReuse: effectiveSettings.permitsReuse)
         } else if effectiveSettings.afterOffload {
@@ -478,6 +493,11 @@ public enum CoreAnalysis {
         }
         ShadowSession.recordWitness(host.witness, store: store, deviceId: deviceId)
         guard !["failed", "inputsUnavailable"].contains(host.witness.outcome) else { return (nil, false) }
+        // Marked only once the recipe pass committed (a pass that returned early or was cancelled retries), or when the
+        // store was read and held no older day; never on a cancelled pass.
+        if recipeChecked && !Task.isCancelled && (!needsRecipeRescore || host.witness.writeCommitted) {
+            store.setCoreHostState(StrainScorer.effortRecipeId, forKey: DailyAnalysis.strainRecipeKey)
+        }
         let today = StoreReader.localDayKey(Date())
         guard let row = try? await store.dailyMetrics(deviceId: deviceId + "-noop", from: today, to: today).first
         else { return (nil, host.witness.writeCommitted) }

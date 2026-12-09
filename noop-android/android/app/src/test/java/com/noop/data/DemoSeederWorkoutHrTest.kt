@@ -122,7 +122,7 @@ class DemoSeederWorkoutHrTest {
         ) ?: 0.0
         val dayScore = com.noop.analytics.StrainScorer.strain(
             hr, maxHR = 190.0, restingHR = 54.0, day = day.toString(),
-            lowIntensity = com.noop.analytics.EffortScore.LowIntensity.CountedIn(listOf(w.startTs..w.endTs)),
+            lowIntensity = com.noop.analytics.EffortScore.LowIntensity.CountedIn(listOf(w.startTs until w.endTs)),
         ) ?: 0.0
         assertTrue("day $dayScore under workout $workout", dayScore >= workout)
     }

@@ -28,10 +28,10 @@ class EffortDayCalibrationTest {
     @Test
     fun `the line is exactly this`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=195 src=override tanaka=187 peak=178 rhr=52 sustained=171 span=4",
+            "effort calib day=2026-09-25 hrmax=195 src=override formula=187 peak=178 rhr=52 sustained=171 span=4",
             StrainScorer.dayCalibrationLine(
                 day = "2026-09-25", hrmax = 195.0, hrmaxSource = "override",
-                tanaka = 187.0, observedPeak = 178.0, restingHR = 52.0,
+                formula = 187.0, observedPeak = 178.0, restingHR = 52.0,
             ) + StrainScorer.sustainedPeakField(171.0) + StrainScorer.sustainedPeakSpanField(4L),
         )
     }
@@ -44,10 +44,10 @@ class EffortDayCalibrationTest {
     @Test
     fun `missing values render as nil not zero`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=nil src=default tanaka=nil peak=nil rhr=60 sustained=nil span=nil",
+            "effort calib day=2026-09-25 hrmax=nil src=default formula=nil peak=nil rhr=60 sustained=nil span=nil",
             StrainScorer.dayCalibrationLine(
                 day = "2026-09-25", hrmax = null, hrmaxSource = "default",
-                tanaka = null, observedPeak = null, restingHR = 60.0,
+                formula = null, observedPeak = null, restingHR = 60.0,
             ) + StrainScorer.sustainedPeakField(null) + StrainScorer.sustainedPeakSpanField(null),
         )
     }
@@ -71,9 +71,9 @@ class EffortDayCalibrationTest {
      * day scored 8 bpm higher than the formula would have.
      */
     @Test
-    fun `an override is named as one and still prints tanaka`() {
+    fun `an override is named as one and still prints the formula`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=195 src=override tanaka=187 peak=178 rhr=60 sustained=178 span=4",
+            "effort calib day=2026-09-25 hrmax=195 src=override formula=187 peak=178 rhr=60 sustained=178 span=4",
             calibLine(age = 30.0, maxHROverride = 195.0, peakBpm = 178),
         )
     }
@@ -85,7 +85,7 @@ class EffortDayCalibrationTest {
     @Test
     fun `no override is named tanaka and agrees with it`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=187 src=tanaka tanaka=187 peak=178 rhr=60 sustained=178 span=4",
+            "effort calib day=2026-09-25 hrmax=187 src=tanaka formula=187 peak=178 rhr=60 sustained=178 span=4",
             calibLine(age = 30.0, maxHROverride = null, peakBpm = 178),
         )
     }
@@ -102,7 +102,7 @@ class EffortDayCalibrationTest {
     @Test
     fun `an ageless profile reports the substituted default`() {
         assertEquals(
-            "effort calib day=2026-09-25 hrmax=190 src=default tanaka=nil peak=178 rhr=60 sustained=178 span=4",
+            "effort calib day=2026-09-25 hrmax=190 src=default formula=nil peak=178 rhr=60 sustained=178 span=4",
             calibLine(age = 0.0, maxHROverride = null, peakBpm = 178),
         )
     }

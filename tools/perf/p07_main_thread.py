@@ -2,7 +2,7 @@
 """W6.2 P07 — Token-aware Kotlin main-thread & composition blocking-sink static guard.
 
 Scans production Kotlin sources (MainActivity, AppViewModel, WhoopRepository,
-NoopApplication, AutomationsScreen, and com/noop/ui/goose/**) to detect reachable
+NoopApplication, AutomationsScreen, and com/noop/ui/{goose,strain,twin,device}/**) to detect reachable
 blocking DB/JNI sinks on Main/composition paths without an explicit worker
 dispatcher boundary.
 
@@ -41,6 +41,8 @@ BLOCKING_SINKS: Dict[Tuple[str, str], str] = {
     ("CoreMath", "strain"): "JNI_CPU",
     ("CoreMath", "boutCalories"): "JNI_CPU",
     ("CoreMath", "readiness"): "JNI_CPU",
+    ("CoreMath", "hrMax"): "JNI_DB",
+    ("ProfileStore", "refreshHrMax"): "JNI_DB",
     ("CoreDb", "queryBlocking"): "JNI_DB",
     ("CoreDb", "queryPositionalBlocking"): "JNI_DB",
     ("CoreDb", "execPositionalBlocking"): "JNI_DB",
@@ -62,6 +64,10 @@ BLOCKING_SINKS: Dict[Tuple[str, str], str] = {
 }
 
 CANONICAL_OWNERS: Set[str] = {owner for owner, _ in BLOCKING_SINKS}
+
+# Sinks called on an instance (`profile.refreshHrMax()`), matched by `.name(` on any receiver: the receiver's type is
+# not resolved, so a same-named method on another type would also be flagged.
+INSTANCE_SINK_OWNERS: Dict[str, str] = {"refreshHrMax": "ProfileStore"}
 
 # Known worker-dispatcher expressions inside withContext(...) / launch(...) / flowOn(...)
 WORKER_DISPATCHER_RE = re.compile(
@@ -302,6 +308,33 @@ def _find_blocking_calls_in_tokens(
                 continue
 
         # 4. Direct or aliased blocking sink call: Owner.method(
+        if (
+            not worker_ctx
+            and tok.kind == "IDENT"
+            and tok.value in INSTANCE_SINK_OWNERS
+            and i > start
+            and tokens[i - 1].kind == "SYMBOL"
+            and tokens[i - 1].value == "."
+            and i + 1 < end
+            and tokens[i + 1].kind == "SYMBOL"
+            and tokens[i + 1].value == "("
+        ):
+            # Pattern D: instance sink `x.refreshHrMax(`
+            key = (INSTANCE_SINK_OWNERS[tok.value], tok.value)
+            sink = f"{key[0]}.{key[1]}"
+            violations.append(
+                kl.Violation(
+                    file=file_label,
+                    line=tok.line,
+                    code="MAIN_THREAD_BLOCKING_SINK",
+                    sink=sink,
+                    context=context_label,
+                    message=(
+                        f"Reachable blocking {BLOCKING_SINKS[key]} sink {sink} on main/composition "
+                        f"context ({context_label}) without worker dispatcher"
+                    ),
+                )
+            )
         if not worker_ctx and tok.kind == "IDENT":
             # Pattern A: Owner.method(
             if (
@@ -416,6 +449,50 @@ def find_unsafe_suspend_helpers(
     return unsafe_names, helper_violations
 
 
+def _worker_only_helpers(
+    unit: kl.LexedKotlin,
+    owner_aliases: Dict[str, str],
+    method_aliases: Dict[str, Tuple[str, str]],
+    helpers: Set[str],
+    file_label: str,
+    *,
+    blocking_named_only: bool = False,
+) -> Set[str]:
+    """Non-composable helpers holding a blocking sink that are checked at their call sites instead of where declared:
+    private ones, and any non-suspend `fun xBlocking(` (only those when `blocking_named_only`)."""
+    names: Set[str] = set()
+    for fn in unit.functions:
+        blocking_named = fn.name.endswith("Blocking") and not fn.is_suspend
+        worker_only = blocking_named if blocking_named_only else (fn.is_private or blocking_named)
+        if worker_only and not fn.is_composable and fn.name not in ("onCreate", "onResume", "onStart"):
+            probe: List[kl.Violation] = []
+            _find_blocking_calls_in_tokens(
+                unit.tokens,
+                fn.body_start,
+                fn.body_end,
+                owner_aliases,
+                method_aliases,
+                helpers,
+                worker_ctx=False,
+                context_label=f"private fun {fn.name}",
+                file_label=file_label,
+                violations=probe,
+            )
+            if probe:
+                names.add(fn.name)
+    return names
+
+
+def blocking_named_helpers(units: Sequence[kl.LexedKotlin], unsafe_helpers: Optional[Set[str]] = None) -> Set[str]:
+    """Every non-suspend `fun xBlocking(` holding a blocking sink across `units`, for checking callers in other files."""
+    names: Set[str] = set()
+    for unit in units:
+        owner_aliases, method_aliases = parse_imports(unit)
+        names |= _worker_only_helpers(unit, owner_aliases, method_aliases, set(unsafe_helpers or set()),
+                                      unit.file_label, blocking_named_only=True)
+    return names
+
+
 def analyze_kotlin_source(
     src: str,
     file_label: str,
@@ -436,30 +513,15 @@ def analyze_kotlin_source(
     # First pass: detect private non-composable helpers that contain blocking sinks.
     # They are checked at their call sites so private helpers invoked only inside
     # withContext(Dispatchers.IO) do not false-positive while Main callers fail.
-    private_helper_names: Set[str] = set()
-    for fn in funcs:
-        if fn.is_private and not fn.is_composable and fn.name not in ("onCreate", "onResume", "onStart"):
-            probe: List[kl.Violation] = []
-            _find_blocking_calls_in_tokens(
-                tokens,
-                fn.body_start,
-                fn.body_end,
-                owner_aliases,
-                method_aliases,
-                helpers,
-                worker_ctx=False,
-                context_label=f"private fun {fn.name}",
-                file_label=file_label,
-                violations=probe,
-            )
-            if probe:
-                private_helper_names.add(fn.name)
+    # A plain `fun xBlocking(` declares the same worker-only contract by name (it stays non-private for tests); the
+    # scan also collects those across files (`blocking_named_helpers`), so a caller in another file is checked too.
+    private_helper_names = _worker_only_helpers(unit, owner_aliases, method_aliases, helpers, file_label)
     helpers |= private_helper_names
 
     func_ranges = [(fn.body_start, fn.body_end) for fn in funcs]
 
     for fn in funcs:
-        if fn.is_private and not fn.is_composable and fn.name in private_helper_names:
+        if not fn.is_composable and fn.name in private_helper_names:
             continue
         if assume_ui_file or fn.is_composable or fn.is_suspend or fn.name in ("onCreate", "onResume", "onStart"):
             _find_blocking_calls_in_tokens(
@@ -682,7 +744,8 @@ def scan_p07_targets(
     repo_root: Path = REPO_ROOT,
     cache: Optional[kl.KotlinFileCache] = None,
 ) -> Dict[str, object]:
-    """Scan production repository, NoopApplication, ViewModel, MainActivity, AutomationsScreen, and Goose UI."""
+    """Scan production repository, NoopApplication, ViewModel, MainActivity, AutomationsScreen, and the Goose, Strain,
+    Twin and Device UI."""
     file_cache = cache if cache is not None else kl.KotlinFileCache()
 
     repo_file = kotlin_root / "data" / "WhoopRepository.kt"
@@ -700,24 +763,24 @@ def scan_p07_targets(
         kotlin_root / "ui" / "AppViewModel.kt",
         kotlin_root / "ui" / "AutomationsScreen.kt",
     ]
-    goose_dir = kotlin_root / "ui" / "goose"
-    if goose_dir.is_dir():
-        ui_targets.extend(sorted(goose_dir.glob("*.kt")))
+    for ui_dir in ("goose", "strain", "twin", "device"):
+        ui_targets.extend(sorted((kotlin_root / "ui" / ui_dir).rglob("*.kt")))
 
     all_violations: List[kl.Violation] = list(repo_violations)
     scanned_files: List[str] = [repo_rel]
 
-    for target in ui_targets:
-        if not target.is_file():
-            continue
-        rel = str(target.relative_to(repo_root))
+    ui_units = [(str(t.relative_to(repo_root)), t) for t in ui_targets if t.is_file()]
+    lexed_units = {rel: file_cache.get(t, rel) for rel, t in ui_units}
+    ui_helpers = set(unsafe_helpers) | blocking_named_helpers(list(lexed_units.values()), unsafe_helpers)
+
+    for rel, _ in ui_units:
         scanned_files.append(rel)
-        lexed = file_cache.get(target, rel)
+        lexed = lexed_units[rel]
         all_violations.extend(
             analyze_kotlin_source(
                 lexed.source,
                 rel,
-                unsafe_helpers=unsafe_helpers,
+                unsafe_helpers=ui_helpers,
                 assume_ui_file=True,
                 lexed=lexed,
             )

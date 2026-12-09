@@ -39,7 +39,8 @@ class R3StrainWorkoutZonesTest {
         val start = day.atTime(9, 0).atZone(zone).toEpochSecond()
         val end = day.atTime(18, 0).atZone(zone).toEpochSecond()
         val model = computeCumulativeStrainChronograph(
-            hrPoints = listOf(TimedDatum(start, 65.0), TimedDatum(end, 145.0)),
+            curve = listOf(start + 300L to 0.0, end to 53.33),
+            hrPoints = listOf(TimedDatum(start, 65.0), TimedDatum(end - 1L, 145.0)),
             dayWindow = EpochWindow(start, end),
             workouts = listOf(
                 WorkoutRow(
@@ -54,8 +55,6 @@ class R3StrainWorkoutZonesTest {
                     strain = 11.2,
                 ),
             ),
-            restingHr = 55.0,
-            maxHr = 190.0,
             target = StrainTargetBand(10.0, 14.0, "10.0–14.0"),
             authoritativeDayStrain0To21 = 11.2,
         )

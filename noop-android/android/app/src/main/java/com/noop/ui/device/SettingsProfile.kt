@@ -246,12 +246,22 @@ fun GooseProfileScreen(viewModel: AppViewModel, onBack: () -> Unit) {
     }
 }
 
-/** Sex, date of birth, height and weight. Heart rate maximum follows from the date of birth. */
+/** Sex, date of birth, height and weight. Heart rate maximum is the core's: a setting, measured in workouts, or the age formula. */
 @Composable
 internal fun ProfileSettings(profile: ProfileStore, unitSystem: UnitSystem, onPickDob: () -> Unit, onMutate: (() -> Unit) -> Unit) {
     val imperial = unitSystem == UnitSystem.IMPERIAL
     val dates = rememberGooseDateFormats()
-    GooseSection(title = "Body", trailingDoor = "Max heart rate ${profile.hrMax}") {
+    // The core's own HRmax and where it came from, the yardstick every Strain is scored against. Memory only; the
+    // collected flow recomposes this row when the off-main refresh lands.
+    ProfileStore.resolvedHrMax.collectAsStateWithLifecycle().value
+    val hrMax = profile.hrMaxResolved
+    val hrMaxFrom = when (hrMax.source) {
+        "override" -> "your setting"
+        "measured" -> "measured in workouts"
+        "gellish" -> "from your age"
+        else -> "default"
+    }
+    GooseSection(title = "Body", trailingDoor = "Max heart rate ${hrMax.bpm} · $hrMaxFrom") {
         Text("Sex", style = GooseType.RowTitle)
         GooseUnderlineTabs(items = PROFILE_SEX_OPTIONS, selected = profile.sex, onSelect = { tag -> if (tag != profile.sex) onMutate { profile.sex = tag } })
         GooseKeyValueRow(

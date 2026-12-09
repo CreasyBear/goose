@@ -476,7 +476,8 @@ private fun ActiveGooseTwinHero(
     val monoLeica1Bit by remember(context) {
         NoopPrefs.gooseTwinMono1BitFlow(context)
     }.collectAsStateWithLifecycle(initialValue = initialMono1Bit)
-    val z4Bpm = remember(context) {
+    val resolvedHrMax by ProfileStore.resolvedHrMax.collectAsStateWithLifecycle() // the core's HRmax, refreshed off main
+    val z4Bpm = remember(context, resolvedHrMax) {
         (ProfileStore.from(context).hrMax * 0.80).roundToInt().coerceIn(90, 220)
     }
     val activeWorkout by viewModel.activeWorkout.collectAsStateWithLifecycle()

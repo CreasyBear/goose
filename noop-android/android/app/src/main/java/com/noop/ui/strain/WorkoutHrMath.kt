@@ -10,6 +10,7 @@ import com.noop.ui.designsystem.*
 
 import com.noop.analytics.EffortScore
 import com.noop.analytics.HeartRateRecovery
+import com.noop.analytics.StrainScorer
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -85,7 +86,7 @@ object GooseWorkoutHrMath {
         fallbackMaxHr: Int,
         fallbackRestingHr: Double? = null,
     ): ZoneModel {
-        val safeFallbackMax = fallbackMaxHr.coerceIn(130, 220).toDouble()
+        val safeFallbackMax = anchor(fallbackMaxHr)
         if (effort != null) {
             // The core's resolved HRmax, the yardstick its zone minutes were counted against (R5-11).
             val hrMax = effort.hrMax.takeIf { it.isFinite() && it > 0.0 } ?: safeFallbackMax
@@ -151,11 +152,13 @@ object GooseWorkoutHrMath {
     /** Decision 15: a session with no heart rate at all is not counted in strain and says so. */
     fun hasHeartRate(avgHr: Int?, maxHr: Int?): Boolean = avgHr != null || maxHr != null
 
-    fun zoneBands(maxHr: Int): List<ZoneBand> =
-        zoneBands(ZoneModel(maxHr = maxHr.coerceIn(130, 220).toDouble()))
+    /** A screen's HRmax (`ProfileStore.hrMax`, the core's resolved one) used as is, so every surface's bands agree. */
+    private fun anchor(maxHr: Int): Double = (maxHr.takeIf { it > 0 } ?: StrainScorer.defaultMaxHR()).toDouble()
+
+    fun zoneBands(maxHr: Int): List<ZoneBand> = zoneBands(ZoneModel(maxHr = anchor(maxHr)))
 
     fun percentMaxHr(bpm: Double, maxHr: Int): Int {
-        val m = maxHr.coerceIn(130, 220).toDouble()
+        val m = anchor(maxHr)
         return ((bpm / m) * 100.0).roundToInt().coerceAtLeast(0)
     }
 
@@ -202,7 +205,7 @@ object GooseWorkoutHrMath {
 
     /** Returns 1..5 for bpm >= 50% HRmax, or null below Zone 1. */
     fun zoneForBpm(bpm: Double, maxHr: Int): Int? =
-        zoneForBpm(bpm, ZoneModel(maxHr = maxHr.coerceIn(130, 220).toDouble()))
+        zoneForBpm(bpm, ZoneModel(maxHr = anchor(maxHr)))
 
     /** Adaptive fine bucket width policy: 5s (<90m), 10s (<3h), 30s (>=3h). */
     fun bucketSecondsForDuration(durationS: Long): Long = when {

@@ -22,10 +22,12 @@ class EffortMethodThreadingTest {
 
     private val day = "2026-08-23"
 
-    /** A flat hour just UNDER Edwards' 50% HRR floor: it earns nothing there, and real credit under Banister. */
+    /** A flat hour just UNDER the 50% HRR floor: 0.30 of its weight on a day (v2), in full in a workout or under Banister. */
     private fun subThresholdHour(): List<HrSample> {
         val bpm = (60.0 + (190.0 - 60.0) * 0.45).roundToInt()
-        return (0 until 3600).map { HrSample(deviceId = "t", ts = it.toLong(), bpm = bpm) }
+        // Noon of `day` (UTC): the day's Effort reads only the day's own heart rate.
+        val noon = AnalyticsEngine.dayStartUtcSeconds(day) + 12 * 3600
+        return (0 until 3600).map { HrSample(deviceId = "t", ts = noon + it, bpm = bpm) }
     }
 
     private fun profile() = UserProfile(age = 30.0, sex = "male")
@@ -41,22 +43,22 @@ class EffortMethodThreadingTest {
 
     /**
      * The default must not move. Every caller that says nothing about a method still gets Edwards, and an
-     * hour below the floor still scores nothing — because that is what shipped, and this change is
-     * supposed to add a choice, not alter one.
+     * hour below the floor outside a workout scores the day's sub-floor share (`effort.curve2438.v2`; v1 scored 0).
      */
     @Test
-    fun theDefaultIsStillEdwardsAndStillScoresTheFlooredHourAtZero() {
+    fun theDefaultIsStillEdwardsAndScoresTheFlooredHourAtTheSubFloorWeight() {
         val implicit = AnalyticsEngine.analyzeDay(
             day = day, hr = subThresholdHour(), dayHr = subThresholdHour(),
             profile = profile(), maxHROverride = 190.0,
         ).strain
         assertEquals(score(StrainScorer.Method.EDWARDS) ?: -1.0, implicit ?: -2.0, 1e-12)
-        assertEquals(0.0, implicit ?: -1.0, 1e-9)
+        assertEquals(StrainScorer.strain(subThresholdHour(), maxHR = 190.0, restingHR = 60.0) ?: -1.0, implicit ?: -2.0, 0.0)
+        assertTrue("the floored hour is not a false zero, got $implicit", (implicit ?: 0.0) > 0.0)
     }
 
     /**
      * Unified #2438 curve: the legacy Banister toggle no longer switches day Effort away from the
-     * canonical curve (outside-workout 45% HRR stays 0.0; whole-workout `.Counted` scores > 0),
+     * canonical curve (outside-workout 45% HRR at the 0.30 sub-floor weight; whole-workout `.Counted` scores more),
      * while the legacy Banister TRIMP helper itself still scores 45% HRR > 40.0.
      */
     @Test
@@ -64,13 +66,13 @@ class EffortMethodThreadingTest {
         val hour = subThresholdHour()
         val unified = score(StrainScorer.Method.BANISTER)
         assertNotNull(unified)
-        assertEquals(0.0, unified!!, 1e-9)
+        assertEquals(score(StrainScorer.Method.EDWARDS)!!, unified!!, 0.0)
 
         val workoutCounted = StrainScorer.strain(
             hour, maxHR = 190.0, restingHR = 60.0, lowIntensity = EffortScore.LowIntensity.Counted,
         )
         assertNotNull(workoutCounted)
-        assertTrue("an hour at 45% HRR inside a workout counts under #2438, got $workoutCounted", workoutCounted!! > 0.0)
+        assertTrue("an hour at 45% HRR inside a workout counts in full, got $workoutCounted vs day $unified", workoutCounted!! > unified)
 
         val c = StrainScorer.banisterCoefficients(false)
         val banisterHelper = StrainScorer.trimpToStrain(

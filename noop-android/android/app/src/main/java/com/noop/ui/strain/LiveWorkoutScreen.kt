@@ -168,9 +168,8 @@ fun LiveWorkoutScreen(
         )
     }
 
-    val maxHr = remember {
-        runCatching { ProfileStore.from(context.applicationContext).hrMax }.getOrDefault(190)
-    }
+    val resolvedHrMax by ProfileStore.resolvedHrMax.collectAsStateWithLifecycle() // the core's HRmax, refreshed off main
+    val maxHr = remember(resolvedHrMax) { ProfileStore.from(context.applicationContext).hrMax }
     val distanceUnitSystem = rememberDistanceUnitSystem()
     val liveRestingHr = remember(recentDays) {
         recentDays.lastOrNull { d -> d.restingHr?.let { it in 30..120 } == true }?.restingHr?.toDouble()

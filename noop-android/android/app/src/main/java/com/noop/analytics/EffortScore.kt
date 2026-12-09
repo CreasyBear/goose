@@ -18,8 +18,14 @@ import kotlin.math.pow
  */
 object EffortScore {
 
-    const val EFFORT_RECIPE_ID: String = "effort.curve2438.v1"
+    /** v2: v1's curve unchanged, plus day readings below 50 %HRR outside workouts at [effortOutsideWorkoutSubFloorWeight]. */
+    const val EFFORT_RECIPE_ID: String = "effort.curve2438.v2"
     const val MAX_SAMPLE_GAP_SECONDS: Long = 120L
+
+    // FTO invariants (engineering guardrails, not legal advice), as in StrainScorer.swift: Karvonen %HRR with static
+    // weights and a static soft-capped log only, never re-tuned from the score's own path or learned online
+    // (US 10,182,726 claim 1); no workout-routine change generated from Strain and Recovery (US 11,602,279); no
+    // menstrual-cycle input to Strain (US 12,220,112).
 
     // Frozen #2438 Effort curve constants (must match StrainScorer.swift verbatim).
     const val effortCurveA: Double = 5.4591
@@ -30,10 +36,13 @@ object EffortScore {
     const val effortFloorWidth: Double = 3.0
     const val effortCapExponent: Double = 8.0
     const val effortOutsideWorkoutFloor: Double = 50.0
+    /** A day reading below [effortOutsideWorkoutFloor] outside every workout weighs this share (`effort.curve2438.v2`). */
+    const val effortOutsideWorkoutSubFloorWeight: Double = 0.30
     const val effortStrengthLoadPerRPEMinute: Double = 0.11
 
     sealed class LowIntensity {
         data object Counted : LowIntensity()
+        /** Each span is half-open `[start, end)` like Swift's `Range<Int>`: build it with `start until end`. */
         data class CountedIn(val spans: List<LongRange>) : LowIntensity()
     }
 
@@ -136,6 +145,23 @@ object EffortScore {
     fun strengthLoad(rpe: Double, minutes: Double): Double {
         if (!rpe.isFinite() || !minutes.isFinite() || rpe <= 0.0 || minutes <= 0.0) return 0.0
         return effortStrengthLoadPerRPEMinute * min(rpe, 10.0) * minutes
+    }
+
+    /** Twin of Swift `StrengthModality.classify(sport:) == .strengthLifting`: the only sport a rated session adds load for. */
+    fun isStrengthLifting(sport: String): Boolean {
+        val key = sport.lowercase().filter { it.isLetterOrDigit() }
+        if (listOf("isometric", "plank", "wall", "yoga", "pilates", "mobility", "stretch", "sail").any { it in key }) return false
+        return listOf("strength", "weightlift", "powerlift", "bodybuild", "lifting", "kraft").any { it in key }
+    }
+
+    /**
+     * A lifting session's Effort (0–100) with its explicit RPE's strength load added before the curve, or null when
+     * the sport is not lifting or the wearer gave no RPE in 1..10 (never imputed). [cardioEffort] is its heart-rate Effort.
+     */
+    fun effortWithStrength(cardioEffort: Double, sport: String, rpe: Int?, minutes: Double): Double? {
+        if (rpe == null || rpe !in 1..10 || !isStrengthLifting(sport)) return null
+        val load = strengthLoad(rpe.toDouble(), minutes)
+        return if (load > 0.0) effortValue(effortLoadForValue(cardioEffort) + load) else null
     }
 
     fun effortLoadForValue(value: Double): Double {
@@ -448,23 +474,22 @@ object EffortScore {
         }
 
         var load = 0.0
+        // Readings below the floor outside every workout: since v2 they count at the sub-floor weight, not 0.
         var uncountedLowIntensity = 0
         for (i in 0 until m) {
             if (!candidates[i].passes) continue
             val x = StrainScorer.pctHRR(candidates[i].bpm.toDouble(), restingHR, hrReserve)
-            if (x < effortOutsideWorkoutFloor) {
-                if (activeSpans != null) {
-                    val ts = candidates[i].ts
-                    val inWorkout = activeSpans.any { ts in it }
-                    if (!inWorkout) {
-                        uncountedLowIntensity++
-                        continue
-                    }
+            var weight = effortWeight(x)
+            if (x < effortOutsideWorkoutFloor && activeSpans != null) {
+                val ts = candidates[i].ts
+                if (activeSpans.none { ts in it }) {
+                    uncountedLowIntensity++
+                    weight *= effortOutsideWorkoutSubFloorWeight
                 }
             }
             val durMin = perSampleCreditedSec[i].toDouble() / 60.0
             if (durMin > 0.0) {
-                load += effortWeight(x) * durMin
+                load += weight * durMin
             }
         }
         val safeStrength = if (strengthLoad.isFinite()) max(0.0, strengthLoad) else 0.0

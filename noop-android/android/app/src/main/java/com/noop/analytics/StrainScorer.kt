@@ -534,13 +534,13 @@ object StrainScorer {
      */
     fun dayCalibrationLine(
         day: String, hrmax: Double?, hrmaxSource: String,
-        tanaka: Double?, observedPeak: Double?, restingHR: Double,
+        formula: Double?, observedPeak: Double?, restingHR: Double,
     ): String =
         // The formatters live on WorkoutDetector, where `effort bout` needed them first. Sharing them
         // rather than copying is what keeps a day line and a bout line in the same log rounding the same
         // way; a second copy would be free to drift, and these two lines are read side by side.
         "effort calib day=$day hrmax=${WorkoutDetector.round0(hrmax)}" +
-            " src=$hrmaxSource tanaka=${WorkoutDetector.round0(tanaka)}" +
+            " src=$hrmaxSource formula=${WorkoutDetector.round0(formula)}" +
             " peak=${WorkoutDetector.round0(observedPeak)} rhr=${WorkoutDetector.round0(restingHR)}"
 
     /**
@@ -682,7 +682,6 @@ object StrainScorer {
         maxHR: Double,
         maxHRProvided: Boolean,
         restingHR: Double,
-        method: Method,
         trimp: Double?,
         strain: Double?,
         zoneMinutes: List<Double>? = null,
@@ -690,7 +689,8 @@ object StrainScorer {
         "effort score day=$day hr=$hrSamples enough=$enough" +
             " hrMax=${round1(maxHR)}(${if (maxHRProvided) "provided" else "default"})" +
             " rhr=${round1(restingHR)} reserve=${round1(maxHR - restingHR)}" +
-            " method=${method.name.lowercase()}" +
+            // One method since #2438 step 1; the field keeps its position for the parsers.
+            " method=curve2438" +
             " trimp=${trimp?.let { round1(it) } ?: "n/a"} strain=${strain?.let { round1(it) } ?: "n/a"}" +
             // Per-zone minutes, appended last so every field before this one keeps its position and the
             // existing parsers are unaffected. Absent rather than zeroed when the reserve is invalid: a
@@ -714,17 +714,11 @@ object StrainScorer {
      * @param hr time-ordered [HrSample] list.
      * @param maxHR HRmax (bpm). Defaults to 220 − defaultAge when null.
      * @param restingHR resting HR (bpm) for the HRR denominator (default 60).
-     * @param method [Method.EDWARDS] (default) or [Method.BANISTER].
-     * @param sex "male"/"female" — selects the Banister coefficient (ignored by Edwards).
-     * @param denominator log-map D (default [strainDenominator]).
      */
     fun strain(
         hr: List<HrSample>,
         maxHR: Double? = null,
         restingHR: Double = defaultRestingHR,
-        method: Method = Method.EDWARDS,
-        sex: String = "male",
-        denominator: Double? = null,
         diag: ((String) -> Unit)? = null,
         day: String = "",
         lowIntensity: EffortScore.LowIntensity = EffortScore.LowIntensity.CountedIn(emptyList()),
@@ -763,7 +757,6 @@ object StrainScorer {
                     maxHR = effMax,
                     maxHRProvided = maxHR != null,
                     restingHR = restingHR,
-                    method = method,
                     trimp = if (result.value != null) result.load else null,
                     strain = result.value,
                     zoneMinutes = if (result.value != null) result.zoneMinutes else null,

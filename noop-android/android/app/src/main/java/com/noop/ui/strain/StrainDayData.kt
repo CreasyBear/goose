@@ -268,6 +268,7 @@ private suspend fun loadStrainDayCoreOffMain(
             day = dayKey,
             restingHr = day?.restingHr,
             dismissedWorkouts = dismissed,
+            curve = true,
         )
     }.getOrNull()
 
@@ -275,7 +276,7 @@ private suspend fun loadStrainDayCoreOffMain(
     val profile = if (isLiveToday) {
         runCatchingCancellable { ProfileStore.from(context.applicationContext) }.getOrNull()
     } else null
-    val maxHrVal = profile?.hrMax?.toDouble() ?: 190.0
+    val maxHrVal = profile?.refreshHrMax()?.bpm?.toDouble() ?: 190.0
     val sexVal = profile?.sex ?: "male"
 
     val trainingLoad = if (isLiveToday && CoreReaderState.coreAvailable) {

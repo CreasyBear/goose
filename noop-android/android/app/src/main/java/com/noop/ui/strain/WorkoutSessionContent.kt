@@ -24,6 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import com.noop.analytics.EffortScore
+import androidx.compose.ui.platform.LocalContext
+import com.noop.core.CoreFeatures
 import com.noop.core.CoreWorkoutEffort
 import com.noop.data.WorkoutRow
 import com.noop.ui.UnitFormatter
@@ -230,6 +233,10 @@ internal fun WorkoutSessionContent(
                 canDecrement = currentRpe != null, canIncrement = (currentRpe ?: 0) < 10,
                 modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge),
             )
+            val strengthBonusOn = CoreFeatures.effortStrengthBonus(LocalContext.current)
+            strainLaneCells(workout.strain.takeIf { hasHr }, workout.sport, loaded.sessionDetail?.kind, currentRpe,
+                            workout.sessionMinutes(), strengthBonusIncluded = strengthBonusOn)
+                .takeIf { it.isNotEmpty() }?.let { GooseStatStrip(it, showTopRule = false, showBottomRule = false) }
             GooseHairlineDivider()
         }
         if (details.isNotEmpty()) item(key = "details", contentType = "panel") {
@@ -322,6 +329,27 @@ internal fun ConfirmWorkoutDelete(workoutDate: LocalDate, error: String?, busy: 
         },
         confirmButton = { GooseTextDoor(if (busy) "Deleting…" else "Delete", onClick = if (busy) null else onConfirm) },
         dismissButton = { GooseTextDoor("Cancel", onClick = onDismiss) },
+    )
+}
+
+/**
+ * Cardio (the hero's own Strain, heart rate only) and Muscular (+Y on 0–21: what the explicit RPE's strength load would
+ * add to this session on its own) for a rated lifting session, as the core credits one: fused kind `strength`, a lifting
+ * sport (`EffortScore.isStrengthLifting`) and an RPE in 1..10. Never a total: the strength load joins the DAY load before
+ * the curve, and only with the Lab switch on, so Muscular is captioned with whether the day counts it. Empty otherwise.
+ */
+internal fun strainLaneCells(
+    cardioEffort: Double?, sport: String, fusedKind: String?, rpe: Int?, minutes: Double, strengthBonusIncluded: Boolean,
+): List<GooseStatCell> {
+    val cardio = cardioEffort?.takeIf { it.isFinite() } ?: return emptyList()
+    if (fusedKind != "strength") return emptyList()
+    val withStrength = EffortScore.effortWithStrength(cardio, sport, rpe, minutes) ?: return emptyList()
+    val cardio21 = GooseLogic.effortToWhoopStrain(cardio) ?: return emptyList()
+    val muscular21 = (GooseLogic.effortToWhoopStrain(withStrength) ?: return emptyList()) - cardio21
+    return listOf(
+        GooseStatCell("Cardio", GooseLogic.formatStrain(cardio21)),
+        GooseStatCell("Muscular", "+" + GooseLogic.formatStrain(muscular21),
+                      sub = if (strengthBonusIncluded) "Added to day load" else "Not in day Strain"),
     )
 }
 

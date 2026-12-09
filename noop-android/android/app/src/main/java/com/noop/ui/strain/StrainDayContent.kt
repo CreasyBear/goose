@@ -70,6 +70,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** The day page, stateless: the Strain major over the day's cumulative curve, then its figures, target, sessions and doors. */
 @Composable
@@ -102,12 +103,12 @@ internal fun StrainDayContent(
 ) {
     val context = LocalContext.current
     val tokens = GooseTheme.tokens
-    val fallbackMaxHr = remember { runCatching { ProfileStore.from(context.applicationContext).hrMax }.getOrDefault(190) }
+    val resolvedHrMax by ProfileStore.resolvedHrMax.collectAsStateWithLifecycle() // the core's HRmax, refreshed off main
+    val fallbackMaxHr = remember(resolvedHrMax) { ProfileStore.from(context.applicationContext).hrMax }
     // The same model the workout pages resolve (HRR50 when resting HR is known), so one set of zones and labels.
     val zoneModel = remember(data?.dayEffort?.effort, fallbackMaxHr, data?.day?.restingHr) {
         GooseWorkoutHrMath.zoneModelFor(data?.dayEffort?.effort, fallbackMaxHr, data?.day?.restingHr?.toDouble())
     }
-    val maxHr = remember(zoneModel) { zoneModel.maxHr.roundToInt() }
     val dayWindow = remember(selectedDate, zone) {
         EpochWindow(selectedDate.atStartOfDay(zone).toEpochSecond(), selectedDate.plusDays(1).atStartOfDay(zone).toEpochSecond())
     }
@@ -141,13 +142,12 @@ internal fun StrainDayContent(
     var history by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = section != null) { onSection(null) }
     val dates = rememberGooseDateFormats()
-    val curve = remember(data?.hrPoints, dayWindow, dayWorkouts, data?.dayEffort?.effort?.restingHR, data?.day?.restingHr, maxHr, target, dayScore) {
+    val curve = remember(data?.dayEffort?.curve, data?.hrPoints, dayWindow, dayWorkouts, target, dayStrain) {
         computeCumulativeStrainChronograph(
+            curve = data?.dayEffort?.curve.orEmpty(),
             hrPoints = data?.hrPoints.orEmpty().map { TimedDatum(it.ts, it.bpm) },
             dayWindow = dayWindow,
             workouts = dayWorkouts,
-            restingHr = data?.dayEffort?.effort?.restingHR?.takeIf { it.isFinite() && it > 0.0 } ?: data?.day?.restingHr?.toDouble() ?: 60.0,
-            maxHr = maxHr.toDouble(),
             target = target,
             authoritativeDayStrain0To21 = dayStrain,
         )

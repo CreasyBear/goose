@@ -774,6 +774,24 @@ public enum CoreRead {
         public var windowEnd: Int
         public var effort: StrainScorer.EffortResult
         public var analysisRecipe: Int
+        /// The Strain chronograph when asked for: `[end, Effort 0–100]` of `effort`'s own score over `[S, end)` every
+        /// `curveStepSeconds`, ending at `[E, effort.value]`. A refused prefix reads 0.
+        public var curve: [[Double]]? = nil
+    }
+
+    /// The chronograph's spacing: one point per five minutes, the chart's resolution.
+    public static let curveStepSeconds = 300
+
+    /// `[t, Effort 0–100]` for each `t` every `curveStepSeconds` after `start` and at `end`: the day's score over the
+    /// trace's `[start, t)`, so the last point is the day's Effort exactly. A refused prefix reads 0. One forward pass
+    /// (`StrainScorer.effortCurve`), not one score per point.
+    public static func effortCurve(_ hr: [HRSample], from start: Int, to end: Int, maxHR: Double?, restingHR: Double,
+                                   lowIntensity: StrainScorer.LowIntensity,
+                                   validityEvidence: [Int: StrainScorer.HrValidityEvidence]? = nil) -> [[Double]] {
+        let cuts = Array(stride(from: start + curveStepSeconds, to: end, by: curveStepSeconds)) + [end]
+        let values = StrainScorer.effortCurve(hr, start: start, cuts: cuts, maxHR: maxHR, restingHR: restingHR,
+                                              lowIntensity: lowIntensity, validityEvidence: validityEvidence)
+        return zip(cuts, values).map { [Double($0), $1] }
     }
 
     private struct EffortTrace: Sendable {
@@ -1022,6 +1040,7 @@ public enum CoreRead {
         age: Int,
         restingHr: Int? = nil,
         dismissedWorkouts: [String] = [],
+        curve: Bool = false,
         reader: StoreReader,
         now: Date = Date()
     ) async -> DayEffortOutput? {
@@ -1076,7 +1095,10 @@ public enum CoreRead {
             windowStart: windowStart,
             windowEnd: windowEnd,
             effort: effort,
-            analysisRecipe: AnalysisRecipe.currentVersion
+            analysisRecipe: AnalysisRecipe.currentVersion,
+            curve: curve ? effortCurve(trace.hr, from: windowStart, to: windowEnd, maxHR: resolvedMax.bpm,
+                                       restingHR: rhrVal, lowIntensity: .countedIn(spans),
+                                       validityEvidence: trace.evidence) : nil
         )
     }
 

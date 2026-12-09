@@ -228,7 +228,7 @@ internal object PhysiologicalStepCycleEngine {
                 )
                 CachedLoad(
                     key = loadKey,
-                    strain = StrainScorer.strain(cycleHr, effectiveMaxHr, restingHr, effortMethod, profile.sex),
+                    strain = StrainScorer.strain(cycleHr, effectiveMaxHr, restingHr),
                     calories = if (cycleHr.isNotEmpty()) {
                         Calories.estimateDayCalories(cycleHr, profile, effectiveMaxHr, restingHr)
                     } else null,

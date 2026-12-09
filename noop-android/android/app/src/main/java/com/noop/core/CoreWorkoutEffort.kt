@@ -32,6 +32,8 @@ object CoreWorkoutEffort {
         val windowEnd: Long,
         val effort: EffortScore.EffortResult,
         val analysisRecipe: Int,
+        /** `[t, Effort 0–100]` every five minutes, the core's own score over `[windowStart, t)`; empty unless asked. */
+        val curve: List<Pair<Long, Double>> = emptyList(),
     )
 
     fun readWorkout(
@@ -88,6 +90,7 @@ object CoreWorkoutEffort {
         day: String,
         restingHr: Int? = null,
         dismissedWorkouts: List<String> = emptyList(),
+        curve: Boolean = false,
     ): DayEffort? {
         if (!CoreRuntime.available) return null
         val profile = ProfileStore.from(context.applicationContext)
@@ -95,6 +98,7 @@ object CoreWorkoutEffort {
             .put("day", day)
             .put("hrMaxOverride", profile.effectiveHrMaxForCore)
             .put("age", profile.age)
+            .put("curve", curve)
         if (restingHr != null) args.put("restingHr", restingHr)
         if (dismissedWorkouts.isNotEmpty()) {
             args.put("dismissedWorkouts", JSONArray().apply { dismissedWorkouts.forEach { put(it) } })
@@ -109,6 +113,9 @@ object CoreWorkoutEffort {
                 windowEnd = o.getLong("windowEnd"),
                 effort = parseEffortResult(o.getJSONObject("effort")),
                 analysisRecipe = o.optInt("analysisRecipe", 0),
+                curve = o.optJSONArray("curve")?.let { a ->
+                    (0 until a.length()).map { a.getJSONArray(it).let { p -> p.getLong(0) to p.getDouble(1) } }
+                }.orEmpty(),
             )
         }.getOrNull()
     }

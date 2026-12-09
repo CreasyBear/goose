@@ -77,6 +77,11 @@ class StrainPageLayoutTest {
         day = null,
         hrPoints = (0 until 24 * 12).map { CoreRead.HeartPoint(at(0) + it * 300L, 55.0 + (it % 40) * 3.0) },
         provenance = null,
+        // The core's day curve (`read.dayEffort`), which the chart draws.
+        dayEffort = com.noop.core.CoreWorkoutEffort.DayEffort(
+            day.toString(), at(0), at(0) + 86_400L, com.noop.analytics.EffortScore.score(emptyList()), 0,
+            curve = (1..24 * 12).map { at(0) + it * 300L to it * 0.2 },
+        ),
         steps = CoreRead.Point(day.toString(), 2970.0),
         sportBounceSummary = SportBounceBackSummary(
             BaselineKind.UNTOUCHED_REST, 14, 62.0, listOf(profile("Swimming"), profile("Rowing")),

@@ -82,7 +82,7 @@ internal suspend fun loadMetricDetailOnIo(
         burns.mapNotNull { day -> day.total?.let { CoreRead.Point(day.day, it) } }
     } else if (metric == GooseMetricKey.ActiveMinutes) {
         val dismissed = dismissedTrainingWorkouts(context)
-        val profileMaxHr = ProfileStore.from(context).hrMax
+        val profileMaxHr = ProfileStore.from(context).refreshHrMax().bpm
         (0L until effectiveRange.days).mapNotNull { offset ->
             val date = anchorDate.minusDays(offset)
             val key = date.toString()

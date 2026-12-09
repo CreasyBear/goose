@@ -2428,7 +2428,7 @@
         "gapCount" : 0,
         "load" : 13.261743654010514,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -4885,9 +4885,9 @@
         "creditedSeconds" : 600,
         "excludedUnknown" : 0,
         "gapCount" : 0,
-        "load" : 0,
+        "load" : 0.00017086680848853888,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -5030,7 +5030,7 @@
         "gapCount" : 0,
         "load" : 13.924830836711008,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -5169,7 +5169,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "tooFewReadings",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -7628,7 +7628,7 @@
         "gapCount" : 1,
         "load" : 13.239640747920497,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -10087,7 +10087,7 @@
         "gapCount" : 0,
         "load" : 15.891989478722595,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -10230,7 +10230,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "tooFewReadings",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -10377,7 +10377,7 @@
         "gapCount" : 0,
         "load" : 13.924830836711008,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -12836,7 +12836,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "invalidReserve",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -15288,7 +15288,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "invalidReserve",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -17741,9 +17741,9 @@
         "creditedSeconds" : 600,
         "excludedUnknown" : 0,
         "gapCount" : 0,
-        "load" : 1.2845911082058412,
+        "load" : 2.1838048839499238,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -17761,7 +17761,7 @@
         "uncountedLowIntensity" : 420,
         "uncreditedGapSeconds" : 0,
         "ungatedSamples" : 600,
-        "value" : 2.6000000000000001,
+        "value" : 4.2699999999999996,
         "windowSeconds" : 600,
         "zoneScheme" : "hrr50",
         "zoneSeconds" : [
@@ -20200,9 +20200,9 @@
         "creditedSeconds" : 600,
         "excludedUnknown" : 0,
         "gapCount" : 0,
-        "load" : 0,
+        "load" : 1.2845911082058556,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -20220,7 +20220,7 @@
         "uncountedLowIntensity" : 600,
         "uncreditedGapSeconds" : 0,
         "ungatedSamples" : 600,
-        "value" : 0,
+        "value" : 2.6000000000000001,
         "windowSeconds" : 600,
         "zoneScheme" : "hrr50",
         "zoneSeconds" : [
@@ -22661,7 +22661,7 @@
         "gapCount" : 0,
         "load" : 4.2819703606861372,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -29325,7 +29325,7 @@
         "gapCount" : 0,
         "load" : 13.283846560100532,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -35989,7 +35989,7 @@
         "gapCount" : 0,
         "load" : 13.151229123560427,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -42660,7 +42660,7 @@
         "gapCount" : 0,
         "load" : 13.107023311380392,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 1,
@@ -48247,7 +48247,7 @@
         "gapCount" : 0,
         "load" : 1830.1206242534879,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -54314,7 +54314,7 @@
         "gapCount" : 0,
         "load" : 1989.2615481016235,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -56786,9 +56786,9 @@
         "creditedSeconds" : 600,
         "excludedUnknown" : 0,
         "gapCount" : 0,
-        "load" : 1.9268866623087619,
+        "load" : 2.6334117718219607,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -56806,7 +56806,7 @@
         "uncountedLowIntensity" : 330,
         "uncreditedGapSeconds" : 0,
         "ungatedSamples" : 600,
-        "value" : 3.8100000000000001,
+        "value" : 5.0700000000000003,
         "windowSeconds" : 600,
         "zoneScheme" : "hrr50",
         "zoneSeconds" : [
@@ -59247,7 +59247,7 @@
         "gapCount" : 1,
         "load" : 13.239640747920497,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -61706,7 +61706,7 @@
         "gapCount" : 1,
         "load" : 13.239640747920497,
         "lowCoverage" : true,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : null,
         "rejected" : {
           "corruptEvidence" : 0,
@@ -61766,7 +61766,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "noHeartRate",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -61857,7 +61857,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "tooFewReadings",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -61948,7 +61948,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "tooFewReadings",
         "rejected" : {
           "corruptEvidence" : 0,
@@ -62015,7 +62015,7 @@
         "gapCount" : 0,
         "load" : null,
         "lowCoverage" : false,
-        "recipeId" : "effort.curve2438.v1",
+        "recipeId" : "effort.curve2438.v2",
         "refusal" : "tooFewReadings",
         "rejected" : {
           "corruptEvidence" : 0,

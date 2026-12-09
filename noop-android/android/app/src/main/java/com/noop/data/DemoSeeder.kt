@@ -329,7 +329,7 @@ object DemoSeeder {
         val restingByDay = daily.associate { it.day to (it.restingHr?.toDouble() ?: 54.0) }
         // Every finished number below is the app's own function run on the seeded heart rate (same calls and options
         // the app uses at save time and for a day), with the profile default's HRmax.
-        val hrMax = ProfileStore.inferHrMax(30).toDouble()
+        val hrMax = com.noop.core.CoreMath.hrMax(0, 30).bpm.toDouble()
         fun dayOf(ts: Long) = java.time.Instant.ofEpochSecond(ts).atZone(zone).toLocalDate().toString()
         val hrByDay = recentHr.groupBy { dayOf(it.ts) }
         val scoredWorkouts = workouts.map { w ->
@@ -344,7 +344,7 @@ object DemoSeeder {
             val samples = hrByDay[d.day].orEmpty()
             // As the core's dayEffort scores a day: a workout's minutes count inside the day, so the day never
             // reads below a workout in it.
-            val spans = workouts.filter { dayOf(it.startTs) == d.day }.map { it.startTs..it.endTs }
+            val spans = workouts.filter { dayOf(it.startTs) == d.day }.map { it.startTs until it.endTs }
             d.copy(strain = StrainScorer.strain(
                 samples, maxHR = hrMax, restingHR = d.restingHr?.toDouble() ?: 54.0, day = d.day,
                 lowIntensity = EffortScore.LowIntensity.CountedIn(spans),

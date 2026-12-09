@@ -1100,7 +1100,6 @@ HPLcom/noop/ui/strain/StrainDayContentKt$StrainDayContent$7$1;-><init>(Lcom/noop
 HPLcom/noop/ui/strain/StrainDayContentKt$StrainDayContent$7$1;->invoke(Landroidx/compose/foundation/lazy/LazyListScope;)V
 HPLcom/noop/ui/strain/StrainDayContentKt$StrainDayContent$8;-><init>(Ljava/time/LocalDate;Lcom/noop/ui/strain/StrainSection;Lkotlin/jvm/functions/Function1;Ljava/time/LocalDate;Lcom/noop/ui/designsystem/NamedWeek;Lcom/noop/data/NamedWeekRange;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ljava/time/ZoneId;Lkotlin/jvm/functions/Function2;Ljava/util/List;JLcom/noop/ui/strain/StrainDetailData;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;IIII)V
 HPLcom/noop/ui/strain/StrainDayContentKt;->StrainDayContent(Ljava/time/LocalDate;Lcom/noop/ui/strain/StrainSection;Lkotlin/jvm/functions/Function1;Ljava/time/LocalDate;Lcom/noop/ui/designsystem/NamedWeek;Lcom/noop/data/NamedWeekRange;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ljava/time/ZoneId;Lkotlin/jvm/functions/Function2;Ljava/util/List;JLcom/noop/ui/strain/StrainDetailData;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;IIII)V
-HPLcom/noop/ui/strain/StrainDayCurveKt;->computeCumulativeStrainChronograph(Ljava/util/List;Lcom/noop/ui/goose/EpochWindow;Ljava/util/List;DDLcom/noop/ui/StrainTargetBand;Ljava/lang/Double;J)Lcom/noop/ui/strain/StrainChronographModel;
 HPLcom/noop/ui/strain/StrainDayCurveKt;->strainDaySeries(Lcom/noop/ui/strain/StrainChronographModel;Lcom/noop/ui/goose/DatasetKey;Ljava/time/LocalDate;Ljava/time/ZoneId;Lcom/noop/ui/goose/GooseDateFormats;Ljava/util/List;)Lcom/noop/ui/goose/GooseChartSeries;
 HPLcom/noop/ui/strain/StrainDayDataKt$rememberStrainSnapshots$1$1;-><init>(Lcom/noop/ui/GooseScreenSnapshotCache;Lcom/noop/ui/GooseScreenSnapshotCache$Key;Lcom/noop/ui/GooseSnapshotIdentity;Landroid/content/Context;Lcom/noop/ui/AppViewModel;Ljava/time/LocalDate;Ljava/util/List;Ljava/util/List;Ljava/time/ZoneId;Lcom/noop/ui/GooseSnapshotKeyInputs;JLandroidx/compose/runtime/MutableState;Lkotlin/coroutines/Continuation;)V
 HPLcom/noop/ui/strain/StrainDayDataKt$rememberStrainSnapshots$1$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
@@ -1706,16 +1705,13 @@ HSPLcom/noop/data/WriteClock;->getWireTag()Ljava/lang/String;
 HSPLcom/noop/data/WriteClock;->wireTag$app_*(Z)Ljava/lang/String;
 HSPLcom/noop/prefs/NoopPrefs;->of(Landroid/content/Context;)Landroid/content/SharedPreferences;
 HSPLcom/noop/prefs/ProfileStore$Companion;->from(Landroid/content/Context;)Lcom/noop/prefs/ProfileStore;
-HSPLcom/noop/prefs/ProfileStore$Companion;->inferHrMax(ILjava/lang/Double;)I
 HSPLcom/noop/prefs/ProfileStore$Companion;->yearsFromDob(J)I
 HSPLcom/noop/prefs/ProfileStore;-><init>(Landroid/content/SharedPreferences;)V
 HSPLcom/noop/prefs/ProfileStore;->getAge()I
 HSPLcom/noop/prefs/ProfileStore;->getDateOfBirthMillis()J
 HSPLcom/noop/prefs/ProfileStore;->getHeightCm()D
 HSPLcom/noop/prefs/ProfileStore;->getHrMax()I
-HSPLcom/noop/prefs/ProfileStore;->getHrMaxAuto()I
 HSPLcom/noop/prefs/ProfileStore;->getHrMaxOverride()I
-HSPLcom/noop/prefs/ProfileStore;->getObservedPeakHrBpm()I
 HSPLcom/noop/prefs/ProfileStore;->getSex()Ljava/lang/String;
 HSPLcom/noop/prefs/ProfileStore;->getWeightKg()D
 HSPLcom/noop/ui/AppViewModel$5$1$emit$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
@@ -7146,7 +7142,6 @@ PLcom/noop/prefs/NoopPrefs;->inferCaffeineBedtimeMinutes(ZLjava/lang/Integer;ILj
 PLcom/noop/prefs/NoopPrefs;->mgStrapAlarmConfirmed(Landroid/content/Context;)Z
 PLcom/noop/prefs/NoopPrefs;->postWorkoutReportEnabled(Landroid/content/Context;)Z
 PLcom/noop/prefs/NoopPrefs;->reportLastWorkoutTs(Landroid/content/Context;)J
-PLcom/noop/prefs/ProfileStore;->recordObservedPeakHrFromWorkouts(Ljava/util/List;)I
 PLcom/noop/prefs/TemperatureUnit$Companion;-><init>()V
 PLcom/noop/prefs/TemperatureUnit$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLcom/noop/prefs/TemperatureUnit;->$values()[Lcom/noop/prefs/TemperatureUnit;
@@ -10880,7 +10875,6 @@ PLcom/noop/ui/strain/StrainDayCurveKt$strainDaySeries$5;-><clinit>()V
 PLcom/noop/ui/strain/StrainDayCurveKt$strainDaySeries$5;-><init>()V
 PLcom/noop/ui/strain/StrainDayCurveKt$strainDaySeries$5;->invoke(D)Ljava/lang/String;
 PLcom/noop/ui/strain/StrainDayCurveKt$strainDaySeries$5;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
-PLcom/noop/ui/strain/StrainDayCurveKt;->computeCumulativeStrainChronograph$default(Ljava/util/List;Lcom/noop/ui/goose/EpochWindow;Ljava/util/List;DDLcom/noop/ui/StrainTargetBand;Ljava/lang/Double;JILjava/lang/Object;)Lcom/noop/ui/strain/StrainChronographModel;
 PLcom/noop/ui/strain/StrainDayCurveKt;->strainDaySeries$frac(JDJ)D
 PLcom/noop/ui/strain/StrainDayDataKt$loadDismissedKeys$1;-><init>(Lkotlin/coroutines/Continuation;)V
 PLcom/noop/ui/strain/StrainDayDataKt$loadStrainDayCoreOffMain$2;-><init>(Landroid/content/Context;Ljava/time/LocalDate;Ljava/time/ZoneId;Lcom/noop/ui/AppViewModel;Ljava/util/List;JLkotlin/coroutines/Continuation;)V
@@ -12049,8 +12043,6 @@ SPLcom/noop/analytics/StrainScorer$Method;-><clinit>()V
 SPLcom/noop/analytics/StrainScorer$Method;-><init>(Ljava/lang/String;I)V
 SPLcom/noop/analytics/StrainScorer;-><clinit>()V
 SPLcom/noop/analytics/StrainScorer;-><init>()V
-SPLcom/noop/analytics/StrainScorer;->strain$default(Lcom/noop/analytics/StrainScorer;Ljava/util/List;Ljava/lang/Double;DLcom/noop/analytics/StrainScorer$Method;Ljava/lang/String;Ljava/lang/Double;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Lcom/noop/analytics/EffortScore$LowIntensity;DILjava/lang/Object;)Ljava/lang/Double;
-SPLcom/noop/analytics/StrainScorer;->strain(Ljava/util/List;Ljava/lang/Double;DLcom/noop/analytics/StrainScorer$Method;Ljava/lang/String;Ljava/lang/Double;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Lcom/noop/analytics/EffortScore$LowIntensity;D)Ljava/lang/Double;
 SPLcom/noop/analytics/StreakCalculator$Streaks;-><clinit>()V
 SPLcom/noop/analytics/StreakCalculator$Streaks;-><init>(II)V
 SPLcom/noop/analytics/UserProfile;-><clinit>()V
@@ -14444,7 +14436,6 @@ SPLcom/noop/prefs/NoopPrefs;->zoneCoaching(Landroid/content/Context;)Z
 SPLcom/noop/prefs/ProfileStore$Companion;-><init>()V
 SPLcom/noop/prefs/ProfileStore$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLcom/noop/prefs/ProfileStore$Companion;->dobForAge(I)J
-SPLcom/noop/prefs/ProfileStore$Companion;->inferHrMax$default(Lcom/noop/prefs/ProfileStore$Companion;ILjava/lang/Double;ILjava/lang/Object;)I
 SPLcom/noop/prefs/ProfileStore;-><clinit>()V
 SPLcom/noop/prefs/ProfileStore;->getEffectiveHrMaxForCore()I
 SPLcom/noop/prefs/ProfileStore;->getManualWeightOverride()Z

@@ -2352,7 +2352,7 @@ object HealthConnectImporter {
             }
             if (list.length() == 0) return
             val args = org.json.JSONObject().put("workouts", list)
-                .put("maxHR", com.noop.prefs.ProfileStore.from(context).hrMax.toDouble())
+                .put("maxHR", com.noop.prefs.ProfileStore.from(context).refreshHrMax().bpm.toDouble())
             com.noop.core.CoreRuntime.call("healthConnect.workoutHeartRate", args.toString())
         }
     }

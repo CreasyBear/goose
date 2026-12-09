@@ -2314,16 +2314,18 @@ private func testW55EffortOraclesAndRPCs() async throws {
     let vCounted = (countedResp["value"] as? NSNumber)?.doubleValue ?? -1
     let vUncounted = (uncountedResp["value"] as? NSNumber)?.doubleValue ?? -1
     try expectClose(vCounted, 7.81, tol: 1e-9, "E06 whole-workout RPC scores sub-50 %HRR")
-    try expectEqual(vUncounted, 0.0, "math.strain without spans scores 0 for sub-50 %HRR")
+    // v2 (R5-14c): 600 s below 50 %HRR at 0.30 weigh what 180 s in full did, so the day scores v1's 120..300 span.
+    try expectEqual(vUncounted, 2.6, "math.strain without spans weighs sub-50 %HRR at 0.30")
     let spanned = try parseJSONDict(await CoreCall.run(
         "math.strain", #"{"hr":[\#(hrJson)],"maxHR":180,"restingHR":60,"workoutSpans":[[120,300]]}"#
     ))
-    try expectClose((spanned["value"] as? NSNumber)?.doubleValue ?? -1, 2.6, tol: 1e-9, "E06 span RPC")
+    try expectClose((spanned["value"] as? NSNumber)?.doubleValue ?? -1, 4.27, tol: 1e-9, "E06 span RPC")
     let rated = try parseJSONDict(await CoreCall.run(
         "math.strain", #"{"hr":[\#(hrJson)],"maxHR":180,"restingHR":60,"strengthLoad":10}"#
     ))
-    try expectClose((rated["value"] as? NSNumber)?.doubleValue ?? -1,
-                    StrainScorer.effortValue(load: 10), tol: 1e-9, "E06 rated load crosses the RPC")
+    try expectEqual((rated["value"] as? NSNumber)?.doubleValue,
+                    StrainScorer.score(lowHr, maxHR: 180, restingHR: 60, strengthLoad: 10).value,
+                    "E06 rated load crosses the RPC")
     let badReserve = try parseJSONDict(await CoreCall.run(
         "math.strain", #"{"hr":[\#(hrJson)],"maxHR":60,"restingHR":60,"strengthLoad":10}"#
     ))
@@ -7201,6 +7203,11 @@ struct NoopCoreCheckMain {
             ("BIO-2: diagnostic nightly HRV helper & rc-h16 Malik-mean sessionAvgHRV parity", testNightlyHrvSub20JitterGateAndMean),
             ("BIO-3: -8 h westward timezone jump preserves 21-day historical night keys", testDailyAnalysisWestwardTzJump21DayPersistence),
             ("R5-11: a forwarded workout peak in hrmax_effective heals on upgrade, once, and only when never manual", testR511HrmaxJournalHeal),
+            ("R5-14b D30: a forwarded hrmax_effective with no heart rate at all heals in one pass", testD30HrmaxHealWithoutHeartRate),
+            ("R5-14b: 1,000 fixed-seed days agree across math.hrMax, math.strain, the day curve and the core scorer", testR514bStrainUnificationProperty),
+            ("R5-14b: read.dayEffort's curve ends on the day's Effort on 23 h, 24 h and 25 h days", testR514bDayEffortCurveEndToEnd),
+            ("R5-14c: effort.curve2438.v2 goldens: no false-zero day, workouts bit-identical to v1, static and additive", testR514cRecipeGoldens),
+            ("R5-14c: the recipe pass re-scores computed days once and never an imported WHOOP row", testR514cRecipeUpgradeRescore),
         ]
 
         var passed = 0
@@ -7257,9 +7264,11 @@ private func testR511HrmaxJournalHeal() async throws {
     }
     let upgraded = CoreAnalysis.Profile(age: 31, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 0)
 
-    // 1. The poisoned install: every day scores 0.0 and the journal holds the peak.
+    // 1. The poisoned install: every day scores low (v1: 0.0; v2 counts the sub-floor walking at 0.30) and the journal
+    //    holds the peak.
     let store = try await seeded()
-    for day in days { try expectEqual(try await effort(store, day), 0.0, "R5-11 poisoned \(day) scores Effort 0.0") }
+    var poisonedEffort: [String: Double] = [:]
+    for day in days { poisonedEffort[day] = try await effort(store, day) ?? -1 }
     let poisonedJournal = try await journal(store)
     try expect(poisonedJournal.contains(205), "R5-11 poisoned journal holds the forwarded peak")
 
@@ -7270,7 +7279,7 @@ private func testR511HrmaxJournalHeal() async throws {
     _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: upgraded, settings: backstop, days: 3)
     for day in days {
         let value = try await effort(store, day) ?? 0
-        try expect(value > 0, "R5-11 healed \(day) scores Effort > 0")
+        try expect(value > (poisonedEffort[day] ?? .infinity), "R5-11 healed \(day) scores above its poisoned \(value)")
     }
     let healed = try await journal(store)
     try expect(!healed.isEmpty && healed.allSatisfy { $0 == 0 }, "R5-11 every journal entry is healed to 0: \(healed)")
@@ -7290,9 +7299,464 @@ private func testR511HrmaxJournalHeal() async throws {
     var manual = CoreAnalysis.Settings.standard
     manual.hrMaxNeverManual = false
     _ = await CoreAnalysis.run(store: control, deviceId: deviceId, profile: upgraded, settings: manual, days: 3)
-    try expectEqual(try await effort(control, days[2]), 0.0, "R5-11 control D-2 stays scored with its setting")
+    try expectEqual(try await effort(control, days[2]), poisonedEffort[days[2]], "R5-11 control D-2 stays scored with its setting")
     let controlJournal = try await journal(control)
     try expect(controlJournal.contains(205), "R5-11 control journal keeps the 205 entry")
+}
+
+/// D30: a store whose journal holds a v0.2.0 forwarded peak but no raw heart rate at all. The pass has no day to persist,
+/// and still has to commit the heal, or every later pass repeats a forced one. Synthetic only.
+@MainActor
+private func testD30HrmaxHealWithoutHeartRate() async throws {
+    let nowTs = Int(Date().timeIntervalSince1970)
+    let offset = noonAnchoredFixedOffsetSec(for: nowTs)
+    HostTimeZone.configure(tzId: nil, tzOffsetSec: offset, transitions: nil)
+    defer { HostTimeZone.reset() }
+    let midnight = nowTs - ((nowTs + offset) % 86_400 + 86_400) % 86_400
+    let days = (0...2).map { HostTimeZone.dayKey(forEpoch: midnight - $0 * 86_400) }
+    let deviceId = "my-whoop", computedId = "my-whoop-noop"
+    let key = DailyAnalysis.hrmaxEffectiveKey
+    func poisoned() async throws -> WhoopStore {
+        let store = try await WhoopStore.inMemory()
+        _ = try await store.upsertMetricSeries(days.map { MetricPoint(day: $0, key: key, value: 205) }, deviceId: computedId)
+        return store
+    }
+    func journal(_ store: WhoopStore) async throws -> [Int] {
+        try await store.metricSeries(deviceId: computedId, key: key, from: "0000-01-01", to: "9999-12-31")
+            .map { Int($0.value.rounded()) }
+    }
+    let profile = CoreAnalysis.Profile(age: 31, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 0)
+    var heal = CoreAnalysis.Settings.standard
+    heal.backstop = true
+    heal.hrMaxNeverManual = true
+
+    let store = try await poisoned()
+    let before = try await journal(store)
+    try expect(before.contains(205), "D30 poisoned journal holds the forwarded peak")
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile, settings: heal, days: 3)
+    let healed = try await journal(store)
+    try expect(healed.count == before.count && healed.allSatisfy { $0 == 0 },
+               "D30 pass 1 heals every entry with no heart rate: \(healed)")
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile, settings: heal, days: 3)
+    try expectEqual(try await journal(store), healed, "D30 pass 2 has nothing to heal and writes nothing")
+
+    let control = try await poisoned()
+    var manual = heal
+    manual.hrMaxNeverManual = false
+    _ = await CoreAnalysis.run(store: control, deviceId: deviceId, profile: profile, settings: manual, days: 3)
+    let kept = try await journal(control)
+    try expect(kept.contains(205), "D30 control (once set by hand) keeps the 205 entry: \(kept)")
+}
+
+/// R5-14c `effort.curve2438.v2` goldens (`R5-14-LOCAL-CALIBRATION.md` §6.5 traces, 1 Hz, RHR 50, HRmax 186), on 0–21.
+/// The curve is v1's; only day readings below 50 %HRR outside workouts move, from 0 to 0.30 of their weight. Synthetic.
+private func testR514cRecipeGoldens() async throws {
+    try expectEqual(StrainScorer.effortRecipeId, "effort.curve2438.v2", "R5-14c recipe id")
+    try expectEqual(StrainScorer.effortOutsideWorkoutSubFloorWeight, 0.30, "R5-14c sub-floor weight")
+    /// Contiguous 1 Hz segments `(seconds, bpm)` from `start`.
+    func trace(_ segments: [(Int, Int)], start: Int = 0) -> [HRSample] {
+        var ts = start, out: [HRSample] = []
+        for (seconds, bpm) in segments {
+            out += (0..<seconds).map { HRSample(ts: ts + $0, bpm: bpm) }
+            ts += seconds
+        }
+        return out
+    }
+    func score(_ hr: [HRSample], _ li: StrainScorer.LowIntensity) -> StrainScorer.EffortResult {
+        StrainScorer.score(hr, maxHR: 186, restingHR: 50, lowIntensity: li)
+    }
+    func strain21(_ r: StrainScorer.EffortResult) -> Double { r.load.map { StrainScorer.effortScore21(load: $0) } ?? -1 }
+    /// v1, written out: every credited reading at its full weight, in order (a 1 Hz workout credits 1 s each).
+    func v1WorkoutLoad(_ hr: [HRSample]) -> Double {
+        var load = 0.0
+        for i in hr.indices {
+            let gap = i + 1 < hr.count ? hr[i + 1].ts - hr[i].ts : (i > 0 ? hr[i].ts - hr[i - 1].ts : 1)
+            guard gap > 0 && gap <= StrainScorer.maxSampleGapSeconds || i + 1 == hr.count else { continue }
+            let x = min(100, max(0, (Double(hr[i].bpm) - 50) / 136 * 100))
+            load += StrainScorer.effortWeight(pctHRR: x) * (Double(gap) / 60.0)
+        }
+        return load
+    }
+
+    // G1 desk day and G2 unlogged brisk walk: no false zero (v1 scored both 0.000, every reading uncounted).
+    let desk = score(trace([(8 * 3600, 48), (16 * 3600, 70)]), .countedIn([]))
+    try expect(abs(strain21(desk) - 1.657) <= 0.005, "R5-14c G1 desk day \(strain21(desk))")
+    try expectEqual(desk.uncountedLowIntensity, 86_400, "R5-14c G1 every reading sub-floor outside a workout")
+    let walk = score(trace([(8 * 3600, 48), (7 * 3600, 70), (2 * 3600, 115), (7 * 3600, 70)]), .countedIn([]))
+    try expect(abs(strain21(walk) - 6.469) <= 0.005, "R5-14c G2 unlogged walk \(strain21(walk))")
+
+    // G3, G4, G6, G8 workouts (`.counted`): v1's numbers, and v1's load bit for bit.
+    let g3 = trace([(900, 150), (900, 160), (900, 170)])
+    let g4 = trace([(7200, 140)])
+    let g6 = trace([(600, 160)]) + trace([(600, 160)], start: 1200)
+    let g8 = trace([(3600, 110)])
+    for (label, hr, v1) in [("G3", g3, 15.533), ("G4", g4, 15.964), ("G6", g6, 11.374)] {
+        let r = score(hr, .counted)
+        try expectEqual(r.load, v1WorkoutLoad(hr), "R5-14c \(label) workout load is v1's bit for bit")
+        try expect(abs(strain21(r) - v1) <= 0.0005, "R5-14c \(label) workout \(strain21(r)) == v1 \(v1)")
+        try expectEqual(r.value, score(hr, .countedIn([hr[0].ts ..< hr[hr.count - 1].ts + 1])).value,
+                        "R5-14c \(label) the day inside its workout reads the workout")
+    }
+    let lifting = StrainScorer.strengthLoad(modality: .strengthLifting, userRpe: 8, minutes: 60)
+    try expectEqual(lifting, 0.11 * 8 * 60, "R5-14c G8 rated lifting load")
+    try expectEqual(StrainScorer.strengthLoad(modality: .strengthLifting, userRpe: nil, minutes: 60), 0,
+                    "R5-14c an unrated lifting session adds nothing (no imputed RPE)")
+    try expectEqual(StrainScorer.strengthLoad(modality: .cardio, userRpe: 8, minutes: 60), 0, "R5-14c rated cardio adds nothing")
+    let g8r = StrainScorer.score(g8, maxHR: 186, restingHR: 50, lowIntensity: .counted, strengthLoad: lifting)
+    try expect(abs(strain21(g8r) - 11.324) <= 0.0005, "R5-14c G8 rated lifting workout \(strain21(g8r))")
+
+    // G5: several walks on one day add up. Readings are weighed one by one, so a span set's load is the sum of
+    // what each span adds over the day with none (inclusion-exclusion, exact to rounding).
+    var g5Segments: [(Int, Int)] = [(8 * 3600, 48)]
+    var walks: [Range<Int>] = []
+    var at = 8 * 3600
+    for _ in 0..<4 {
+        g5Segments += [(3 * 3600, 70), (1800, 110)]
+        walks.append((at + 3 * 3600) ..< (at + 3 * 3600 + 1800))
+        at += 3 * 3600 + 1800
+    }
+    g5Segments.append((86_400 - at, 70))
+    let g5 = trace(g5Segments)
+    let none = score(g5, .countedIn([])).load ?? -1
+    let all = score(g5, .countedIn(walks)).load ?? -1
+    let added = try walks.map { w -> Double in (score(g5, .countedIn([w])).load ?? -1) - none }.reduce(0, +)
+    try expect(abs(all - (none + added)) <= 1e-9, "R5-14c G5 the walks add: \(all) vs \(none + added)")
+    try expect(all > none, "R5-14c G5 logged walks count in full")
+
+    // Static weights (FTO): reordering equal-length sub-floor segments outside workouts moves nothing.
+    let parts = [(3600, 60), (3600, 70), (3600, 80), (3600, 90), (3600, 100)]
+    let base = score(trace(parts), .countedIn([]))
+    var maxDelta = 0.0
+    var rng = SplitMix64(state: 0x5214_C000)
+    for _ in 0..<50 {
+        var shuffled = parts
+        for i in stride(from: shuffled.count - 1, to: 0, by: -1) { shuffled.swapAt(i, rng.int(0...i)) }
+        let r = score(trace(shuffled), .countedIn([]))
+        maxDelta = max(maxDelta, abs((r.value ?? -1) - (base.value ?? -1)))
+        try expect(abs((r.load ?? -1) - (base.load ?? -1)) <= 1e-9, "R5-14c reordered day load \(r.load ?? -1)")
+    }
+    try expectEqual(maxDelta, 0, "R5-14c path independence max delta")
+
+    // G7: 300 s is below the gate under either recipe.
+    try expect(score(trace([(300, 120)]), .countedIn([])).value == nil, "R5-14c G7 gated")
+    print("R5-14c goldens (0–21): G1 " + String(format: "%.3f", strain21(desk)) + ", G2 " + String(format: "%.3f", strain21(walk))
+          + ", G3 " + String(format: "%.3f", strain21(score(g3, .counted))) + ", G5 " + String(format: "%.3f", StrainScorer.effortScore21(load: all))
+          + String(format: ", path-independence max delta %.6f", maxDelta))
+}
+
+/// R5-14c upgrade: a store scored under `effort.curve2438.v1` (brisk-walk days at 0.0 with their raw heart rate, D-1 and
+/// D-30 past the 21-day window, signed `effortMethod=curve2438`) and an imported WHOOP day (8.4, no raw heart rate).
+/// A cancelled pass leaves no mark; pass 1 re-scores both computed days under v2 and leaves the import bit-exact; pass 2
+/// re-derives nothing and writes nothing. An empty store converges. Synthetic only.
+@MainActor
+private func testR514cRecipeUpgradeRescore() async throws {
+    let nowTs = Int(Date().timeIntervalSince1970)
+    let offset = noonAnchoredFixedOffsetSec(for: nowTs)
+    HostTimeZone.configure(tzId: nil, tzOffsetSec: offset, transitions: nil)
+    defer { HostTimeZone.reset() }
+    let midnight = nowTs - ((nowTs + offset) % 86_400 + 86_400) % 86_400
+    let walkDay = HostTimeZone.dayKey(forEpoch: midnight - 86_400)
+    let oldWalkDay = HostTimeZone.dayKey(forEpoch: midnight - 30 * 86_400)
+    let importedDay = HostTimeZone.dayKey(forEpoch: midnight - 5 * 86_400)
+    let deviceId = "my-whoop", computedId = "my-whoop-noop"
+    let profile = CoreAnalysis.Profile(age: 31, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 0)
+    let store = try await WhoopStore.inMemory()
+    // On D-1 and D-30: a quiet night at 52 bpm, then a two-hour walk at 100 bpm (below 50 %HRR), every second.
+    for back in [1, 30] {
+        let night = midnight - back * 86_400 + 2 * 3600
+        _ = try await store.insert(Streams(hr: (0..<(6 * 3600)).map { HRSample(ts: night + $0, bpm: 52) }
+                                           + (0..<7200).map { HRSample(ts: night + 8 * 3600 + $0, bpm: 100) }),
+                                   deviceId: deviceId, clock: .strapClockRaw)
+    }
+    let imported = DailyMetric(day: importedDay, totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil,
+                               lightMin: nil, disturbances: nil, restingHr: nil, avgHrv: nil, recovery: nil,
+                               strain: 8.4, exerciseCount: nil)
+    _ = try await store.upsertDailyMetrics([imported], deviceId: deviceId)
+    var backstop = CoreAnalysis.Settings.standard
+    backstop.backstop = true
+    var history = CoreAnalysis.Settings.standard
+    history.historyRescore = true
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile, settings: history, days: 3)
+    try expectEqual(store.coreHostStateString(forKey: DailyAnalysis.strainRecipeKey), "effort.curve2438.v2",
+                    "R5-14c a fresh store is marked without a recipe pass")
+
+    // Wind the store back to v1: the day's stored Effort 0.0, its signature v1's, and no recipe mark.
+    for day in [walkDay, oldWalkDay] {
+        let scored = try await store.dailyMetrics(deviceId: computedId, from: day, to: day).first?.strain ?? 0
+        try expect(scored > 0, "R5-14c the walk day \(day) scores under v2: \(scored)")
+    }
+    func windBack() async throws {
+        _ = try await store.updateDailyStrains([(day: walkDay, strain: 0.0), (day: oldWalkDay, strain: 0.0)],
+                                               deviceId: computedId)
+        let prints = try await store.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+        _ = try await store.upsertDayScanFingerprints(prints.values.map { f in
+            DayScanFingerprint(day: f.day, ownerId: f.ownerId, hrCount: f.hrCount, hrMaxTs: f.hrMaxTs,
+                               nightlySkinC: f.nightlySkinC, traits: f.traits, inputRevision: f.inputRevision,
+                               deviceRevision: f.deviceRevision, scoringVersion: f.scoringVersion,
+                               semanticSignature: f.semanticSignature?.replacingOccurrences(
+                                of: "effortMethod=effort.curve2438.v2", with: "effortMethod=curve2438"))
+        }, deviceId: computedId)
+        store.setCoreHostState(nil, forKey: DailyAnalysis.strainRecipeKey)
+    }
+    let v2Prints = try await store.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+    try expect(v2Prints.values.contains { $0.semanticSignature?.contains("effortMethod=effort.curve2438.v2") == true },
+               "R5-14c computed days carry their recipe")
+    try await windBack()
+
+    // A cancelled pass marks nothing, so the recipe pass is still owed.
+    let cancelled = Task { @MainActor in
+        _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile, settings: backstop, days: 3)
+    }
+    cancelled.cancel()
+    await cancelled.value
+    try expect(store.coreHostStateString(forKey: DailyAnalysis.strainRecipeKey) == nil, "R5-14c a cancelled pass leaves no mark")
+    try await windBack()   // whatever the cancelled pass reached
+
+    // Pass 1: the launch backstop (3-day window) re-scores every computed day with raw heart rate; the import is not touched.
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile, settings: backstop, days: 3)
+    for day in [walkDay, oldWalkDay] {
+        let upgraded = try await store.dailyMetrics(deviceId: computedId, from: day, to: day).first?.strain ?? 0
+        try expect(upgraded > 0, "R5-14c pass 1 re-scores the v1 walk day \(day): \(upgraded)")
+    }
+    try expectEqual(store.coreHostStateString(forKey: DailyAnalysis.strainRecipeKey), "effort.curve2438.v2",
+                    "R5-14c pass 1 marks the recipe")
+    let importedAfter = try await store.dailyMetrics(deviceId: deviceId, from: importedDay, to: importedDay).first?.strain
+    try expectEqual(importedAfter?.bitPattern, 8.4.bitPattern, "R5-14c the imported WHOOP day stays 8.4 bit for bit")
+    let overImported = try await store.dailyMetrics(deviceId: computedId, from: importedDay, to: importedDay)
+    try expect(overImported.isEmpty, "R5-14c no computed row appears over the imported day")
+
+    // Pass 2: nothing to re-score, nothing written.
+    let prints = try await store.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+    let computedRows = try await store.dailyMetrics(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+    let importedRows = try await store.dailyMetrics(deviceId: deviceId, from: "0000-01-01", to: "9999-12-31")
+    _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile, settings: backstop, days: 3)
+    try expectEqual(try await store.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31"),
+                    prints, "R5-14c pass 2 re-derives no day")
+    try expectEqual(try await store.dailyMetrics(deviceId: computedId, from: "0000-01-01", to: "9999-12-31"),
+                    computedRows, "R5-14c pass 2 writes no computed row")
+    try expectEqual(try await store.dailyMetrics(deviceId: deviceId, from: "0000-01-01", to: "9999-12-31"),
+                    importedRows, "R5-14c pass 2 writes no imported row")
+
+    // An empty store has no older day: it owes no recipe pass, and after two passes it still holds no computed day.
+    let empty = try await WhoopStore.inMemory()
+    for _ in 0..<2 {
+        _ = await CoreAnalysis.run(store: empty, deviceId: deviceId, profile: profile, settings: backstop, days: 3)
+    }
+    let emptyPrints = try await empty.dayScanFingerprints(deviceId: computedId, from: "0000-01-01", to: "9999-12-31")
+    try expect(emptyPrints.values.allSatisfy { $0.semanticSignature?.contains("effortMethod=effort.curve2438.v2|") == true },
+               "R5-14c an empty store converges on v2")
+    try expectEqual(empty.coreHostStateString(forKey: DailyAnalysis.strainRecipeKey), "effort.curve2438.v2",
+                    "R5-14c an empty store is marked once read, so it never owes a recipe pass")
+}
+
+/// A fixed-seed generator (SplitMix64), so every run draws the same synthetic days.
+private struct SplitMix64 {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+    mutating func int(_ range: ClosedRange<Int>) -> Int { range.lowerBound + Int(next() % UInt64(range.count)) }
+    mutating func chance(_ percent: Int) -> Bool { int(0...99) < percent }
+}
+
+/// What Android prints for a stored Effort: `GooseLogic.effortToWhoopStrain` then `formatStrain`.
+private func shownStrain(_ effort: Double?) -> String {
+    effort.map { String(format: "%.1f", min(max($0 * 0.21, 0), 21)) } ?? "—"
+}
+
+/// R5-14b: 1,000 synthetic days (23 h, 24 h and 25 h; 119/120/121/599/601 s dropouts; <30 and >250 bpm spikes; days
+/// without heart rate; sub-50 %HRR walking; 0, 1 or several overlapping or adjacent workouts on sample edges; lifting
+/// with and without RPE; manual, measured, Gellish and fallback HRmax). Each crosses the doors Android reads
+/// (`math.hrMax`, `math.strain`) and the day curve, and must equal the core's own scorer exactly.
+@MainActor
+private func testR514bStrainUnificationProperty() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("noop-r514b-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try expectEqual(ShadowSession.start(path: dir.appendingPathComponent("core.sqlite").path, deviceId: "whoop-999"), 0,
+                    "R5-14b session")
+    defer { ShadowSession.stop() }
+    guard let (store, _) = ShadowSession.storeAndPath else { throw CheckFailure(message: "R5-14b store unavailable") }
+
+    var rng = SplitMix64(state: 0x5214_B000)
+    let dropouts = [119, 120, 121, 599, 601]
+    var sources: [String: Int] = [:]
+    var zeroDays = 0, refusedDays = 0, curvePoints = 0, quietZeroDays = 0
+    // The largest gap seen between a door's answer and the core's, on the 0–100 axis (nil against a value is infinite).
+    var maxDelta = 0.0
+    func delta(_ a: Double?, _ b: Double?) -> Double {
+        a == nil && b == nil ? 0 : abs((a ?? .infinity) - (b ?? -.infinity))
+    }
+    // A mirror left by an earlier check would answer for the measured level; this check sets the store's own.
+    CoreAnalysis.clearInMemoryHostCache()
+    let started = Date()
+    for i in 0..<1000 {
+        let length = [82_800, 86_400, 90_000][i % 3]
+        let start = 1_741_496_400 + i * 100_000, end = start + length
+        let rhr = Double(rng.int(42...78))
+
+        // Every 20th day has no heart rate; every 20th from the 10th is a quiet day below 50 %HRR with no workout.
+        let quiet = i % 20 == 10
+        var hr: [HRSample] = []
+        if i % 20 != 0 {
+            var ts = start + rng.int(0...900)
+            while ts < end {
+                let bpm: Int
+                switch quiet ? 2 : rng.int(0...19) {
+                case 0: bpm = rng.int(0...29)
+                case 1: bpm = rng.int(251...300)
+                case 2...11: bpm = rng.int(Int(rhr)...Int(rhr) + (quiet ? 15 : 45))
+                default: bpm = rng.int(110...200)
+                }
+                hr.append(HRSample(ts: ts, bpm: bpm))
+                ts += rng.chance(3) ? dropouts[rng.int(0...4)] : rng.int(1...90)
+            }
+        }
+        var spans: [Range<Int>] = []
+        for _ in 0..<(quiet ? 0 : rng.int(0...3)) {
+            let from = (rng.chance(30) ? spans.last?.upperBound : nil)
+                ?? (hr.isEmpty ? start + rng.int(0...length - 7200) : hr[rng.int(0...hr.count - 1)].ts)
+            let to = hr.first(where: { $0.ts >= from + rng.int(600...5400) })?.ts ?? min(end, from + 3600)
+            if from < to { spans.append(from..<to) }
+        }
+        let strength = rng.chance(20)
+            ? StrainScorer.strengthLoad(modality: .strengthLifting, userRpe: rng.chance(50) ? Double(rng.int(1...10)) : nil,
+                                        minutes: Double(rng.int(10...90)))
+            : 0
+
+        // HRmax: manual, measured (a decayed level above the formula), Gellish, fallback (no age).
+        let state = i % 4
+        let age = state == 3 ? 0 : rng.int(18...80)
+        let overrideBpm = state == 0 ? rng.int(160...210) : 0
+        let level = state == 1
+            ? MaxHeartRate.Level(bpm: (MaxHeartRate.gellish(age: Double(age)) ?? 190) + Double(rng.int(10...200)) / 10,
+                                 confirmedOn: "2025-01-01").stored
+            : nil
+        store.setCoreHostState(level, forKey: MaxHeartRate.measuredLevelKey)
+        let resolved = CoreAnalysis.passHRmax(overrideBpm: overrideBpm, age: age, storedLevel: level)
+        let wireMax = try parseJSONDict(await CoreCall.run("math.hrMax", #"{"hrMaxOverride":\#(overrideBpm),"age":\#(age)}"#))
+        try expectEqual(wireMax["bpm"] as? Int, resolved.wholeBpm, "R5-14b \(i) math.hrMax bpm")
+        try expectEqual(wireMax["source"] as? String, resolved.source.rawValue, "R5-14b \(i) math.hrMax source")
+        sources[resolved.source.rawValue, default: 0] += 1
+
+        // Day Strain: Android's wire (whole-bpm HRmax, `[start, end)` spans) against the pass's scorer.
+        func wire(_ samples: [HRSample], _ extra: String) async throws -> Double? {
+            let hrJson = samples.map { "[\($0.ts),\($0.bpm)]" }.joined(separator: ",")
+            let args = #"{"hr":[\#(hrJson)],"maxHR":\#(resolved.wholeBpm),"restingHR":\#(rhr)\#(extra)}"#
+            return (try parseJSONDict(await CoreCall.run("math.strain", args))["value"] as? NSNumber)?.doubleValue
+        }
+        var dayExtra = spans.isEmpty ? "" : #","workoutSpans":["#
+            + spans.map { "[\($0.lowerBound),\($0.upperBound)]" }.joined(separator: ",") + "]"
+        if strength > 0 { dayExtra += #","strengthLoad":\#(strength)"# }
+        let dayWire = try await wire(hr, dayExtra)
+        let dayCore = StrainScorer.strain(hr, maxHR: resolved.bpm, restingHR: rhr, lowIntensity: .countedIn(spans),
+                                          strengthLoad: strength)
+        maxDelta = max(maxDelta, delta(dayWire, dayCore))
+        try expectEqual(dayWire, dayCore, "R5-14b \(i) day Strain over the wire")
+        try expectEqual(shownStrain(dayWire), shownStrain(dayCore), "R5-14b \(i) day Strain as shown")
+        if dayCore == nil { refusedDays += 1 } else if dayCore == 0 { zeroDays += 1; if quiet { quietZeroDays += 1 } }
+
+        // Workout Strain: the whole workout counted, as a saved or live workout is scored.
+        for span in spans {
+            let inSpan = hr.filter { span.contains($0.ts) }
+            let workoutWire = try await wire(inSpan, #","counted":true"#)
+            let workoutCore = StrainScorer.score(inSpan, maxHR: resolved.bpm, restingHR: rhr, lowIntensity: .counted).value
+            maxDelta = max(maxDelta, delta(workoutWire, workoutCore))
+            try expectEqual(workoutWire, workoutCore, "R5-14b \(i) workout Strain over the wire")
+            try expectEqual(shownStrain(workoutWire), shownStrain(workoutCore), "R5-14b \(i) workout Strain as shown")
+        }
+
+        // The chronograph: built from the trace in reverse (so its one clip and sort must hold), each point checked
+        // against an independent score of the whole trace over `[start, t)`, ending on the day's Effort exactly.
+        func score(_ samples: [HRSample], _ window: Range<Int>) -> StrainScorer.EffortResult {
+            StrainScorer.score(samples, window: window, maxHR: resolved.bpm, maxHRSource: resolved.source.rawValue,
+                               restingHR: rhr, lowIntensity: .countedIn(spans))
+        }
+        let curve = CoreRead.effortCurve(Array(hr.reversed()), from: start, to: end, maxHR: resolved.bpm, restingHR: rhr,
+                                         lowIntensity: .countedIn(spans))
+        try expectEqual(curve.count, (length + CoreRead.curveStepSeconds - 1) / CoreRead.curveStepSeconds,
+                        "R5-14b \(i) one curve point per five minutes")
+        for point in curve {
+            let independent = score(hr, start..<Int(point[0])).value ?? 0
+            maxDelta = max(maxDelta, delta(point[1], independent))
+            try expectEqual(point[1], independent, "R5-14b \(i) curve point at \(Int(point[0])) is the prefix's own score")
+        }
+        // `.enforce` drops the <30 / >250 bpm spikes before interval accounting: the one pass must agree there too.
+        if i % 10 == 1 {
+            let cuts = curve.map { Int($0[0]) }
+            let enforced = StrainScorer.effortCurve(hr, start: start, cuts: cuts, maxHR: resolved.bpm, restingHR: rhr,
+                                                    lowIntensity: .countedIn(spans), validity: .enforce)
+            for (t, value) in zip(cuts, enforced) {
+                let independent = StrainScorer.score(hr, window: start..<t, maxHR: resolved.bpm, restingHR: rhr,
+                                                     lowIntensity: .countedIn(spans), validity: .enforce).value ?? 0
+                maxDelta = max(maxDelta, delta(value, independent))
+                try expectEqual(value, independent, "R5-14c \(i) enforced curve point at \(t)")
+            }
+            curvePoints += cuts.count
+        }
+        try expectEqual(curve.last?[0], Double(end), "R5-14b \(i) curve ends at the window end")
+        try expectEqual(shownStrain(curve.last?[1]), shownStrain(score(hr, start..<end).value ?? 0),
+                        "R5-14b \(i) curve end as shown")
+        curvePoints += curve.count
+    }
+    store.setCoreHostState(nil, forKey: MaxHeartRate.measuredLevelKey)
+    try expect(["override", "measured", "gellish", "default"].allSatisfy { (sources[$0] ?? 0) >= 200 },
+               "R5-14b covers every HRmax source: \(sources)")
+    // v2 (R5-14c): a quiet day below 50 %HRR is no longer a false 0.0; refused days stay refused.
+    try expect(quietZeroDays == 0 && refusedDays > 0, "R5-14c no quiet day scores 0.0 (\(quietZeroDays)), refused \(refusedDays)")
+    try expectEqual(maxDelta, 0, "R5-14c max delta (curve, wire and core agree bit for bit)")
+    print("R5-14b property: 1000 days, sources \(sources.sorted { $0.key < $1.key }), 0.0 days \(zeroDays), "
+          + "refused \(refusedDays), curve points \(curvePoints), "
+          + String(format: "max delta %.6f, %.1f s", maxDelta, Date().timeIntervalSince(started)))
+}
+
+/// The store door itself: `read.dayEffort` with `curve` on New York's 23 h, 24 h and 25 h days. Synthetic only.
+private func testR514bDayEffortCurveEndToEnd() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("noop-r514b-e2e-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer {
+        HostTimeZone.reset()
+        try? FileManager.default.removeItem(at: dir)
+    }
+    HostTimeZone.configure(tzId: "America/New_York")
+    let store = try await WhoopStore(path: dir.appendingPathComponent("test.sqlite").path)
+    let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
+    var hr: [HRSample] = []
+    // Every 5 s on New York's 23 h, 24 h and 25 h days; every second on a fourth, the strap's live rate.
+    for (day, every) in [("2025-03-09", 5), ("2025-06-10", 5), ("2025-11-02", 5), ("2025-06-11", 1)] {
+        guard let b = HostTimeZone.dayBoundsEpoch(forDayKey: day) else { throw CheckFailure(message: "bounds \(day)") }
+        hr += stride(from: b.start, to: b.end, by: every).map { HRSample(ts: $0, bpm: ($0 / 1800) % 3 == 0 ? 150 : 72) }
+    }
+    try await store.insert(Streams(hr: hr), deviceId: "my-whoop", clock: .strapClockRaw)
+    for (day, hours) in [("2025-03-09", 23), ("2025-06-10", 24), ("2025-11-02", 25), ("2025-06-11", 24)] {
+        let started = Date()
+        guard let out = await CoreRead.dayEffort(day: day, hrMaxOverride: 0, age: 35, restingHr: 58, curve: true,
+                                                 reader: reader),
+              let curve = out.curve else { throw CheckFailure(message: "R5-14b \(day) read.dayEffort curve") }
+        try expectEqual(out.windowEnd - out.windowStart, hours * 3600, "R5-14b \(day) window length")
+        try expectEqual(curve.count, hours * 12, "R5-14b \(day) one point per five minutes")
+        try expectEqual(curve.last, [Double(out.windowEnd), out.effort.value ?? -1], "R5-14b \(day) curve ends on the day's Effort")
+        try expect((out.effort.value ?? 0) > 0, "R5-14b \(day) scores")
+        let seconds = Date().timeIntervalSince(started)
+        let plainStarted = Date()
+        _ = await CoreRead.dayEffort(day: day, hrMaxOverride: 0, age: 35, restingHr: 58, reader: reader)
+        print("R5-14b \(day): \(out.effort.samplesTotal) samples, curve \(curve.count) points in "
+              + String(format: "%.2f s (%.2f s without the curve)", seconds, Date().timeIntervalSince(plainStarted)))
+        // Each point independently: the store's own trace scored over `[windowStart, t)` with the day's yardstick.
+        let dayHr = hr.filter { $0.ts >= out.windowStart && $0.ts < out.windowEnd }
+        for point in curve {
+            let t = Int(point[0])
+            let own = StrainScorer.score(dayHr, window: out.windowStart..<t, maxHR: out.effort.hrMax,
+                                         restingHR: 58, lowIntensity: .countedIn([])).value ?? 0
+            try expectEqual(point[1], own, "R5-14b \(day) curve point at \(t)")
+        }
+    }
+    let plain = await CoreRead.dayEffort(day: "2025-06-10", hrMaxOverride: 0, age: 35, reader: reader)
+    try expect(plain?.curve == nil, "R5-14b the curve is computed only when asked for")
 }
 
 /// Noon today: after every demo night has ended, so a check seeds the same days at any hour.

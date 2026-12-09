@@ -1222,6 +1222,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _hcWriteback = MutableStateFlow(NoopPrefs.hcWriteback(appContext))
     val hcWriteback: StateFlow<Boolean> = _hcWriteback.asStateFlow()
     // T2.4: Last CoreRuntime.dataRevision written back to Health Connect (Long.MIN_VALUE = none yet).
+    // R5-14b: the core's HRmax, asked off main whenever a pass may have moved it or the setting or age changed, so
+    // every Main reader of `ProfileStore.hrMax` (coaching, live Strain, the screens) reads memory, never JNI or SQLite.
+    private val hrMaxPrefsListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in ProfileStore.HRMAX_KEYS) refreshHrMax()
+        }
+    private fun refreshHrMax() {
+        viewModelScope.launch(Dispatchers.IO) { runCatching { profileStore.refreshHrMax() } }
+    }
     // Declared ABOVE init {} per AppViewModelInitOrderTest so warm-process maintenance replay never sees null.
     private val lastHcWritebackRevision = java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE)
     // Mirror external KEY_HC_WRITEBACK writes (e.g. GooseFoodSettingsSheet) into _hcWriteback live.
@@ -1260,9 +1269,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
-    private fun reconcileDosesOnWrites() = viewModelScope.launch {
-        com.noop.biohack.BiohackMutationSignal.generation.drop(1).debounce(1_000L)
-            .collect { com.noop.widget.DoseDueLoop.requestReconcile(appContext) }
+    // A block body: P07's lexer read the expression body to the end of `init`, hiding its Main collectors.
+    private fun reconcileDosesOnWrites() {
+        viewModelScope.launch {
+            com.noop.biohack.BiohackMutationSignal.generation.drop(1).debounce(1_000L)
+                .collect { com.noop.widget.DoseDueLoop.requestReconcile(appContext) }
+        }
     }
 
     init {
@@ -1287,6 +1299,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // #78 hole-4: wire the app-foreground salvage probe (see salvageProbeLifecycleCallbacks above).
         noopApp.registerActivityLifecycleCallbacks(salvageProbeLifecycleCallbacks)
         NoopPrefs.of(appContext).registerOnSharedPreferenceChangeListener(hcWritebackPrefsListener)
+        appContext.getSharedPreferences(ProfileStore.PREFS, android.content.Context.MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(hrMaxPrefsListener)
+        viewModelScope.launch { com.noop.core.CoreReaderState.dataRevision.collect { refreshHrMax() } }
         // Resolve the active band's name for the Live screen header (MW-6). Falls back to "WHOOP" in the
         // UI until this first read lands.
         refreshActiveDeviceName()
@@ -1964,8 +1979,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val restingHR = _today.value?.restingHr?.toDouble() ?: StrainScorer.defaultRestingHR
         val strain = if (samples.size >= 2)
             StrainScorer.strain(samples, maxHR = profileStore.hrMax.toDouble(),
-                restingHR = restingHR, method = NoopPrefs.effortMethod(appContext),
-                sex = profileStore.sex,
+                restingHR = restingHR,
                 lowIntensity = com.noop.analytics.EffortScore.LowIntensity.Counted) else null
         // Estimate calories from the captured HR window (same Keytel/Harris–Benedict model the
         // auto-detector uses) so a manual session shows energy too, not just duration/strain. (#117)
@@ -2058,7 +2072,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = w.samples + HrSample(deviceId = deviceId, ts = ts, bpm = bpm, recvMs = recvMs)
         val strain = StrainScorer.strain(
             s, maxHR = profileStore.hrMax.toDouble(),
-            method = NoopPrefs.effortMethod(appContext), sex = profileStore.sex,
             lowIntensity = com.noop.analytics.EffortScore.LowIntensity.Counted) ?: 0.0
         val updated = w.copy(
             // Grown by comparison, not recomputed from `s`, so a peak folded in from a repeated second is kept.
@@ -2342,8 +2355,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Room's own assembly, with its strap HR fill, runs only when the switch is off or the core cannot answer.
         val sorted = readWorkoutHistory()
         _workouts.value = sorted
-        // Bucket 1 zero-config auto-inference: elevate HRmax from sustained observed workout peak HR.
-        profileStore.recordObservedPeakHrFromWorkouts(sorted)
         // Post-workout summary (#517) — opt-in, default OFF. The newest session (by start) drives a
         // one-shot Effort + duration + avg-HR notification when it's strictly newer than the last one
         // summarised, so a re-sync of the same backlog never re-fires. Honest timing: a strap-only
@@ -2533,8 +2544,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             stored.first,
             strapDeviceId = deviceId,
             strainMaxHR = profileStore.hrMax.toDouble(),
-            strainSex = profileStore.sex,
-            effortMethod = NoopPrefs.effortMethod(appContext),
         )
         // #687: collapse the SAME activity tracked live under the strap AND imported from Health
         // Connect / Apple Health into one richer entry — they sit under different sources so without
@@ -3812,6 +3821,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // ViewModel re-registers its own), so a cleared VM can never leak resume callbacks.
         noopApp.unregisterActivityLifecycleCallbacks(salvageProbeLifecycleCallbacks)
         NoopPrefs.of(appContext).unregisterOnSharedPreferenceChangeListener(hcWritebackPrefsListener)
+        appContext.getSharedPreferences(ProfileStore.PREFS, android.content.Context.MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(hrMaxPrefsListener)
         // The BLE client is process-owned (NoopApplication) and may be held up by
         // WhoopConnectionService, so we never shut it down here. Only drop the connection when the
         // user hasn't opted into background streaming — otherwise closing the UI would defeat the

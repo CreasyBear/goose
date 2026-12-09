@@ -16,7 +16,6 @@ import com.noop.analytics.SkinTempDisplay
 import com.noop.analytics.StrainScorer
 import com.noop.ble.PuffinExperiment
 import com.noop.data.GooseBackupPrefsCodec
-import com.noop.data.WorkoutRow
 import com.noop.prefs.EffortScale
 import com.noop.prefs.HrvWindow
 import com.noop.prefs.NoopPrefs
@@ -281,16 +280,9 @@ class GooseZeroConfigSettingsTest {
         val c = ctx()
         val profile = ProfileStore.from(c)
         profile.setAge(35)
-        val tanaka = profile.hrMaxAuto
-        assertEquals(ProfileStore.inferHrMax(35, null), tanaka)
-
-        // Observed sustained peak HR above Tanaka elevates auto HRmax and zones cleanly
-        profile.recordObservedSustainedPeakHr(198.4)
-        assertEquals(198, profile.hrMaxAuto)
-        assertEquals(198, profile.hrMax)
-        // Clamped within [120, 225]
-        assertEquals(225, ProfileStore.inferHrMax(22, 260.0))
-        assertTrue(ProfileStore.inferHrMax(95, 90.0) in ProfileStore.HR_MAX_INFER_MIN..ProfileStore.HR_MAX_INFER_MAX)
+        // Unset: the core's resolver (here without a core, so no measured level): Gellish 192 - 0.007 x 35^2 = 183.
+        assertEquals(com.noop.core.CoreMath.HrMax(183, "gellish"), profile.hrMaxResolved)
+        assertEquals(183, profile.hrMax)
 
         // WindDownStore follows the core ledger's need (fallback 480m)
         val windDown = WindDownStore.from(c)
@@ -443,26 +435,16 @@ class GooseZeroConfigSettingsTest {
     fun m1_wiredAutoInferenceForWorkoutPeakHrEffectiveCoreHrMaxAndHabitualMidsleep() {
         val c = ctx()
         val profile = ProfileStore.from(c)
-        profile.setAge(35) // Tanaka = 184
+        profile.setAge(35) // Gellish = 183
 
-        // Fresh install: no override -> effectiveHrMaxForCore == 0
+        // Fresh install: no override -> effectiveHrMaxForCore == 0, and the core resolves the HRmax itself
+        // (`MaxHeartRate`: two days in 90 above the formula); Kotlin keeps no all-time workout peak of its own.
         assertEquals(0, profile.effectiveHrMaxForCore)
+        assertEquals(183, profile.hrMax)
 
-        // Short spike (<60s) must be ignored; sustained workout (>=60s) elevates observedPeakHrBpm & Core HRmax
-        val workouts = listOf(
-            WorkoutRow(deviceId = "d", startTs = 1000L, endTs = 1030L, sport = "run", source = "strap", durationS = 30.0, maxHr = 215),
-            WorkoutRow(deviceId = "d", startTs = 2000L, endTs = 5600L, sport = "run", source = "strap", durationS = 3600.0, maxHr = 197),
-            WorkoutRow(deviceId = "d", startTs = 6000L, endTs = 7800L, sport = "ride", source = "strap", durationS = 1800.0, maxHr = 182),
-        )
-        assertEquals(197, profile.recordObservedPeakHrFromWorkouts(workouts))
-        assertEquals(197, profile.hrMaxAuto)
-        assertEquals(197, profile.hrMax)
-        // The core resolves its own measured level; only a manual setting is forwarded (R5-11).
-        assertEquals(0, profile.effectiveHrMaxForCore)
-
-        // Explicit legacy/restored user override still takes precedence over auto-inferred peak
+        // The wearer's setting wins, and is the only value forwarded
         profile.hrMaxOverride = 190
-        assertEquals(190, profile.hrMax)
+        assertEquals(com.noop.core.CoreMath.HrMax(190, "override"), profile.hrMaxResolved)
         assertEquals(190, profile.effectiveHrMaxForCore)
         profile.hrMaxOverride = 0
         assertEquals(0, profile.effectiveHrMaxForCore)
@@ -504,7 +486,7 @@ class GooseZeroConfigSettingsTest {
         val appVmSrc = stripComments(File(mainDir, "ui/AppViewModel.kt").readText(Charsets.UTF_8))
         assertTrue(appVmSrc.contains("updateInferredSleepNeed("))
         assertTrue(appVmSrc.contains("inferHabitualMidsleepMinutes("))
-        assertTrue(appVmSrc.contains("recordObservedPeakHrFromWorkouts("))
+        assertFalse(appVmSrc.contains("recordObservedPeakHrFromWorkouts("))
         assertTrue(appVmSrc.contains("profileStore.effectiveHrMaxForCore"))
 
         for (rel in listOf("core/CoreWorkoutEffort.kt", "ble/StrapMaintenanceHost.kt", "ble/WhoopHistoryStore.kt")) {
@@ -517,10 +499,7 @@ class GooseZeroConfigSettingsTest {
     fun r511_workoutPeakIsNotForwardedToTheCoreAsAManualHrMax() {
         val profile = ProfileStore.from(ctx())
         profile.setAge(31) // Gellish 185, the core's own yardstick without a setting
-        // One old imported workout with a 205 bpm peak (synthetic), the kind a restored history carries.
-        profile.recordObservedPeakHrFromWorkouts(listOf(
-            WorkoutRow(deviceId = "d", startTs = 0L, endTs = 3600L, sport = "run", source = "whoop", durationS = 3600.0, maxHr = 205),
-        ))
+        assertEquals(185, profile.hrMax)
         // Only the wearer's own setting goes to the core; the core resolves a measured level itself.
         assertEquals(0, profile.effectiveHrMaxForCore)
         assertTrue(profile.hrMaxNeverManual)

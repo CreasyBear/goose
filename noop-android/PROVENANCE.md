@@ -1291,6 +1291,8 @@ android/app/src/test/java/com/noop/ui/biohack/DoseTakenUndoTest.kt
 android/app/src/main/baseline-prof.txt
 android/app/src/test/java/com/noop/ui/R508CertificationFixesTest.kt
 android/app/src/main/res/drawable/goose_logo_mark.xml
+android/app/src/test/java/com/noop/ui/strain/R514bUnifiedStrainPropertyTest.kt
+android/app/src/test/java/com/noop/analytics/R514cStrainRecipeTest.kt
 ```
 
 `android/app/src/test/java/com/noop/ble/SyntheticStrap.kt` (with `SyntheticStrapGattOps.kt`, the fake `GattOps` that connects it to the client) is a Kotlin re-expression, not an import, of scenarios in the simulated strap at `third_party/whoop-rs-sim/src/sim.rs` (whoop-rs commit 36e5be95e67e4f9eb78a1af062ee3fa26bdd8221, Apache-2.0; licence and NOTICE kept in `third_party/whoop-rs-sim/`). Taken from it: the xorshift64 noise (`Noise`), the resting-rate swing (`heart_rate`), and the R-R spread of +-25 ms around 60000/bpm (`realtime_hr_frame`). Taken from `docs/donor-facts.md`: F10 (CLIENT_HELLO), F15 (2A37 needs no bond), F18 (MG R-R in milliseconds).
@@ -1381,10 +1383,10 @@ ebb79d760b567865c5883ecbb4be8b52236731b0  Packages/NoopCoreJNI/Sources/NoopCore/
 dc94704045fc1a9023c281e53df0411e149ef282  Packages/NoopCoreJNI/Sources/NoopCore/CombineShim.swift
 be39215faf80617949440deedf4de752ee29f41c  Packages/NoopCoreJNI/Sources/NoopCore/CoreActivity.swift
 445beaa3979a197d7410b762ea6c0075edc394ca  Packages/NoopCoreJNI/Sources/NoopCore/CoreAgeLess.swift
-e127d44cbed709acec811ec016906d9d1cde78bb  Packages/NoopCoreJNI/Sources/NoopCore/CoreAnalysis.swift
+2a684797dcd9265c436eccc4651bfc49dbe5431c  Packages/NoopCoreJNI/Sources/NoopCore/CoreAnalysis.swift
 c73c07f0dcc341bc008182e69b4c3368ea2565e9  Packages/NoopCoreJNI/Sources/NoopCore/CoreBackup.swift
 7c38eed8c9673f7fee04ac6004fde7953b03a0bb  Packages/NoopCoreJNI/Sources/NoopCore/CoreBody.swift
-a8019537191a958b5fa8055c29057b3c903f0cf1  Packages/NoopCoreJNI/Sources/NoopCore/CoreCall.swift
+2184d0aa083fea66c1afbeedecfd0a6e2a8843df  Packages/NoopCoreJNI/Sources/NoopCore/CoreCall.swift
 df27ca5d889c079c0f3a6752fe0d87bc18220445  Packages/NoopCoreJNI/Sources/NoopCore/CoreCoach.swift
 4db921b8f6851fd0f93b3457d4ce25a5c83d7550  Packages/NoopCoreJNI/Sources/NoopCore/CoreCoachData.swift
 754e59ba4dd52c8c8eac63683b9f2f6818347eb9  Packages/NoopCoreJNI/Sources/NoopCore/CoreCoachDrafts.swift
@@ -1418,7 +1420,7 @@ ac64175c25ead6483ee2382dbc1cc6cb1da10764  Packages/NoopCoreJNI/Sources/NoopCore/
 88997eb5638d03b63a7b6075a881b782ed35accf  Packages/NoopCoreJNI/Sources/NoopCore/CorePlans.swift
 90fa5fcc5059fa3f864ec32653f04d3dbffcd308  Packages/NoopCoreJNI/Sources/NoopCore/CorePrefs.swift
 c0b01344383667d374a22d45e201dd3b8b234ca8  Packages/NoopCoreJNI/Sources/NoopCore/CoreProject.swift
-1a0c6e3b5d47710386fbae11df53a2390f23273f  Packages/NoopCoreJNI/Sources/NoopCore/CoreRead.swift
+c86f261b65d9bda2ad782fbfdfb0b4bf1801eb78  Packages/NoopCoreJNI/Sources/NoopCore/CoreRead.swift
 af8b9fb7c322814d91d23fdacb187e6f30eebab4  Packages/NoopCoreJNI/Sources/NoopCore/CoreRhythmAge.swift
 3cacc312e84dc5dbe53ceea8255df9e2a8d5d725  Packages/NoopCoreJNI/Sources/NoopCore/CoreRouteExport.swift
 5ae59f809b01eca06464c3394c1757ba91722faf  Packages/NoopCoreJNI/Sources/NoopCore/CoreSleepDebt.swift
@@ -1916,7 +1918,7 @@ a77ba227b333a333562d312303c3758d32826f32  Packages/StrandAnalytics/Sources/Stran
 3b2c872608f3245c041336cb038421a10c3c624c  Packages/StrandAnalytics/Sources/StrandAnalytics/StepsEstimateEngine.swift
 36809e2811c3fc87ed86ac4132c5135d7ff72a0e  Packages/StrandAnalytics/Sources/StrandAnalytics/StepsMotionCache.swift
 b14482bf0c0d28bf27ff5ddaff2797da4a30591f  Packages/StrandAnalytics/Sources/StrandAnalytics/StoreProbeTally.swift
-c532055792feb9c4524fac9fe2721a546aef8675  Packages/StrandAnalytics/Sources/StrandAnalytics/StrainScorer.swift
+ece490562717ee0e9937372b7c81091445bd5213  Packages/StrandAnalytics/Sources/StrandAnalytics/StrainScorer.swift
 03efc2a7b20a05d3badd64395c2ea848a758b57c  Packages/StrandAnalytics/Sources/StrandAnalytics/StrandAnalytics.swift
 ac3010806fb294bfc29b85daf50dc8026708cc16  Packages/StrandAnalytics/Sources/StrandAnalytics/StrapComparison.swift
 ba7da9f1b144882cdcc7492a7026752419ec48b1  Packages/StrandAnalytics/Sources/StrandAnalytics/StreakCalculator.swift
@@ -2281,7 +2283,7 @@ ac20dcad30c7952a92ffaa326a572f25678585f7  Packages/StrandCore/Sources/StrandCore
 5d9b954db4bbce84c068c0c1342c4e3e02369311  Packages/StrandCore/Sources/StrandCore/DailyAnalysis+Healthspan.swift
 ac73ff657daf3dd1d5e4fa8ac7269fe293ed5f0e  Packages/StrandCore/Sources/StrandCore/DailyAnalysis+MaxHRPeak.swift
 564e64d254307b51df5abfc179cd0ac2bd0ad8cc  Packages/StrandCore/Sources/StrandCore/DailyAnalysis+RhythmAge.swift
-fd8a0b45aa9ee0296b75068f2c831ee288c23020  Packages/StrandCore/Sources/StrandCore/DailyAnalysis.swift
+be12c273ce784886157ab4be022ec6af76d7bed8  Packages/StrandCore/Sources/StrandCore/DailyAnalysis.swift
 f1f2417a5e803e88a7ee34940cf06b2c5524f4c0  Packages/StrandCore/Sources/StrandCore/DayCycleIntelligenceIntegration.swift
 fa076cb61d1a313fc05db4fde09781f730eec30e  Packages/StrandCore/Sources/StrandCore/EditedSleepHeal.swift
 f19141b6f260bdec8de95d9eb4839fcc6a692273  Packages/StrandCore/Sources/StrandCore/EnergyCorrections.swift
@@ -3180,7 +3182,7 @@ d5cec0c4649e53aeb54558fa995d94815ee11d91  StrandTests/LongTermGoalReaderTests.sw
 33d519d9da945ab391484f909548fb3fd041ed27  StrandTests/PeriodGoalTests.swift
 30341aa1b78066ce97ef7145683a4de793e6d304  android/.gitignore
 207db5537c9f8845c092b829a7ae0bae82b18743  android/README.md
-6ff4ae08563467c1008b91690ec6a06ca10e5c3f  android/app/build.gradle.kts
+56711fd6d097d76fd375433bceb54c8027c051f3  android/app/build.gradle.kts
 66eb972e32d6bceba204dcb697adbff05762ef1d  android/app/gradle.lockfile
 451d72a12331c40e7cd9e73846f6ed95f15c8083  android/app/proguard-rules.pro
 f0185aa914612ec667cd8e82b8f42e3a2c55cef4  android/app/src/androidTest/java/com/noop/core/CoreDaoBridgeTest.kt
@@ -3215,7 +3217,7 @@ a4562fac1e10bed0ca85bde823656fc8b8c3f0a5  android/app/src/main/java/com/noop/ana
 4dc803065756c91b80bf12580bce4dd9419f5dc0  android/app/src/main/java/com/noop/analytics/AlarmReadback.kt
 739fdfa36947596dabca6022698dd71b1d09b3e2  android/app/src/main/java/com/noop/analytics/AnalysisPhaseTally.kt
 c1cfd5de9debdad7ac6d7eceb65d31d53800ebad  android/app/src/main/java/com/noop/analytics/Analytics.kt
-bb9591dc89e1fb2ce1e9f7f42ac3789b03dca654  android/app/src/main/java/com/noop/analytics/AnalyticsEngine.kt
+cac275ab404c1e8741b4d1fdb196f9cd971723d2  android/app/src/main/java/com/noop/analytics/AnalyticsEngine.kt
 360dd701d36264e8444523c5640e8e1686d0ea2a  android/app/src/main/java/com/noop/analytics/AnalyticsModels.kt
 812d6e9ae8c6827731f48d83afd0311e34a390a4  android/app/src/main/java/com/noop/analytics/AnalyzeRecentDayCache.kt
 7b098a24f46ae4c6c28838376a5cc94dd8b70d83  android/app/src/main/java/com/noop/analytics/Baselines.kt
@@ -3266,12 +3268,12 @@ d0efd7234e2d027f2e416f5ca7076639a75eb0eb  android/app/src/main/java/com/noop/ana
 7865efdd8427ac074005ff75332348672568c693  android/app/src/main/java/com/noop/analytics/LiftMetrics.kt
 32099118131b3d2dbdd1a1e16fac0db3a258842e  android/app/src/main/java/com/noop/analytics/LiveSessionEngine.kt
 f2182d7ed5e6cec1f4280072494ccf20f93ef10f  android/app/src/main/java/com/noop/analytics/LocalDayWindows.kt
-e23c2b9a4d77cee4a7720f0248830906f16d0ea6  android/app/src/main/java/com/noop/analytics/ManualWorkoutRescore.kt
+fa66def5efff289da53a2be40d8df1acb1f447b4  android/app/src/main/java/com/noop/analytics/ManualWorkoutRescore.kt
 747cb4a99ec511e869ae12275e6964a76e50fce9  android/app/src/main/java/com/noop/analytics/MarkerCatalog.kt
 f81917f57b650ce42878500718084eeeacaf4def  android/app/src/main/java/com/noop/analytics/MetricArbitrationPolicy.kt
 6351cc5974c3ec56af31b5f78a033de3f7ad9307  android/app/src/main/java/com/noop/analytics/NapDetector.kt
 21d7fecbd63e7ff1ad8cc8748c3c021f405ac4fd  android/app/src/main/java/com/noop/analytics/NapPrefs.kt
-b017af3bb1512857a503fd5789c1bb294fc09057  android/app/src/main/java/com/noop/analytics/PhysiologicalStepCycleEngine.kt
+8e7c40579ebadff020841ff286bcf9e95c2a5fcd  android/app/src/main/java/com/noop/analytics/PhysiologicalStepCycleEngine.kt
 e62c2ded7309e788ccc09a2f8dfc8a7ddb098b7d  android/app/src/main/java/com/noop/analytics/PhysiologicalSteps.kt
 d120d3fdb230d9ef5247a4209afb6c8507d5dcd8  android/app/src/main/java/com/noop/analytics/PreSleepHeartRateFeedback.kt
 9d5d1875241bd7aca5e95f719828c8d4aa92451c  android/app/src/main/java/com/noop/analytics/PrimarySessionRestingHR.kt
@@ -3321,7 +3323,7 @@ c5e0d86b71773dd6dd3efb2a590ab0111e5073ab  android/app/src/main/java/com/noop/ana
 31e6526c5493ba1df75d5ca8c72f5164e598d3fc  android/app/src/main/java/com/noop/analytics/StepsEstimateEngineTrace.kt
 81cbeaa5a00e0784fa88b620cad2de616ceb2fb3  android/app/src/main/java/com/noop/analytics/StepsMotionCache.kt
 6f9780a67d2e121786bf3523edf7b7f3df78049f  android/app/src/main/java/com/noop/analytics/StoreProbeTally.kt
-015b949131f04880adf6b08982162ff96f67b496  android/app/src/main/java/com/noop/analytics/StrainScorer.kt
+23eab537e2d6509398dc4a93525a6b8713bef2fc  android/app/src/main/java/com/noop/analytics/StrainScorer.kt
 0e04a1db137c270a9b1c7e3d4c731822d43b3fa0  android/app/src/main/java/com/noop/analytics/StrapComparison.kt
 37513e5c0642075cadbb4a66c0e245ec6324548d  android/app/src/main/java/com/noop/analytics/StreakCalculator.kt
 eff359a8de02c166af7b3c00bba4e8f58a926803  android/app/src/main/java/com/noop/analytics/StreamReadCap.kt
@@ -3335,7 +3337,7 @@ c6457f23870dfdf50265dc616ac44eb40b376c0d  android/app/src/main/java/com/noop/ana
 6c9d19aa9d92add9455a3cbc6c73a4581d59cd2d  android/app/src/main/java/com/noop/analytics/WatchRecovery.kt
 46cc4f2f0ba5c884bc15d0afd34a37735d24ecf2  android/app/src/main/java/com/noop/analytics/WeeklyDigest.kt
 57b464eca44b27db2f76564c3daefe3b9baff90f  android/app/src/main/java/com/noop/analytics/WindowedStreamPlan.kt
-d4fa5d98730488cb5444b6fa0b2b0d4f926ea0ba  android/app/src/main/java/com/noop/analytics/WorkoutDetector.kt
+e05ee3152f4b8a82cd80bba9c885176b56ea710f  android/app/src/main/java/com/noop/analytics/WorkoutDetector.kt
 aed3a3925b07ac5628c75f09cf8625cd2d31fdf0  android/app/src/main/java/com/noop/analytics/WorkoutSport.kt
 c77c5182a7920618eb90b6c05b3c9c9d5b264b3d  android/app/src/main/java/com/noop/analytics/WorkoutTypeClassifier.kt
 8b3ab5438877e8f87265815074a10691e321b2aa  android/app/src/main/java/com/noop/analytics/WorkoutsTrace.kt
@@ -3411,7 +3413,7 @@ eec659da83c3bddb9298f7cc080996b82571702f  android/app/src/main/java/com/noop/cor
 76165530cd3a015d8720653d508f8176a62d8620  android/app/src/main/java/com/noop/core/CoreFood.kt
 bb58e7c0db75e16509c20cb5e8b3809614747216  android/app/src/main/java/com/noop/core/CoreGoalEditor.kt
 f2bdff0f3f9c9bd554ebfe7455b28b8fba57ab2b  android/app/src/main/java/com/noop/core/CoreGoalOnboarding.kt
-d6293166ae1e0bae3ed50dd980fc1146dea6496a  android/app/src/main/java/com/noop/core/CoreGoalProfile.kt
+3df22ef6c1386f1825429b996bb1fc5f8ddecede  android/app/src/main/java/com/noop/core/CoreGoalProfile.kt
 06aee211fec9c4def076ee40ff7f855f48c9f020  android/app/src/main/java/com/noop/core/CoreGoals.kt
 044f75e938431c93909cbd4412fba5c22966e94a  android/app/src/main/java/com/noop/core/CoreHevyImport.kt
 f5368e770f0427f139bf674ca4b7266c9f12c336  android/app/src/main/java/com/noop/core/CoreImport.kt
@@ -3419,7 +3421,7 @@ f5368e770f0427f139bf674ca4b7266c9f12c336  android/app/src/main/java/com/noop/cor
 2920deacae915c8a4b144a88ae767d4bac29fdc6  android/app/src/main/java/com/noop/core/CoreLabMarkers.kt
 72868e7c7c4b9a29f80659a8b97fa1a57e888d4b  android/app/src/main/java/com/noop/core/CoreLiftingImport.kt
 e54e73cb458cc746d2e1bb0f1a25908083fc7ac7  android/app/src/main/java/com/noop/core/CoreLongTermGoals.kt
-da5ee5a2d62708ba7d6d036e5320fa1e86c1b5bf  android/app/src/main/java/com/noop/core/CoreMath.kt
+acc3630dd4cba52550376f056cf400a26733d969  android/app/src/main/java/com/noop/core/CoreMath.kt
 bc27226940df8aa0546249ebac3e283275e947f7  android/app/src/main/java/com/noop/core/CoreMetricDetail.kt
 9a5d2bd120191976008f6d15979fe52e9200180f  android/app/src/main/java/com/noop/core/CoreMomentum.kt
 cf3574f51e37eb32709bd22b485f3c592794fbd6  android/app/src/main/java/com/noop/core/CoreNap.kt
@@ -3450,7 +3452,7 @@ cb5247a154cec65584ad5d43636c4a4929b57f95  android/app/src/main/java/com/noop/cor
 04a715989db75e0493dbc0715c082d192ef7c772  android/app/src/main/java/com/noop/data/CycleTrackingStore.kt
 9216e46d5d80cb1c618f4d72a611d6e96a6d5973  android/app/src/main/java/com/noop/data/DaoAnnotations.kt
 92aec4c454b26b4745a4a14a37731ffb88d0cb02  android/app/src/main/java/com/noop/data/DataBackup.kt
-fe1bf587e65618d19b755b8ba76b17b97b89fdaf  android/app/src/main/java/com/noop/data/DemoSeeder.kt
+c75ba255673fc11c5261b252d832763c428bdece  android/app/src/main/java/com/noop/data/DemoSeeder.kt
 e645a3a41ec4c32a0e079346c8e4d43aaed09d56  android/app/src/main/java/com/noop/data/DeviceBrandCatalog.kt
 ed4fe4efc763c8a992ce932f7e5f105a844109b1  android/app/src/main/java/com/noop/data/DeviceRegistry.kt
 637c55f64e98e023094388df7f1d7231e4e1c1de  android/app/src/main/java/com/noop/data/DeviceRegistryDao.kt
@@ -3473,7 +3475,7 @@ eae153f633683a8b2bd7bc3c2cf11d17bce8bca6  android/app/src/main/java/com/noop/dat
 b7cc9ae1eb97aed0719499e399718fff28d6fdb9  android/app/src/main/java/com/noop/data/WhoopDao.kt
 41b6f075a6a05e6d84e722805966a78d96b6359a  android/app/src/main/java/com/noop/data/WhoopDatabase.kt
 1f3e65a9883dc2dad1ca3cac1b309464865bb44f  android/app/src/main/java/com/noop/data/WhoopLiveCapabilities.kt
-f11016e72bfeb7ad2c803837c1c3ce8eda135ac0  android/app/src/main/java/com/noop/data/WhoopRepository.kt
+4da35ffbb1378860fb4c296cbf3cde6c513defe1  android/app/src/main/java/com/noop/data/WhoopRepository.kt
 9622ccd25ba32f95c4aeca5ef453e05e1e5626d6  android/app/src/main/java/com/noop/data/WhoopSerialIdentity.kt
 2a5341fac95db5c7ea5ab597d0fec92b39bce87b  android/app/src/main/java/com/noop/ingest/ActivityFileImporter.kt
 23b6f9100c6cd72a5413827c516eedbf01e4303e  android/app/src/main/java/com/noop/ingest/AppleHealthImporter.kt
@@ -3482,7 +3484,7 @@ d7045b1d75496e904c20d4d9c85489a68e6960e4  android/app/src/main/java/com/noop/ing
 33f068a2c634485fc6dcbd457907380b66eece5c  android/app/src/main/java/com/noop/ingest/DebugHealthConnectSeed.kt
 5acdbbddf17fd6acc5665c323496c586b4258c9e  android/app/src/main/java/com/noop/ingest/ExerciseTypes.kt
 c3613d6d1491637d888213323ea5fd372522dfbe  android/app/src/main/java/com/noop/ingest/FoodHealthConnect.kt
-61a1310c7c3512d45a010ed6ffdc857018d7b43e  android/app/src/main/java/com/noop/ingest/HealthConnectImporter.kt
+c883e80650ea4a511ef802748cd77219e620bd64  android/app/src/main/java/com/noop/ingest/HealthConnectImporter.kt
 38e278141ca66baef74a3aff0cc7e814e4eba757  android/app/src/main/java/com/noop/ingest/HealthConnectLedger.kt
 13c5d23ad8484e67d5fe7d97ca44070df7694f73  android/app/src/main/java/com/noop/ingest/HealthConnectWriter.kt
 e1ec6a445e5078ce6d92f65042d1d2cf68db9159  android/app/src/main/java/com/noop/ingest/HealthExportPlan.kt
@@ -3515,7 +3517,7 @@ de9be432af86c68cd7c3fa365c4de3cebea62e06  android/app/src/main/java/com/noop/not
 03f0beefc6037adb46e0a811539ab6ccf306c19f  android/app/src/main/java/com/noop/notif/NoopNotificationListener.kt
 a63c1e95ec9389cc5ea239337218cc906dde7f72  android/app/src/main/java/com/noop/notif/PhoneCallReceiver.kt
 52fa1663fdd39ec018ae5268e156eb542e096e24  android/app/src/main/java/com/noop/notif/ScheduledReportNotifier.kt
-ff1f074d9887c3725a12a533b3c6b2bb8d69f9a8  android/app/src/main/java/com/noop/notif/SessionRatingReminderWorker.kt
+7aebc3d089d1e3a11b856a80a8a38588a6a4fd96  android/app/src/main/java/com/noop/notif/SessionRatingReminderWorker.kt
 d407ed246f869c793189fe1e31acdb35cda22fae  android/app/src/main/java/com/noop/notif/SmartAlarmNotifier.kt
 2ad04deb986d058f28455d4a2ae3ae392b68c1ae  android/app/src/main/java/com/noop/notif/StaleBatteryWorker.kt
 68fb21b46b5e8386bf2f3fdb9b5c8764fb8e70d3  android/app/src/main/java/com/noop/notif/StrainTargetNotifier.kt
@@ -3598,10 +3600,10 @@ ac7fbf84ba61f1782c84adfdc1adcf63a9e67eff  android/app/src/main/java/com/noop/tes
 af13625688eb4c73728fbb83a823984d8a7de96b  android/app/src/main/java/com/noop/ui/ActiveDayCycle.kt
 8916e504ccfeb436b4749761aac44726a0464fa4  android/app/src/main/java/com/noop/ui/ActiveWorkoutClock.kt
 aed0f883569f7a8b4aeb61dce8ecfde1ee5beab9  android/app/src/main/java/com/noop/ui/ActiveWorkoutStore.kt
-f9fc18f3a55529c0229fe0c2bdbb9373dbb1dd93  android/app/src/main/java/com/noop/ui/AppChangelog.kt
+db45d0b225ce485f60031e85d4842dc6f91c1f70  android/app/src/main/java/com/noop/ui/AppChangelog.kt
 9d90ca1796c2ae992b165db828e88490c5b8d500  android/app/src/main/java/com/noop/ui/AppLanguage.kt
 5613370c261def39bdecb2e32154fc9805080982  android/app/src/main/java/com/noop/ui/AppRoot.kt
-04221879d284c55b1432a7d786470ddc3b36ac93  android/app/src/main/java/com/noop/ui/AppViewModel.kt
+dcea83194071d844b196deea7389f980fc33f908  android/app/src/main/java/com/noop/ui/AppViewModel.kt
 50a80b5c449683849956a38078c96c3063867d14  android/app/src/main/java/com/noop/ui/AutoWorkoutPrefs.kt
 1fea494e74d2f30b5463e26bc942ffd6eb01c297  android/app/src/main/java/com/noop/ui/BackgroundImage.kt
 36b2fc00c0e36c8953db2f52404b87dc9104c8e4  android/app/src/main/java/com/noop/ui/BackupSync.kt
@@ -3876,12 +3878,12 @@ ff205945bbd5b447123d227b4357b8e473af70d7  android/app/src/test/java/com/noop/ana
 43c751f6f45b20bea0be58b6f051957895248dd8  android/app/src/test/java/com/noop/analytics/CaffeineCutoffTest.kt
 e92588d3961a549c0a94cd19bf58c4d5b10077b5  android/app/src/test/java/com/noop/analytics/CaffeineDecayTest.kt
 2f0247bf3db6c147f7766a7418b4c30f77e36afd  android/app/src/test/java/com/noop/analytics/ChargeBaselinesTest.kt
-db4c739ca388117da69cb4715d87f2075e3e58e4  android/app/src/test/java/com/noop/analytics/ChargeEffortRestScoringTest.kt
+f813ca27ed5dafb5e7c085b1bc4bd791b53c0fb9  android/app/src/test/java/com/noop/analytics/ChargeEffortRestScoringTest.kt
 47eac3dea4f59afae28ccaf0af36bfd9744b4ca2  android/app/src/test/java/com/noop/analytics/CircadianEngineTest.kt
 b43feb87f2e4aefa962e26ad087309ab02db87de  android/app/src/test/java/com/noop/analytics/ClockFormatTest.kt
 dc68fcd67dfa7be7854c4aabea18a0d551223fd0  android/app/src/test/java/com/noop/analytics/CoachSuggestionsTest.kt
 c29e8a23f4fe41489516bcc09ac884cd5ab5f09e  android/app/src/test/java/com/noop/analytics/ConnectionReadoutTest.kt
-72165a92c5f8dc05265191fdb169c2bc77fa61c2  android/app/src/test/java/com/noop/analytics/CoreParityTest.kt
+561e464bf654a868a353656c079122e1b23716e1  android/app/src/test/java/com/noop/analytics/CoreParityTest.kt
 91562b74c921488dea0f3aa997c694e5e8831976  android/app/src/test/java/com/noop/analytics/CyclePhaseEngineTest.kt
 428c8b394a0d251f3a9ed804fa1f2fff64a7f670  android/app/src/test/java/com/noop/analytics/DayBoutHrMaxAgreementTest.kt
 38b5c2360cc26a8e5b09273c23207c7b302e1b91  android/app/src/test/java/com/noop/analytics/DayCacheConfigFieldTest.kt
@@ -3902,9 +3904,9 @@ e01560a18c24a0d76148b20ff773456904fc6dcf  android/app/src/test/java/com/noop/ana
 7b6ba40f3417fed7a7231df1c99eaf1f7850458b  android/app/src/test/java/com/noop/analytics/DuplicatePairRatioTest.kt
 57b83d7c07113a9a14da9889c7bcfd954d71956e  android/app/src/test/java/com/noop/analytics/EffectRankerTest.kt
 ae1c6b703e75c421a761ff57bcd19c58b56f44fd  android/app/src/test/java/com/noop/analytics/EffectiveEffortTest.kt
-f1dfe64eac69aecf20d460b5020732efd417e1b5  android/app/src/test/java/com/noop/analytics/EffortDayCalibrationTest.kt
-3952a22866d3cf00be00ca10f1691a81a1b0ed11  android/app/src/test/java/com/noop/analytics/EffortMethodThreadingTest.kt
-d5c98fa7711b32252b7b441ada65b2443edd7096  android/app/src/test/java/com/noop/analytics/EffortScoreFunnelTest.kt
+6869b71a21488cb9fb18b4ce67e407d9cbfc4f99  android/app/src/test/java/com/noop/analytics/EffortDayCalibrationTest.kt
+c6c346c7a17ee59302cd89efeaa87ed9d2fd1d40  android/app/src/test/java/com/noop/analytics/EffortMethodThreadingTest.kt
+5a7c08eb711cafc0f731bdc3bb9af781bce55060  android/app/src/test/java/com/noop/analytics/EffortScoreFunnelTest.kt
 c6baa31921c5ba1f18ccfd37fb4eb6603cf20d5f  android/app/src/test/java/com/noop/analytics/FitnessAgeEngineTest.kt
 82ea91d9decc0803b1e7caff8c244e67e8c8366e  android/app/src/test/java/com/noop/analytics/FusionResolverTest.kt
 223eda0d8bb1497b4df9e6fd98c15c17c95b8a7a  android/app/src/test/java/com/noop/analytics/GuidedCaptureProgressTest.kt
@@ -4061,7 +4063,7 @@ a671c82dca8c89b132ccb72317ea183f1b5e1f46  android/app/src/test/java/com/noop/ana
 cb51e68ac378012d387b507cd845eb260b053bc1  android/app/src/test/java/com/noop/analytics/StepsEstimateEngineTraceTest.kt
 b5404896f22f580c1cf9703d3aa1d1543952b249  android/app/src/test/java/com/noop/analytics/StepsMotionCacheTest.kt
 47da81c14fd1708c5384c3569d0b3f49aa36f873  android/app/src/test/java/com/noop/analytics/StoreProbeTallyTest.kt
-36bcd5176747c2f254ddf73e5753845c6e120134  android/app/src/test/java/com/noop/analytics/StrainBanisterDenominatorTest.kt
+1ea6709d5f326aed5188cb7ebd793c267ec58ae0  android/app/src/test/java/com/noop/analytics/StrainBanisterDenominatorTest.kt
 68575c88c81661c93f7b7840005dc46458893f6e  android/app/src/test/java/com/noop/analytics/StrainRestingHrTest.kt
 1e2aab67a030c18a8ddc5b6e3755e491e7b602b5  android/app/src/test/java/com/noop/analytics/StrainSampleDurationTest.kt
 de6d98a24c43f44970ae7c62f9ecc06601878a3f  android/app/src/test/java/com/noop/analytics/StrainScorerDenominatorDomainTest.kt

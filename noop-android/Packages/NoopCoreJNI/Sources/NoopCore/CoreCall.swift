@@ -25,6 +25,7 @@ public enum CoreCall {
         "analysis.witness",
         "analysis.passLog",
         "analysis.background",
+        "math.hrMax",
         "restMode.latest",
         "energy.burns",
         "store.hrSamples",
@@ -161,6 +162,18 @@ public enum CoreCall {
             return #"{"error":"invalid arguments"}"#
         }
         let args = parsedArgs ?? [:]
+        if op == "math.hrMax" {
+            // The HRmax every Android surface shows and scores with: the pass's own resolver. With a session open it reads
+            // the store off the main actor, as `read.dayEffort` does (on Android the main actor is the UI thread); with
+            // none, the main-actor variant reads only the in-memory host mirror, no SQLite.
+            let o = (args["hrMaxOverride"] as? NSNumber)?.intValue ?? 0, a = (args["age"] as? NSNumber)?.intValue ?? 0
+            let r = if let store = ShadowSession.storeAndPath?.store {
+                CoreAnalysis.passHRmax(overrideBpm: o, age: a,
+                                       storedLevel: store.coreHostStateString(forKey: MaxHeartRate.measuredLevelKey))
+            } else { await CoreAnalysis.passHRmax(overrideBpm: o, age: a) }
+            struct Wire: Encodable { let bpm: Int; let source: String }
+            return CoreRead.json(Wire(bpm: r.wholeBpm, source: r.source.rawValue))
+        }
         if op.hasPrefix("math."), let answer = CoreMath.run(op, args) { return answer }
         if op.hasPrefix("workout.voice."), let answer = CoreWorkoutVoice.run(op, args) { return answer }
         // The Roadmap page needs no store and no session: it reads two files from the repository.
@@ -763,6 +776,7 @@ public enum CoreCall {
                 age: int("age", StrainScorer.defaultAge),
                 restingHr: (args["restingHr"] as? NSNumber)?.intValue,
                 dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? [],
+                curve: (args["curve"] as? Bool) ?? false,
                 reader: reader))
         case "read.hasAnyDay":
             // The first-run question, as one boolean: "is there any day at all" (`CoreRead.hasAnyDay`).

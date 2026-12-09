@@ -1610,6 +1610,10 @@ public final class DailyAnalysis {
     /// change, stored beside `steps_est` and `steps_motion` under the same computed id.
     public static let hrmaxEffectiveKey = "hrmax_effective"
 
+    /// Host-state key: the Effort recipe (`StrainScorer.effortRecipeId`) every computed day with raw heart rate was
+    /// last re-scored with. Each computed day also carries it in its signature (`effortMethod=`).
+    public static let strainRecipeKey = "strain_recipe"
+
     /// The level the last pass measured (`MaxHeartRate.measuredLevelKey`), nil when none is confirmed.
     var measuredMaxHeartRate: Double? {
         MaxHeartRate.Level(stored: host.storedString(MaxHeartRate.measuredLevelKey))?.bpm
@@ -2327,8 +2331,9 @@ public final class DailyAnalysis {
             "motionAwareWake=\(settings.motionAwareWake ? 1 : 0)",
             "deepHrv=\(deepHrvWindow ? 1 : 0)",
             "spo2Candidate=\(spo2CandidateDisplayOn ? 1 : 0)",
-            // One Effort curve since #2438 step 1 (AI-32); the word stays so a future curve can change it.
-            "effortMethod=curve2438",
+            // The Effort recipe each computed day was scored with (`strain_recipe`): moving it re-derives every day
+            // with raw heart rate once (`CoreAnalysis` recipe pass) and never an imported row. v1 wrote `curve2438`.
+            "effortMethod=\(StrainScorer.effortRecipeId)",
             "hrvEpoch=\(hrvEpoch)",
             "recoveryEpoch=\(recoveryEpoch)",
         ].joined(separator: "|")
@@ -4416,7 +4421,13 @@ public final class DailyAnalysis {
             }
             markerSources = sourceIds
         }
-        guard !dailies.isEmpty else { return }
+        guard !dailies.isEmpty else {
+            // D30: a store with no day to persist still completes the heal, or every later pass repeats it.
+            if !healedHrmaxToWrite.isEmpty {
+                _ = try? await store.upsertMetricSeries(healedHrmaxToWrite, deviceId: computedId)
+            }
+            return
+        }
         do {
             try await store.persistComputedScores(
                 dailyMetrics: dailies,

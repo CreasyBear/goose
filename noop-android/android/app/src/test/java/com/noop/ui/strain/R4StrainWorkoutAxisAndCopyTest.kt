@@ -69,11 +69,10 @@ class R4StrainWorkoutAxisAndCopyTest {
         assertNull(summary.distanceKm)
 
         val model = computeCumulativeStrainChronograph(
+            curve = listOf(start + 3600L to 0.0, end to 0.0),
             hrPoints = listOf(TimedDatum(start + 3600L, 68.0), TimedDatum(start + 7200L, 74.0)),
             dayWindow = window,
             workouts = emptyList<WorkoutRow>(),
-            restingHr = 55.0,
-            maxHr = 190.0,
             target = StrainTargetBand(10.0, 14.0, "10.0–14.0"),
             authoritativeDayStrain0To21 = 0.0,
         )

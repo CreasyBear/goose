@@ -136,6 +136,13 @@ public enum StrainScorer {
 
     // MARK: - Effort curve (#2438)
     //
+    // FTO invariants (engineering guardrails, not legal advice):
+    //  - Karvonen %HRR, static weight constants and a static soft-capped log only: no weight re-tuned from the
+    //    score's own path over time and no online-learned weights (US 10,182,726 claim 1).
+    //  - Strain and Recovery stay descriptive: nothing here generates a change to a workout routine from them
+    //    (US 11,602,279).
+    //  - No menstrual-cycle input to Strain or to any Strain target (US 12,220,112).
+    //
     // Fit of 2026-10-28 on the 15 WHOOP exports contributed to #2438 (DX23876/effort-calibration f8e1304,
     // spec `PROPOSED`, rerun on the same data; published rounded as a 5.48, k 12.4, beta 0.567). Every heart
     // rate reading weighs `effortWeight` of its intensity per minute, the day or workout sums them into a
@@ -156,9 +163,12 @@ public enum StrainScorer {
     public static let effortFloorWidth: Double = 3
     /// Exponent of the soft cap at 21.
     public static let effortCapExponent: Double = 8
-    /// Outside workouts heart rate counts from this intensity (% HRR), where Edwards' zone 1 began. Below
+    /// Outside workouts heart rate counts in full from this intensity (% HRR), where Edwards' zone 1 began. Below
     /// it, a whole day of standing and walking would otherwise add up to a hard day (#2438 step 2 open).
     public static let effortOutsideWorkoutFloor: Double = 50
+    /// What a reading below `effortOutsideWorkoutFloor` outside every workout weighs on a day (`effort.curve2438.v2`):
+    /// a static share, so an ordinary day of desk and walking is not a false 0. A workout (`.counted`) never reads it.
+    public static let effortOutsideWorkoutSubFloorWeight: Double = 0.30
 
     /// Where heart rate below `effortOutsideWorkoutFloor` counts.
     public enum LowIntensity: Hashable, Sendable {
@@ -250,22 +260,12 @@ public enum StrainScorer {
         return effortValue(load: effortLoad(forEffortValue: value) + load)
     }
 
-    /// The load of a heart-rate series: each reading's `effortWeight` × its minutes. Below
-    /// `effortOutsideWorkoutFloor` a reading counts only where `lowIntensity` says it is in a workout.
-    static func effortLoad(_ hr: [HRSample], restingHR: Double, hrReserve: Double, durations: [Double],
-                           lowIntensity: LowIntensity) -> Double {
-        var load = 0.0
-        for i in hr.indices {
-            let x = pctHRR(Double(hr[i].bpm), restingHR: restingHR, hrReserve: hrReserve)
-            if x < effortOutsideWorkoutFloor {
-                switch lowIntensity {
-                case .counted: break
-                case .countedIn(let spans): if !spans.contains(where: { $0.contains(hr[i].ts) }) { continue }
-                }
-            }
-            load += effortWeight(pctHRR: x) * durations[i]
-        }
-        return load
+    /// A reading's weight per minute in a load: `effortWeight`, times `effortOutsideWorkoutSubFloorWeight` below
+    /// `effortOutsideWorkoutFloor` outside every span of a day (`spans` nil: a workout, every reading in full).
+    static func effortLoadWeight(pctHRR x: Double, ts: Int, spans: [Range<Int>]?) -> (weight: Double, subFloor: Bool) {
+        let w = effortWeight(pctHRR: x)
+        guard x < effortOutsideWorkoutFloor, let spans, !spans.contains(where: { $0.contains(ts) }) else { return (w, false) }
+        return (effortOutsideWorkoutSubFloorWeight * w, true)
     }
 
     // MARK: - HRmax helpers
@@ -348,6 +348,8 @@ public enum StrainScorer {
     /// Shared so the hero ring, the Key Metrics tile and the chart's edge badge cannot drift apart: they
     /// each resolved Effort themselves, and only the ring knew about `live`, so an active morning showed
     /// 2.3 on the ring and 0.5 in the other two until the daily pass caught up (#1001).
+    /// A stored `effort.curve2438.v1` day cannot hold a `v2` live score down: v2 only adds non-negative sub-floor load,
+    /// so for the same heart rate v2 ≥ v1, and the recipe pass re-scores stored days once (`DailyAnalysis`).
     public static func effectiveEffort(live: Double?, stored: Double?) -> Double? {
         guard let live else { return stored }
         guard let stored else { return live }

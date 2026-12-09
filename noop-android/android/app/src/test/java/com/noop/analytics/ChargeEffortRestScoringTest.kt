@@ -141,11 +141,13 @@ class ChargeEffortRestScoringTest {
     }
 
     @Test
-    fun effort_lightDayHonestlyScoresZeroNotFabricated() {
-        // HR below ~50% HRR earns ZERO, by design — the sparse path must not invent load. With
-        // max 184 / rest 60, zone 1 starts at 122 bpm; 105 bpm stays below it on both cadences.
-        assertEquals(0.0, StrainScorer.strain(hrConstant(105, n = 1200), maxHR = 184.0, restingHR = 60.0))
-        assertEquals(0.0, StrainScorer.strain(hrEvery(105, 40), maxHR = 184.0, restingHR = 60.0))
+    fun effort_lightDayCountsOnlyItsSubFloorShareNotFabricated() {
+        // HR below 50% HRR outside a workout weighs 0.30 of its weight on a day (`effort.curve2438.v2`; v1: zero) —
+        // no more, on either cadence, so the sparse path invents no load. With max 184 / rest 60, 105 bpm is ~36% HRR.
+        for (hr in listOf(hrConstant(105, n = 1200), hrEvery(105, 40))) {
+            val counted = EffortScore.score(hr, maxHR = 184.0, restingHR = 60.0, lowIntensity = EffortScore.LowIntensity.Counted)
+            assertEquals(EffortScore.effortValue(0.30 * counted.load!!), StrainScorer.strain(hr, maxHR = 184.0, restingHR = 60.0)!!, 0.011)
+        }
     }
 
     @Test

@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Local--First-1F6A50?style=flat-square" alt="Local-First">
   <img src="https://img.shields.io/badge/Zero%20Default%20Network-1F6A50?style=flat-square" alt="Zero Default Network">
   <img src="https://img.shields.io/badge/WHOOP%204.0%20%C2%B7%205.0%20%C2%B7%20MG-334155?style=flat-square" alt="WHOOP 4.0 · 5.0 · MG">
-  <a href="#verification"><img src="https://img.shields.io/badge/8%2C865%20Tests-334155?style=flat-square" alt="8,865 Tests"></a>
+  <a href="#verification"><img src="https://img.shields.io/badge/8%2C876%20Tests-334155?style=flat-square" alt="8,876 Tests"></a>
   <a href="#license"><img src="https://img.shields.io/badge/PolyForm%20Noncommercial%201.0.0-334155?style=flat-square" alt="PolyForm Noncommercial 1.0.0"></a>
 </p>
 
@@ -33,7 +33,7 @@
 <p align="center">
   <img src="docs/screenshots/goose_github_showcase.png" width="100%" alt="goose on Android, showing Today, Doses, Food, Sleep, Trends, and Pocket Pond">
   <br>
-  <sub>goose 0.2.1 on Android. Every screen uses synthetic demo data.</sub>
+  <sub>goose 0.2.2 on Android. Every screen uses synthetic demo data.</sub>
 </p>
 
 ### Walkthrough
@@ -44,13 +44,13 @@ https://github.com/user-attachments/assets/1db07b00-da68-4657-8850-bdb380bae96e
 
 ## Download
 
-[v0.2.1](https://github.com/CreasyBear/goose/releases/tag/v0.2.1) is the current signed release build. Both APKs are R8-minified release builds for **64-bit ARM (`arm64-v8a`) devices running Android 8.0 (API 26) or later**.
+[v0.2.2](https://github.com/CreasyBear/goose/releases/tag/v0.2.2) is the current signed release build. Both APKs are R8-minified release builds for **64-bit ARM (`arm64-v8a`) devices running Android 8.0 (API 26) or later**.
 
 | Download | App | Use it for |
 | --- | --- | --- |
-| [goose-v0.2.1-arm64.apk](https://github.com/CreasyBear/goose/releases/download/v0.2.1/goose-v0.2.1-arm64.apk) | **goose** (`io.github.creasybear.goose`) | Pair a WHOOP 4.0, 5.0, or MG and keep your data on your phone. |
-| [goose-v0.2.1-demo-arm64.apk](https://github.com/CreasyBear/goose/releases/download/v0.2.1/goose-v0.2.1-demo-arm64.apk) | **goose Demo** (`io.github.creasybear.goose.demo`) | Explore with preloaded synthetic data. No strap required. |
-| [SHA256SUMS.txt](https://github.com/CreasyBear/goose/releases/download/v0.2.1/SHA256SUMS.txt) | | Verify each APK against its published SHA-256 digest. |
+| [goose-v0.2.2-arm64.apk](https://github.com/CreasyBear/goose/releases/download/v0.2.2/goose-v0.2.2-arm64.apk) | **goose** (`io.github.creasybear.goose`) | Pair a WHOOP 4.0, 5.0, or MG and keep your data on your phone. |
+| [goose-v0.2.2-demo-arm64.apk](https://github.com/CreasyBear/goose/releases/download/v0.2.2/goose-v0.2.2-demo-arm64.apk) | **goose Demo** (`io.github.creasybear.goose.demo`) | Explore with preloaded synthetic data. No strap required. |
+| [SHA256SUMS.txt](https://github.com/CreasyBear/goose/releases/download/v0.2.2/SHA256SUMS.txt) | | Verify each APK against its published SHA-256 digest. |
 
 ### Verify and install
 
@@ -58,19 +58,25 @@ https://github.com/user-attachments/assets/1db07b00-da68-4657-8850-bdb380bae96e
 
    ```bash
    # goose
-   grep -F 'goose-v0.2.1-arm64.apk' SHA256SUMS.txt | shasum -a 256 -c
+   grep -F 'goose-v0.2.2-arm64.apk' SHA256SUMS.txt | shasum -a 256 -c
 
    # goose Demo
-   grep -F 'goose-v0.2.1-demo-arm64.apk' SHA256SUMS.txt | shasum -a 256 -c
+   grep -F 'goose-v0.2.2-demo-arm64.apk' SHA256SUMS.txt | shasum -a 256 -c
    ```
 
-   Continue when your APK shows `OK`. On Windows, run `Get-FileHash -Algorithm SHA256 .\goose-v0.2.1-arm64.apk` in PowerShell (or `.\goose-v0.2.1-demo-arm64.apk` for the demo) and compare the result with the matching line in `SHA256SUMS.txt`.
+   Continue when your APK shows `OK`. On Windows, run `Get-FileHash -Algorithm SHA256 .\goose-v0.2.2-arm64.apk` in PowerShell (or `.\goose-v0.2.2-demo-arm64.apk` for the demo) and compare the result with the matching line in `SHA256SUMS.txt`.
 
 2. Open the verified APK on your phone. If Android prompts for permission, tap **Settings** and enable **Allow from this source** for the browser or file manager that opened it. You can also find the setting under **Apps → Special app access → Install unknown apps**. The path varies by phone.
 3. Return to the installer and tap **Install**. If Play Protect offers to scan the APK, run the scan. If Android blocks installation, check the reason shown and keep Play Protect enabled. After installation, you can turn **Allow from this source** off again. [Google Play Protect help](https://support.google.com/googleplay/answer/2812853/)
 4. Open **goose** (or **goose Demo**) from the app list. In goose, grant the requested Bluetooth permissions and follow the pairing prompts. In the demo, start exploring Today.
 
 **Overnight sync on Samsung One UI.** If the connection drops when the screen is off, open **Settings → Apps → goose → Battery → Unrestricted**. Keep the silent foreground-service notification enabled so you can see when goose is maintaining the Bluetooth connection.
+
+### Upgrading from v0.2.1
+
+v0.2.2 uses the same `io.github.creasybear.goose` package ID and signing certificate as v0.2.1, so it installs directly over v0.2.1. No backup or restore is needed.
+
+On the first launch after updating, goose re-scores your history once with the new daily Strain recipe (`effort.curve2438.v2`), which counts waking heart rate below 50% HRR outside workouts at a 0.30 weight. Imported WHOOP rows are left untouched. Keep the app open briefly while it finishes.
 
 ### Upgrading from v0.2.0
 
@@ -80,10 +86,10 @@ On the first launch after updating, goose runs a one-time history re-score that 
 
 ### Upgrading from v0.1.0-rc-h15 (goose Staging)
 
-The v0.1.0-rc-h15 preview shipped as debug builds named **goose Staging**. v0.2.1 is a signed release build under a different package, `io.github.creasybear.goose`, so it installs side by side with goose Staging and does not take over its data automatically.
+The v0.1.0-rc-h15 preview shipped as debug builds named **goose Staging**. v0.2.2 is a signed release build under a different package, `io.github.creasybear.goose`, so it installs side by side with goose Staging and does not take over its data automatically.
 
 1. In **goose Staging**, open **Settings → Local Backup & Export → Export Local Backup (.noopbak)** and save the file.
-2. Install **goose** v0.2.1, then open **Settings → Backup, exports & import → Restore encrypted local backup** and choose that `.noopbak` file. goose checks the file, restores it, and restarts.
+2. Install **goose** v0.2.2, then open **Settings → Backup, exports & import → Restore encrypted local backup** and choose that `.noopbak` file. goose checks the file, restores it, and restarts.
 3. Once your data shows in goose, pair your strap there and uninstall goose Staging, so only one app talks to the strap.
 
 ## Why Goose
@@ -96,7 +102,7 @@ If you're coming from NOOP or trying a local WHOOP companion for the first time,
 
 ## Features
 
-goose 0.2.1 uses a Space Grotesk type system on an OLED black (`#030406`) canvas. A persistent five-door dock (**Today · Doses · Food · Trends · More**) keeps every main page one tap away.
+goose 0.2.2 uses a Space Grotesk type system on an OLED black (`#030406`) canvas. A persistent five-door dock (**Today · Doses · Food · Trends · More**) keeps every main page one tap away.
 
 ### Today: midnight to midnight
 
@@ -130,7 +136,7 @@ Workout detail shows heart-rate zones, splits, and strain. Goals (**AgeLess**, *
 
 WHOOP 4.0 syncs end to end over Bluetooth. On WHOOP 5.0 and MG, live heart rate works today, while deeper metrics and opt-in Clasp ECG capture are still experimental and maturing.
 
-| Strap | Status in 0.2.1 | Health data boundaries |
+| Strap | Status in 0.2.2 | Health data boundaries |
 | --- | --- | --- |
 | **WHOOP 4.0** | Direct BLE pairing, heart rate, R–R intervals, battery, and history sync end to end. | Optical channels are raw signals. Goose requires a calibrated source for a percentage SpO₂ reading. |
 | **WHOOP 5.0** | Direct BLE pairing and live heart rate. History and deeper metrics are experimental. | The candidate SpO₂ field stays outside the default vitals view. |
@@ -149,7 +155,7 @@ Persistent strap setting writes, history acknowledgement (ACK `23`), Clasp ECG, 
 
 ## Privacy
 
-**Zero outbound network by default.** The v0.2.1 release gate recorded `0 0 0 0` for received bytes, received packets, transmitted bytes, and transmitted packets during normal use of the rebuilt demo. [v0.2.1 release](https://github.com/CreasyBear/goose/releases/tag/v0.2.1) · [Network gate](scripts/release_rc.sh)
+**Zero outbound network by default.** The v0.2.2 release gate recorded `0 0 0 0` for received bytes, received packets, transmitted bytes, and transmitted packets during normal use of the rebuilt demo. [v0.2.2 release](https://github.com/CreasyBear/goose/releases/tag/v0.2.2) · [Network gate](scripts/release_rc.sh)
 
 Strap telemetry moves over Bluetooth to your phone. Goose stores core data in `noop-core.sqlite` and biohacking logs in `goose_biohack.sqlite`. USDA food search, dose.wiki reference data and PK estimates, and ECG PDF rendering all run on-device. The release APK disables Android cloud backup (`allowBackup=false`); use the local `.noopbak` backup instead.
 
@@ -172,7 +178,7 @@ Find the APKs under `noop-android/android/app/build/outputs/apk/`. The Gradle `f
 
 ### Verification
 
-The v0.2.1 release run reported **8,865 JUnit cases** across 11 Gradle modules (8,296 in `:app`), with zero failures. Run `./scripts/check unit` for the Android unit gate and `./scripts/check swift-core` for the host `NoopCoreCheck`. With the release toolchain and an ARM64 Android emulator configured, `./scripts/release_rc.sh --release` runs the nine release gates and stages both release APKs, checksums, and a gate receipt. [Release certification script](scripts/release_rc.sh)
+The v0.2.2 release run reported **8,876 JUnit cases** across 11 Gradle modules (8,307 in `:app`), with zero failures. Run `./scripts/check unit` for the Android unit gate and `./scripts/check swift-core` for the host `NoopCoreCheck`. With the release toolchain and an ARM64 Android emulator configured, `./scripts/release_rc.sh --release` runs the nine release gates and stages both release APKs, checksums, and a gate receipt. [Release certification script](scripts/release_rc.sh)
 
 ## License
 

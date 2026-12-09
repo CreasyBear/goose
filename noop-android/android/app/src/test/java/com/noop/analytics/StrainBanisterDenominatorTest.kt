@@ -157,12 +157,8 @@ class StrainBanisterDenominatorTest {
         assertEquals(StrainScorer.strainDenominator,
             StrainScorer.logMapDenominator(StrainScorer.Method.EDWARDS, "female"), eps)
 
-        val samples = hr(150, 900)
-        val implicitDefault = StrainScorer.strain(samples, maxHR = 190.0, restingHR = 60.0)
-        val explicitEdwards = StrainScorer.strain(
-            samples, maxHR = 190.0, restingHR = 60.0, method = StrainScorer.Method.EDWARDS)
-        assertNotNull(implicitDefault)
-        assertEquals(explicitEdwards!!, implicitDefault!!, 1e-12)
+        // `strain` takes no method since #2438 (R5-14b D4): one curve, the core's.
+        assertNotNull(StrainScorer.strain(hr(150, 900), maxHR = 190.0, restingHR = 60.0))
     }
 
     // ── The behaviour #1545 asked about ─────────────────────────────────────────────────────────

@@ -891,11 +891,10 @@ object AnalyticsEngine {
             ?: if (profile.age > 0) StrainScorer.tanakaHRmax(profile.age) else null
         val restForStrain = restingHRDaily?.toDouble() ?: StrainScorer.defaultRestingHR
         val strain = StrainScorer.strain(
-            hr = dayHr ?: hr,
+            // Clipped to the day: since v2 a sub-50 %HRR reading counts, so a spilled neighbour-day sample would too.
+            hr = dayHr?.filter { tsInDay(it.ts) } ?: hr,
             maxHR = effMaxHR,
             restingHR = restForStrain,
-            method = effortMethod,
-            sex = profile.sex,
             // The Effort ring's own funnel. Null sink = no line built, so a caller that does not want
             // diagnostics pays nothing; IntelligenceEngine passes its per-day recorder, the same one the
             // `workout detect` and `sleep-detect` lines beside it already use.
@@ -920,7 +919,7 @@ object AnalyticsEngine {
                     hrmax = effMaxHR ?: StrainScorer.defaultMaxHR().toDouble(),
                     hrmaxSource = if (maxHROverride != null) "override"
                     else if (profile.age > 0) "tanaka" else "default",
-                    tanaka = if (profile.age > 0) StrainScorer.tanakaHRmax(profile.age) else null,
+                    formula = if (profile.age > 0) StrainScorer.tanakaHRmax(profile.age) else null,
                     observedPeak = hrForPeak.maxOfOrNull { it.bpm }?.toDouble(),
                     restingHR = restForStrain,
                 ) +

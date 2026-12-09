@@ -195,7 +195,7 @@ internal class ActivitySuggestions(
                 if (!CoreActivity.enabled(app)) CoreActivity.Result(emptyList(), emptyList(), emptyMap()) else {
                     val dismissed = app.repository.dismissedDetectedUnion(scope.owner).map { "${it.startTs}:${it.endTs}" } +
                         AutoWorkoutPrefs.dismissedTokens(app)
-                    CoreActivity.list(app, ProfileStore.from(app).hrMax, dismissed, snoozed)
+                    CoreActivity.list(app, ProfileStore.from(app).refreshHrMax().bpm, dismissed, snoozed)
                 }
             }, onLoaded = { scope, rows -> ActivitySuggestionNotifier.update(appContext, scope, rows) },
                 acknowledged = { scope, id -> ActivitySuggestionNotifier.answered(appContext, scope, id) }).also {

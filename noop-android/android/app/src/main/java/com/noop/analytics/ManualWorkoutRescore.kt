@@ -57,7 +57,6 @@ object ManualWorkoutRescore {
         val strain = StrainScorer.strain(
             windowSamples, maxHR = hrMax,
             restingHR = restingHR ?: StrainScorer.defaultRestingHR,
-            method = effortMethod, sex = profile.sex,
             lowIntensity = EffortScore.LowIntensity.Counted,
         )
         val kcalRaw = Calories.estimateBoutCalories(windowSamples, profile, hrMax, restingHR).first

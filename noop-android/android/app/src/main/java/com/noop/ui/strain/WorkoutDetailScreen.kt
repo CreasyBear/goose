@@ -54,7 +54,8 @@ fun WorkoutDetailScreen(
 
     val zone = ZoneId.systemDefault()
     val workoutDate = Instant.ofEpochSecond(activeWorkout.startTs).atZone(zone).toLocalDate()
-    val fallbackMaxHr = runCatching { ProfileStore.from(context.applicationContext).hrMax }.getOrDefault(190)
+    val resolvedHrMax by ProfileStore.resolvedHrMax.collectAsStateWithLifecycle() // the core's HRmax, refreshed off main
+    val fallbackMaxHr = remember(resolvedHrMax) { ProfileStore.from(context.applicationContext).hrMax }
     val distanceUnitSystem = rememberDistanceUnitSystem()
     val detail = rememberWorkoutDetailSnapshot(
         viewModel, activeWorkout, workoutDate, zone, authoritativeStop, fallbackMaxHr,

@@ -45,7 +45,7 @@ class SessionRatingReminderWorker(context: Context, parameters: WorkerParameters
         private const val CHANNEL = "noop_session_rating"
 
         private suspend fun read(context: Context, forDelivery: Boolean): List<CoreTrainingReminders.Candidate>? =
-            CoreTrainingReminders.read(context, ProfileStore.from(context).hrMax.toDouble(),
+            CoreTrainingReminders.read(context, ProfileStore.from(context).refreshHrMax().bpm.toDouble(),
                 dismissedTrainingWorkouts(context), forDelivery)
 
         /** Called after a Training refresh or rating edit. KEEP never moves an existing deadline. */

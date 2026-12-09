@@ -1680,17 +1680,12 @@ class WhoopRepository(
         strapDeviceId: String,
         minSamples: Long = 60,
         cap: Int = 300,
-        // #961: the user's HRmax + sex. When supplied, a strap-native row whose Effort (strain) is null gets
+        // #961: the user's HRmax. When supplied, a strap-native row whose Effort (strain) is null gets
         // one recomputed from the strap trace on display, so a live/manual session that ended with sparse HR
         // (near-zero strain at save on a 5/MG) can't read a blank Effort while the DAY total counted the bout.
         // null (the default) leaves every existing call site byte-identical: no raw-sample read, strain stays
         // as stored. Display-only; the durable value is written by IntelligenceEngine.rescoreManualWorkouts.
         strainMaxHR: Double? = null,
-        strainSex: String = "male",
-        // #1545: the TRIMP recipe for that display-only refill. A parameter rather than a NoopPrefs read
-        // because this class holds no Context; the two UI callers pass the user's choice. EDWARDS by
-        // default so a caller that does not care stays byte-identical.
-        effortMethod: com.noop.analytics.StrainScorer.Method = com.noop.analytics.StrainScorer.Method.EDWARDS,
     ): List<WorkoutRow> {
         var budget = cap
         return rows.map { row ->
@@ -1721,7 +1716,7 @@ class WhoopRepository(
             val filledStrain = if (needsStrainFill && strainMaxHR != null) {
                 val samples = dao.hrSamples(hrIds[0], row.startTs, row.endTs, 8000)
                 com.noop.analytics.StrainScorer.strain(
-                    samples, maxHR = strainMaxHR, method = effortMethod, sex = strainSex,
+                    samples, maxHR = strainMaxHR,
                     lowIntensity = com.noop.analytics.EffortScore.LowIntensity.Counted)
             } else null
             if (strapNative) {

@@ -1,6 +1,7 @@
 package com.noop.ui.goose
 
 
+import com.noop.ui.GooseLogic
 import com.noop.ui.StrainTargetBand
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.ui.recovery.*
@@ -141,12 +142,21 @@ class GooseWaveBActivityTrendsEcgTest {
         val workoutEnd = workoutStart + 3600L
 
         val hrSamples = buildList {
-            // Resting morning
             for (m in 0 until 600 step 5) add(TimedDatum(dayStart + m * 60L, 58.0))
-            // 1h hard workout at 165 bpm
             for (m in 600..660 step 5) add(TimedDatum(dayStart + m * 60L, 165.0))
-            // Off-wrist gap of 2 hours (> 600s maxJoinGapS) followed by calm evening
             for (m in 780..1200 step 5) add(TimedDatum(dayStart + m * 60L, 64.0))
+        }
+        // The core's prefix scores (`read.dayEffort` curve): 0 until eligible, a workout climb, a prefix whose tail
+        // credit dips, one above the stored day, and the day's own Effort last.
+        val curve = (1..288).map { k ->
+            val ts = dayStart + k * 300L
+            ts to when {
+                k < 120 -> 0.0
+                k < 132 -> (k - 119) * 5.0
+                k == 140 -> 58.0
+                k == 200 -> 70.0
+                else -> 60.0
+            }
         }
         val workout = WorkoutRow(
             deviceId = "strap-1",
@@ -162,11 +172,10 @@ class GooseWaveBActivityTrendsEcgTest {
         )
         val target = StrainTargetBand(min = 10.0, max = 14.0, guidance = "Build steadily.")
         val model = computeCumulativeStrainChronograph(
+            curve = curve,
             hrPoints = hrSamples,
             dayWindow = window,
             workouts = listOf(workout),
-            restingHr = 55.0,
-            maxHr = 190.0,
             target = target,
             authoritativeDayStrain0To21 = 13.4,
         )
@@ -179,8 +188,13 @@ class GooseWaveBActivityTrendsEcgTest {
                 model.points[i].strain21 >= model.points[i - 1].strain21 - 1e-9,
             )
         }
-        // Final point aligns to authoritative hero strain (13.4 / 21)
-        assertEquals(13.4, model.points.last().strain21, 0.05)
+        // Never above the day's Strain, and ends on it exactly (60 × 0.21 = 12.6 rises to 13.4 only at the end)
+        assertTrue(model.points.all { it.strain21 <= 13.4 })
+        assertEquals("13.4", GooseLogic.formatStrain(model.points.last().strain21))
+        assertEquals(13.4, model.points.last().strain21, 0.0)
+        assertEquals(dayEnd, model.points.last().ts)
+        // Each point carries the last heart rate at or before it
+        assertEquals(165.0, model.points.first { it.ts == dayStart + 630 * 60L }.bpm, 0.0)
         assertEquals(13.4, model.finalStrain21!!, 1e-6)
         // Workout band mapped accurately to 10/24..11/24
         assertEquals(1, model.workoutBands.size)
@@ -198,11 +212,10 @@ class GooseWaveBActivityTrendsEcgTest {
         val window = EpochWindow(1_760_000_000L, 1_760_086_400L)
         val target = StrainTargetBand(min = 8.0, max = 12.0, guidance = "Light day.")
         val empty = computeCumulativeStrainChronograph(
+            curve = listOf(window.endS to 45.0),
             hrPoints = emptyList(),
             dayWindow = window,
             workouts = emptyList(),
-            restingHr = 60.0,
-            maxHr = 190.0,
             target = target,
             authoritativeDayStrain0To21 = 9.5,
         )

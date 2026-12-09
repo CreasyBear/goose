@@ -206,6 +206,50 @@ class SourceGuardFixturesTest(unittest.TestCase):
         v = sg.analyze_kotlin_source(src, "NoopApplication.kt", assume_ui_file=True)
         self.assertTrue(any(x.code == "MAIN_THREAD_RUN_BLOCKING" for x in v))
 
+    def test_negative_instance_refresh_hr_max_on_main_fails(self) -> None:
+        # Pattern D: an instance sink is matched by `.refreshHrMax(` whatever the receiver.
+        v = sg.analyze_kotlin_source("fun f() { p.refreshHrMax() }", "StrainDayContent.kt", assume_ui_file=True)
+        self.assertEqual([x.sink for x in v], ["ProfileStore.refreshHrMax"])
+
+    def test_blocking_named_helper_is_checked_at_its_call_sites(self) -> None:
+        src = """
+        import kotlinx.coroutines.Dispatchers
+        import kotlinx.coroutines.withContext
+        import com.noop.core.CoreRead
+
+        internal fun loadBlocking(): Int { CoreRead.open(ctx); return 1 }
+
+        suspend fun safe() = withContext(Dispatchers.IO) { loadBlocking() }
+
+        @Composable
+        fun Bad() { val x = remember { loadBlocking() } }
+        """
+        v = sg.analyze_kotlin_source(src, "Overlay.kt", assume_ui_file=True)
+        self.assertEqual([(x.line, x.sink) for x in v], [(11, "loadBlocking")])
+
+    def test_blocking_named_helper_called_from_another_file_fails(self) -> None:
+        file_a = """
+        import com.noop.prefs.ProfileStore
+
+        internal fun hrMaxBlocking(ctx: Context) = ProfileStore.from(ctx).refreshHrMax()
+        """
+        file_b = """
+        @Composable
+        fun Hero(ctx: Context) { val m = remember { hrMaxBlocking(ctx) } }
+        """
+        helpers = sg.p07.blocking_named_helpers([sg.p07.kl.lex_kotlin(file_a, "A.kt")])
+        self.assertEqual(helpers, {"hrMaxBlocking"})
+        self.assertEqual(sg.analyze_kotlin_source(file_b, "B.kt", assume_ui_file=True), [], "control: unseen without A")
+        v = sg.analyze_kotlin_source(file_b, "B.kt", unsafe_helpers=helpers, assume_ui_file=True)
+        self.assertEqual([(x.line, x.sink, x.code) for x in v],
+                         [(3, "hrMaxBlocking", "TRANSITIVE_MAIN_THREAD_BLOCKING_SINK")])
+
+    def test_p07_scans_strain_twin_and_device_ui(self) -> None:
+        report = sg.scan_repository_targets()
+        for pkg in ("/ui/goose/", "/ui/strain/", "/ui/twin/", "/ui/device/"):
+            self.assertTrue(any(pkg in path for path in report["scanned_files"]), pkg)
+        self.assertEqual(report["blocking_db_violation_count"], 0, report["blocking_db_violations"])
+
     def test_production_scan_includes_noop_application_and_passes(self) -> None:
         report = sg.scan_repository_targets()
         self.assertEqual(

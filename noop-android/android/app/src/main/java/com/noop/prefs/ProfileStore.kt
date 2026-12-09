@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import com.noop.analytics.HrZoneSet
 import com.noop.analytics.HrZones
 import com.noop.analytics.UserProfile
-import com.noop.analytics.Zones
 
 // MARK: - Profile store (SharedPreferences-backed; the macOS ProfileStore equivalent)
 
@@ -15,7 +14,7 @@ import com.noop.analytics.Zones
  * and other screens (HealthScreen, Coach zones) can read the same source of truth.
  *
  * Mirrors the macOS `ProfileStore` fields and ranges exactly. `hrMaxOverride == 0`
- * means "auto" — fall back to the Tanaka estimate from [age].
+ * means "auto": the core resolves it ([hrMax]).
  */
 class ProfileStore(private val prefs: SharedPreferences) {
 
@@ -106,7 +105,7 @@ class ProfileStore(private val prefs: SharedPreferences) {
         get() = prefs.getFloat(KEY_WAIST, 0f).toDouble().coerceIn(0.0, WAIST_MAX)
         set(v) = prefs.edit().putFloat(KEY_WAIST, v.coerceIn(0.0, WAIST_MAX).toFloat()).apply()
 
-    /** Manual max-heart-rate override in bpm; 0 = automatic (Tanaka). */
+    /** Manual max-heart-rate override in bpm; 0 = automatic (the core resolves it, [hrMax]). */
     var hrMaxOverride: Int
         get() = prefs.getInt(KEY_HRMAX, 0).coerceIn(0, 230)
         set(v) = prefs.edit().putInt(KEY_HRMAX, v.coerceIn(0, 230)).apply()
@@ -189,59 +188,41 @@ class ProfileStore(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_STEPS_HAS_MOTION, false)
         set(v) = prefs.edit().putBoolean(KEY_STEPS_HAS_MOTION, v).apply()
 
-    /** Observed sustained 10-second peak HR (bpm) recorded from strap history; 0 when none banked yet. */
-    var observedPeakHrBpm: Int
-        get() = prefs.getInt(KEY_OBSERVED_PEAK_HR, 0).coerceIn(0, HR_MAX_INFER_MAX)
-        set(v) = prefs.edit().putInt(KEY_OBSERVED_PEAK_HR, v.coerceIn(0, HR_MAX_INFER_MAX)).apply()
-
     /**
-     * Record a sustained 10-second peak HR observed on the strap; updates [observedPeakHrBpm]
-     * monotonically within `[HR_MAX_INFER_MIN, HR_MAX_INFER_MAX]` so HRmax & 5-zone bounds
-     * self-calibrate without a manual Settings knob.
+     * The HRmax every screen shows and scores with: the core's own resolver (`CoreMath.hrMax`), so Settings, the zones,
+     * Training Load and a workout's Strain read the yardstick the day's Strain was scored against.
      */
-    fun recordObservedSustainedPeakHr(bpm: Double) {
-        if (!bpm.isFinite()) return
-        val rounded = kotlin.math.round(bpm).toInt()
-        if (rounded !in HR_MAX_INFER_MIN..HR_MAX_INFER_MAX) return
-        if (rounded > observedPeakHrBpm) {
-            observedPeakHrBpm = rounded
-        }
+    val hrMaxResolved: com.noop.core.CoreMath.HrMax
+        // Memory only, safe on Main: the core's answer for this setting and age once [refreshHrMax] has run.
+        get() = resolvedHrMax.value?.takeIf { it.first == hrMaxOverride to age }?.second
+            ?: com.noop.core.CoreMath.hrMaxWithoutLevel(hrMaxOverride, age)
+
+    /** Asks the core (JNI and SQLite, blocking: off the main thread only) and caches the answer for [hrMaxResolved]. */
+    fun refreshHrMax(): com.noop.core.CoreMath.HrMax {
+        val key = hrMaxOverride to age
+        val request = nextHrMaxRequest()
+        return com.noop.core.CoreMath.hrMax(key.first, key.second).also { publishHrMax(request, key, it) }
     }
 
     /**
-     * Record the highest sustained peak HR from a list of workout rows (requiring at least 60 s
-     * duration when duration is known so transient sensor spikes are ignored). Returns the resulting
-     * [observedPeakHrBpm].
+     * Caches [hrMax] only while the setting and age are still [key], and only if no newer request has written yet,
+     * so a slower, older refresh never wins, even for the same key (a promoted measured level keeps the key).
      */
-    fun recordObservedPeakHrFromWorkouts(workouts: List<com.noop.data.WorkoutRow>): Int {
-        var highest = 0.0
-        for (row in workouts) {
-            val peak = row.maxHr ?: continue
-            val dur = row.durationS
-            if (dur != null && dur < 60.0) continue
-            if (peak in HR_MAX_INFER_MIN..HR_MAX_INFER_MAX && peak > highest) {
-                highest = peak.toDouble()
+    internal fun publishHrMax(request: Long, key: Pair<Int, Int>, hrMax: com.noop.core.CoreMath.HrMax) =
+        synchronized(hrMaxRequests) {
+            if (request > hrMaxWritten && key == (hrMaxOverride to age)) {
+                hrMaxWritten = request
+                resolvedHrMax.value = key to hrMax
             }
         }
-        if (highest > 0.0) recordObservedSustainedPeakHr(highest)
-        return observedPeakHrBpm
-    }
 
-    /**
-     * Auto-inferred HR-max (Bucket 1): `max(Tanaka(age), observedSustainedPeakHr)` clamped to
-     * `[HR_MAX_INFER_MIN, HR_MAX_INFER_MAX]`. Falls back cleanly to Tanaka when no strap peak exists.
-     */
-    val hrMaxAuto: Int
-        get() = inferHrMax(age = age, observedSustainedPeakHr = observedPeakHrBpm.takeIf { it > 0 }?.toDouble())
-
-    /** Effective HR-max: a restored/legacy manual override if present, else auto-inferred [hrMaxAuto]. */
-    val hrMax: Int get() = if (hrMaxOverride > 0) hrMaxOverride else hrMaxAuto
+    val hrMax: Int get() = hrMaxResolved.bpm
 
     /**
      * HR-max override value to forward to SwiftCore / Kotlin analytics (`0` = let the core resolve it).
      * Only the wearer's own [hrMaxOverride]: the core takes this value as a manual setting, and it already
      * self-calibrates from workout peaks (`MaxHeartRate`: two days in 90, artefact bound, age decay). An
-     * all-time [hrMaxAuto] forwarded here pinned a stale peak and scored ordinary days at Effort 0 (R5-11).
+     * all-time workout peak forwarded here pinned a stale peak and scored ordinary days at Effort 0 (R5-11).
      */
     val effectiveHrMaxForCore: Int get() = hrMaxOverride
 
@@ -352,24 +333,9 @@ class ProfileStore(private val prefs: SharedPreferences) {
         private const val KEY_HEIGHT = "height_cm"
         private const val KEY_WAIST = "waist_cm"
         private const val KEY_HRMAX = "hr_max_override"
-        private const val KEY_OBSERVED_PEAK_HR = "observed_peak_hr_bpm"
         private const val KEY_HR_ZONE_THRESHOLDS = "hr_zone_thresholds"
-
-        const val HR_MAX_INFER_MIN = 120
-        const val HR_MAX_INFER_MAX = 225
-
-        /**
-         * Pure HR-max auto-inference rule (Bucket 1):
-         * `max(Tanaka(age), observedSustainedPeakHr)` clamped to `[120, 225]`.
-         */
-        fun inferHrMax(age: Int, observedSustainedPeakHr: Double? = null): Int {
-            val tanaka = Zones.hrMaxTanaka(age.coerceIn(AGE_MIN, AGE_MAX))
-            val peak = observedSustainedPeakHr
-                ?.takeIf { it.isFinite() && it >= HR_MAX_INFER_MIN }
-                ?.let { kotlin.math.round(it).toInt() }
-                ?: 0
-            return maxOf(tanaka, peak).coerceIn(HR_MAX_INFER_MIN, HR_MAX_INFER_MAX)
-        }
+        /** The keys the resolved HRmax depends on: the setting and the date of birth (with its legacy age). */
+        internal val HRMAX_KEYS = setOf(KEY_HRMAX, KEY_DOB, KEY_AGE)
 
         /** The shared five-boundary invariant (parity with `HRZones.validCustomLowerBounds`). */
         fun validZoneThresholds(values: List<Int>): Boolean =
@@ -437,6 +403,16 @@ class ProfileStore(private val prefs: SharedPreferences) {
             val next = Math.round((value + if (up) delta else -delta) / delta) * delta
             return next.coerceIn(STEP_SCALE_MIN, STEP_SCALE_MAX)
         }
+
+        /**
+         * The core's last resolved HRmax and the (setting, age) it was asked for; screens key on it, so a promoted
+         * measured level or a changed setting reaches them. Refreshed off main (`AppViewModel`).
+         */
+        val resolvedHrMax = kotlinx.coroutines.flow.MutableStateFlow<Pair<Pair<Int, Int>, com.noop.core.CoreMath.HrMax>?>(null)
+        private val hrMaxRequests = java.util.concurrent.atomic.AtomicLong()
+        internal fun nextHrMaxRequest(): Long = hrMaxRequests.incrementAndGet()
+        /** The newest [refreshHrMax] request that has written [resolvedHrMax]; guarded by [hrMaxRequests]. */
+        private var hrMaxWritten = 0L
 
         fun from(context: Context): ProfileStore =
             ProfileStore(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))

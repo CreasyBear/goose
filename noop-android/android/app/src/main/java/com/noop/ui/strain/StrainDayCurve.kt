@@ -2,7 +2,6 @@ package com.noop.ui.strain
 
 import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.size
-import com.noop.analytics.EffortScore
 import com.noop.data.WorkoutRow
 import com.noop.ui.WorkoutEditing
 import com.noop.ui.designsystem.GooseChartColorRole
@@ -36,6 +35,7 @@ internal data class StrainChronographPoint(
     val ts: Long,
     val xFraction: Float,
     val strain21: Double,
+    /** The last heart rate at or before [ts] (the day's first before any). */
     val bpm: Double,
 )
 
@@ -53,27 +53,22 @@ internal data class StrainChronographModel(
     val finalStrain21: Double?,
 )
 
+/**
+ * The day's cumulative Strain from the core's own curve ([curve], `read.dayEffort`: the day's score over each
+ * five-minute prefix, by the rules the day's Strain is scored with). Never falls, never passes the day's Strain
+ * ([authoritativeDayStrain0To21], the stored row when there is one) and ends on it exactly, so the chart and the
+ * number agree. A day with fewer than two heart rates draws no curve.
+ */
 internal fun computeCumulativeStrainChronograph(
+    curve: List<Pair<Long, Double>>,
     hrPoints: List<TimedDatum>,
     dayWindow: EpochWindow,
     workouts: List<WorkoutRow>,
-    restingHr: Double,
-    maxHr: Double,
     target: StrainTargetBand,
     authoritativeDayStrain0To21: Double?,
-    maxJoinGapS: Long = 600L,
 ): StrainChronographModel {
     val safeStart = dayWindow.startS
     val durS = dayWindow.durationS.coerceAtLeast(1L).toDouble()
-    val safeMaxHr = maxHr.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(130.0, 220.0) ?: 190.0
-    val safeRhr = restingHr.takeIf { it.isFinite() && it in 30.0..(safeMaxHr - 20.0) } ?: 60.0
-    val hrReserve = (safeMaxHr - safeRhr).coerceAtLeast(20.0)
-
-    val workoutSpans = workouts.mapNotNull { w ->
-        val lo = max(w.startTs, dayWindow.startS)
-        val hi = min(w.endTs, dayWindow.endS)
-        if (hi > lo) lo..hi else null
-    }
     val workoutBands = workouts.mapNotNull { w ->
         val lo = max(w.startTs, dayWindow.startS)
         val hi = min(w.endTs, dayWindow.endS)
@@ -83,70 +78,27 @@ internal fun computeCumulativeStrainChronograph(
             label = w.sport,
         )
     }
-
-    val valid = hrPoints
-        .filter { it.ts in dayWindow.startS..dayWindow.endS && it.value != null && it.value.isFinite() && it.value in 30.0..240.0 }
-        .sortedBy { it.ts }
-
+    val hr = hrPoints.filter { it.ts in dayWindow.startS until dayWindow.endS && it.value?.isFinite() == true }.sortedBy { it.ts }
     val authStrain = authoritativeDayStrain0To21?.takeIf { it.isFinite() && it >= 0.0 }?.coerceIn(0.0, BORG_MAX)
-    if (valid.size < 2) {
-        return StrainChronographModel(
-            points = emptyList(),
-            workoutBands = workoutBands,
-            targetMin = target.min.coerceIn(0.0, BORG_MAX),
-            targetMax = target.max.coerceIn(0.0, BORG_MAX),
-            finalStrain21 = authStrain,
-        )
-    }
-
-    val rawLoads = DoubleArray(valid.size)
-    var cumLoad = 0.0
-    for (i in valid.indices) {
-        if (i > 0) {
-            val prev = valid[i - 1]
-            val cur = valid[i]
-            val dt = cur.ts - prev.ts
-            if (dt in 1L..maxJoinGapS) {
-                val bpm = prev.value!!
-                val pctHrr = ((bpm - safeRhr) / hrReserve) * 100.0
-                val inWorkout = workoutSpans.any { prev.ts in it || cur.ts in it }
-                if (pctHrr >= EffortScore.effortOutsideWorkoutFloor || inWorkout) {
-                    cumLoad += EffortScore.effortWeight(pctHrr) * (dt.toDouble() / 60.0)
-                }
-            }
-        }
-        rawLoads[i] = cumLoad
-    }
-
-    val rawFinalLoad = rawLoads.last()
-    val scale = if (authStrain != null && authStrain > 0.0 && rawFinalLoad > 1e-9) {
-        val effort100 = (authStrain / BORG_MAX * 100.0).coerceIn(0.0, 99.99)
-        val targetLoad = EffortScore.effortLoadForValue(effort100)
-        if (targetLoad.isFinite() && targetLoad > 0.0) targetLoad / rawFinalLoad else 1.0
-    } else {
-        1.0
-    }
-
+    val final = authStrain ?: GooseLogic.effortToWhoopStrain(curve.lastOrNull()?.second)
     var maxSeen = 0.0
-    val points = valid.mapIndexed { idx, sample ->
-        val scaledLoad = rawLoads[idx] * scale
-        val rawStrain = if (scaledLoad > 0.0) EffortScore.effortScore21(scaledLoad) else 0.0
-        val monoStrain = max(maxSeen, rawStrain).coerceIn(0.0, BORG_MAX)
-        maxSeen = monoStrain
+    var h = 0
+    val points = if (hr.size < 2 || final == null) emptyList() else curve.mapIndexed { i, (ts, effort) ->
+        while (h + 1 < hr.size && hr[h + 1].ts <= ts) h++
+        maxSeen = max(maxSeen, GooseLogic.effortToWhoopStrain(effort) ?: 0.0)
         StrainChronographPoint(
-            ts = sample.ts,
-            xFraction = ((sample.ts - safeStart).toDouble() / durS).toFloat().coerceIn(0f, 1f),
-            strain21 = monoStrain,
-            bpm = sample.value!!,
+            ts = ts,
+            xFraction = ((ts - safeStart).toDouble() / durS).toFloat().coerceIn(0f, 1f),
+            strain21 = if (i == curve.lastIndex) final else min(maxSeen, final),
+            bpm = hr[h].value!!,
         )
     }
-
     return StrainChronographModel(
         points = points,
         workoutBands = workoutBands,
         targetMin = target.min.coerceIn(0.0, BORG_MAX),
         targetMax = target.max.coerceIn(0.0, BORG_MAX),
-        finalStrain21 = authStrain ?: points.lastOrNull()?.strain21,
+        finalStrain21 = final,
     )
 }
 
@@ -168,9 +120,6 @@ internal fun resolveStrainChronographScrubIndex(
     return bestIdx
 }
 
-/** Points the plot keeps: the curve only ever rises, so a few hundred read the same as every sample. */
-private const val MAX_CURVE_POINTS = 288
-
 /**
  * The day's cumulative Strain as one shared chart series on the civil day's clock: the rising curve, the target as
  * the shaded band, each workout as a marker. Every point carries its heart rate, so the scrub reads both.
@@ -188,8 +137,7 @@ internal fun strainDaySeries(
     val end = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
     val span = (end - start).coerceAtLeast(1L).toDouble()
     fun frac(sec: Long) = ((sec - start) / span).coerceIn(0.0, 1.0)
-    val stride = (model.points.size / MAX_CURVE_POINTS).coerceAtLeast(1)
-    val points = model.points.filterIndexed { i, _ -> i % stride == 0 || i == model.points.lastIndex }.map {
+    val points = model.points.map {
         ChartPoint(xKey = it.ts.toString(), xFraction = it.xFraction.toDouble(), day = date, epochS = it.ts, value = it.strain21, secondaryValue = it.bpm)
     }
     val top = ceil(max(model.targetMax, model.finalStrain21 ?: 0.0) + 1.0).coerceIn(4.0, BORG_MAX)
