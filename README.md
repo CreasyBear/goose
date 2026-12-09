@@ -36,6 +36,12 @@
   <sub>goose 0.2.0 on Android. Every screen uses synthetic demo data.</sub>
 </p>
 
+### Walkthrough
+
+https://github.com/user-attachments/assets/1db07b00-da68-4657-8850-bdb380bae96e
+
+<sub>22-second walkthrough of Today, the pharmacokinetic waterfall, What-If dose preview, and overnight comparison. Every screen uses synthetic demo data.</sub>
+
 ## Download
 
 [v0.2.0](https://github.com/CreasyBear/goose/releases/tag/v0.2.0) is the first signed release build. Both APKs are R8-minified release builds for **64-bit ARM (`arm64-v8a`) devices running Android 8.0 (API 26) or later**.
